@@ -172,13 +172,13 @@ func (s *ChannelMonitorV2Aggregator) loop() {
 			}
 		}
 		cancel()
-		s.runOnce()
+		dataThrough := s.runOnce()
 		// Hard gate: never compress bootstrap to multi-Hz ticks. Soft gate: on
 		// repeated failures raise the wait floor (exponential backoff).
 		s.mu.Lock()
 		floor := s.nextWaitFloor
 		s.mu.Unlock()
-		if !s.wait(monitorAggregationDelay(time.Now(), interval, floor, alignProbeRound)) {
+		if !s.wait(monitorAggregationDelay(time.Now(), dataThrough, interval, floor, alignProbeRound)) {
 			return
 		}
 	}
@@ -186,14 +186,20 @@ func (s *ChannelMonitorV2Aggregator) loop() {
 
 // When probes share UTC rounds, publish the previous round's watermark near
 // the new boundary instead of drifting by the duration of every aggregation.
-func monitorAggregationDelay(now time.Time, period, backoff time.Duration, alignProbeRound bool) time.Duration {
+func monitorAggregationDelay(now, dataThrough time.Time, period, backoff time.Duration, alignProbeRound bool) time.Duration {
 	if backoff > period {
 		return backoff
 	}
 	if !alignProbeRound || backoff > 0 {
 		return period
 	}
-	return now.UTC().Truncate(period).Add(period).Sub(now)
+	boundary := now.UTC().Truncate(period)
+	if !dataThrough.IsZero() && dataThrough.Before(boundary) {
+		// The successful recompute crossed a boundary. Publish the missed
+		// watermark before the next round's probes expire.
+		return 0
+	}
+	return boundary.Add(period).Sub(now)
 }
 
 func (s *ChannelMonitorV2Aggregator) passiveAggregationAllowed(ctx context.Context) bool {
@@ -224,7 +230,7 @@ func (s *ChannelMonitorV2Aggregator) wait(interval time.Duration) bool {
 	}
 }
 
-func (s *ChannelMonitorV2Aggregator) runOnce() {
+func (s *ChannelMonitorV2Aggregator) runOnce() time.Time {
 	s.mu.Lock()
 	parent := s.ctx
 	s.mu.Unlock()
@@ -235,7 +241,7 @@ func (s *ChannelMonitorV2Aggregator) runOnce() {
 	defer cancel()
 	release, acquired := tryAcquireSingletonLeaderLock(ctx, nil, s.db, channelMonitorV2AggregatorLockKey, s.instanceID, 2*time.Minute)
 	if !acquired {
-		return
+		return time.Time{}
 	}
 	if release != nil {
 		defer release()
@@ -244,7 +250,7 @@ func (s *ChannelMonitorV2Aggregator) runOnce() {
 	now := time.Now().UTC().Truncate(time.Minute)
 	if err := s.ensureCursor(ctx, now); err != nil {
 		logger.LegacyPrintf("service.channel_monitor_v2", "[ChannelMonitorV2] load watermark failed: %v", err)
-		return
+		return time.Time{}
 	}
 
 	s.mu.Lock()
@@ -259,23 +265,23 @@ func (s *ChannelMonitorV2Aggregator) runOnce() {
 		if err := s.repo.RecomputeRange(ctx, start, now); err != nil {
 			logger.LegacyPrintf("service.channel_monitor_v2", "[ChannelMonitorV2] bootstrap recent aggregation failed: %v", err)
 			s.recordBackfillFailure(now, cursor)
-			return
+			return time.Time{}
 		}
 		s.recordBackfillSuccess(start, time.Since(started), now)
-		return
+		return now
 	}
 
 	// Always refresh the trailing overlap so late usage/error writes land in 1m facts.
 	if err := s.repo.RecomputeRange(ctx, now.Add(-channelMonitorV2RecentOverlap), now); err != nil {
 		logger.LegacyPrintf("service.channel_monitor_v2", "[ChannelMonitorV2] overlap aggregation failed: %v", err)
-		return
+		return time.Time{}
 	}
 
 	// Phase 2: walk history backward at most one chunk per tick until retention max (90d).
 	// Product UI (30d) fills first; remaining 30–90d continues silently.
 	retentionCutoff := now.Add(-channelMonitorV2RetentionMax)
 	if !cursor.After(retentionCutoff) {
-		return
+		return now
 	}
 	end := cursor
 	s.mu.Lock()
@@ -304,15 +310,16 @@ func (s *ChannelMonitorV2Aggregator) runOnce() {
 		start = retentionCutoff
 	}
 	if !start.Before(end) {
-		return
+		return now
 	}
 	started := time.Now()
 	if err := s.repo.RecomputeRange(ctx, start, end); err != nil {
 		logger.LegacyPrintf("service.channel_monitor_v2", "[ChannelMonitorV2] backfill failed %s..%s: %v", start, end, err)
 		s.recordBackfillFailure(now, end)
-		return
+		return now
 	}
 	s.recordBackfillSuccess(start, time.Since(started), now)
+	return now
 }
 
 // channelMonitorV2MaxChunkForDepth returns the hard ceiling for a historical

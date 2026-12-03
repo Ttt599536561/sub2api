@@ -292,24 +292,78 @@ func (r *channelMonitorV2Repository) readSummaryRounds(ctx context.Context, f se
 	}
 	return rows.Err()
 }
-func (r *channelMonitorV2Repository) readSummaryProbes(ctx context.Context, f service.ChannelMonitorV2Filter, asOf time.Time, ids []int64, groups summaryGroups) error {
-	rows, err := r.readDB().QueryContext(ctx, `
- SELECT group_id,`+channelMonitorV2DateBinExpr("started_at")+`,COUNT(*) FILTER (WHERE status='success'),COUNT(*) FILTER (WHERE status='failure')
+
+var channelMonitorV2RawProbeCounts = `
+ SELECT group_id,` + channelMonitorV2DateBinExpr("started_at") + `,COUNT(*) FILTER (WHERE status='success'),COUNT(*) FILTER (WHERE status='failure'),NULL::bigint[]
  FROM channel_monitor_v2_all_probe_attempts WHERE group_id=ANY($2) AND started_at >= $3 AND started_at < $4
- AND finished_at <= $5 AND status IN ('success','failure') GROUP BY 1,2`, fmt.Sprintf("%d seconds", int(f.Bucket.Seconds())), pq.Array(ids), f.Start, f.End, asOf)
+ AND finished_at <= $5 AND status IN ('success','failure') GROUP BY 1,2`
+
+// An hourly total is exact as soon as all of its terminal rows have become
+// visible at asOf. Partial edge hours and hours with a later completion use raw rows.
+var channelMonitorV2HourlyProbeCounts = `
+WITH hours AS (
+ SELECT group_id,bucket_start,successes,failures,
+        latest_finish <= $5 AND bucket_start >= $3 AND bucket_start + interval '1 hour' <= $4 AS complete
+ FROM channel_monitor_v2_probe_totals_1h
+ WHERE group_id=ANY($2) AND bucket_start >= date_trunc('hour',$3::timestamptz,'UTC') AND bucket_start < $4
+   AND earliest_finish <= $5
+)
+SELECT group_id,` + channelMonitorV2DateBinExpr("bucket_start") + `,
+       COALESCE(sum(successes) FILTER (WHERE complete),0),COALESCE(sum(failures) FILTER (WHERE complete),0),
+       array_agg(extract(epoch from bucket_start)::bigint) FILTER (WHERE NOT complete)
+FROM hours GROUP BY 1,2`
+
+var channelMonitorV2PartialProbeCounts = `
+SELECT h.group_id,` + channelMonitorV2DateBinExpr("to_timestamp(h.start_epoch)") + `,sum(visible.successes),sum(visible.failures),NULL::bigint[]
+FROM unnest($2::bigint[], $6::bigint[]) AS h(group_id,start_epoch)
+CROSS JOIN LATERAL (
+ SELECT count(*) FILTER (WHERE status='success') AS successes,count(*) FILTER (WHERE status='failure') AS failures
+ FROM channel_monitor_v2_all_probe_attempts a
+ WHERE a.group_id=h.group_id
+   AND a.started_at >= GREATEST(to_timestamp(h.start_epoch),$3::timestamptz)
+   AND a.started_at < LEAST(to_timestamp(h.start_epoch) + interval '1 hour',$4::timestamptz)
+   AND a.status IN ('success','failure') AND a.finished_at <= $5
+) visible GROUP BY 1,2`
+
+func (r *channelMonitorV2Repository) readSummaryProbes(ctx context.Context, f service.ChannelMonitorV2Filter, asOf time.Time, ids []int64, groups summaryGroups) error {
+	interval := fmt.Sprintf("%d seconds", int(f.Bucket.Seconds()))
+	query := channelMonitorV2RawProbeCounts
+	if f.Bucket >= time.Hour && f.Bucket%time.Hour == 0 {
+		query = channelMonitorV2HourlyProbeCounts
+	}
+	rows, err := r.readDB().QueryContext(ctx, query, interval, pq.Array(ids), f.Start, f.End, asOf)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var id, success, failure int64
-		var at time.Time
-		if err := rows.Scan(&id, &at, &success, &failure); err != nil {
-			return err
+	var partialIDs, partialHours []int64
+	read := func(rows *sql.Rows) error {
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id, success, failure int64
+			var at time.Time
+			var hours pq.Int64Array
+			if err := rows.Scan(&id, &at, &success, &failure, &hours); err != nil {
+				return err
+			}
+			for _, hour := range hours {
+				partialIDs = append(partialIDs, id)
+				partialHours = append(partialHours, hour)
+			}
+			groups.forPeriod(id, at, f, func(p *summaryEvidence) { p.input.ProbeSuccess += success; p.input.ProbeFailure += failure })
 		}
-		groups.forPeriod(id, at, f, func(p *summaryEvidence) { p.input.ProbeSuccess += success; p.input.ProbeFailure += failure })
+		return rows.Err()
 	}
-	return rows.Err()
+	if err := read(rows); err != nil || len(partialIDs) == 0 {
+		return err
+	}
+	// Run detail lookups only for genuinely incomplete hours. Keeping this out
+	// of the bulk SUM also avoids a per-hour nested-loop estimate and JIT work
+	// in a normal thirty-day read with no incomplete hours.
+	rows, err = r.readDB().QueryContext(ctx, channelMonitorV2PartialProbeCounts, interval, pq.Array(partialIDs), f.Start, f.End, asOf, pq.Array(partialHours))
+	if err != nil {
+		return err
+	}
+	return read(rows)
 }
 
 // Snapshot visibility follows completion time. The latest observation is

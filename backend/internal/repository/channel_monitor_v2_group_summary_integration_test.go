@@ -549,3 +549,125 @@ VALUES ($1,$2,1,$3,$3,$4,'success','admin:1',repeat('a',64),1)`,
 	require.Equal(t, "critical", card.Health)
 	require.Zero(t, *card.Metrics.Availability)
 }
+
+func TestChannelMonitorV2HourlyProbeTotals(t *testing.T) {
+	tx := testTx(t)
+	ctx := t.Context()
+	start := time.Date(2031, 1, 3, 12, 0, 0, 0, time.UTC)
+	var group int64
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO groups(name,platform) VALUES('hourly-probe-totals','openai') RETURNING id").Scan(&group))
+	exec := func(query string, args ...any) {
+		t.Helper()
+		_, err := tx.ExecContext(ctx, query, args...)
+		require.NoError(t, err)
+	}
+	exec(`INSERT INTO channel_monitor_v2_display_rounds
+	 (group_id,round_start,round_end,config_version,minimum_real_requests,probes_per_round,cache_tenths,ttft_ms,probe_model)
+	 VALUES ($1,$2,$2::timestamptz + interval '5 minutes',1,1,5,0,0,'test')`, group, start)
+	exec(`INSERT INTO channel_monitor_v2_probe_attempts(group_id,round_start,ordinal,planned_at,started_at,finished_at,status)
+	 VALUES ($1,$2,1,$2,$2,$2,'success'), ($1,$2,2,$2,$2,NULL,'running'), ($1,$2,3,$2,$2,$2,'abandoned')`, group, start)
+	exec(`INSERT INTO channel_monitor_v2_manual_probe_attempts(group_id,round_start,ordinal,planned_at,started_at,finished_at,status,manual_actor,manual_key_hash,manual_config_version)
+	 VALUES ($1,$2,1,$2,$2,$2::timestamptz + interval '1 minute','failure','admin','hourly-test',1)`, group, start)
+	// Simulate an in-flight attempt crossing the hour, including correction of
+	// the reserved start time when the worker publishes its terminal outcome.
+	exec(`UPDATE channel_monitor_v2_probe_attempts SET started_at=$3,finished_at=$4,status='success'
+	 WHERE group_id=$1 AND round_start=$2 AND ordinal=2`, group, start, start.Add(time.Hour), start.Add(time.Hour+time.Second))
+	f := service.ChannelMonitorV2Filter{Start: start, End: start.Add(2 * time.Hour), Bucket: time.Hour}
+	r := &channelMonitorV2Repository{snapshot: tx}
+	check := func(asOf time.Time, want [2][2]int64) {
+		t.Helper()
+		g := &summaryGroup{buckets: make([]summaryEvidence, 2)}
+		err := r.readSummaryProbes(ctx, f, asOf, []int64{group}, summaryGroups{group: g})
+		require.NoError(t, err)
+		for i, b := range g.buckets {
+			require.Equal(t, want[i], [2]int64{b.input.ProbeSuccess, b.input.ProbeFailure})
+		}
+	}
+	check(start, [2][2]int64{{1, 0}, {0, 0}})
+	check(start.Add(time.Hour), [2][2]int64{{1, 1}, {0, 0}})
+	check(start.Add(2*time.Hour), [2][2]int64{{1, 1}, {1, 0}})
+	exec(`UPDATE channel_monitor_v2_probe_attempts SET started_at=$3,status='failure' WHERE group_id=$1 AND round_start=$2 AND ordinal=2`, group, start, start.Add(59*time.Minute))
+	check(start.Add(2*time.Hour), [2][2]int64{{1, 2}, {0, 0}})
+	exec("DELETE FROM channel_monitor_v2_display_rounds WHERE group_id=$1 AND round_start=$2", group, start)
+	check(start.Add(2*time.Hour), [2][2]int64{})
+	var remaining int
+	require.NoError(t, tx.QueryRowContext(ctx, "SELECT count(*) FROM channel_monitor_v2_probe_totals_1h WHERE group_id=$1", group).Scan(&remaining))
+	require.Zero(t, remaining)
+}
+
+func TestChannelMonitorV2LegacyCooldownRefund(t *testing.T) {
+	tx := testTx(t)
+	ctx := t.Context()
+	// The first two records straddle Shanghai midnight. The legacy refund must
+	// ignore both a newer unbudgeted slot and old reservations known unsent.
+	start := time.Date(2031, 1, 3, 16, 0, 0, 0, time.UTC)
+	var group int64
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO groups(name,platform) VALUES('refund-cooldown','openai') RETURNING id").Scan(&group))
+	exec := func(query string, args ...any) {
+		t.Helper()
+		_, err := tx.ExecContext(ctx, query, args...)
+		require.NoError(t, err)
+	}
+	exec(`INSERT INTO channel_monitor_v2_display_rounds
+	 (group_id,round_start,round_end,config_version,minimum_real_requests,probes_per_round,cache_tenths,ttft_ms,probe_model)
+	 VALUES ($1,$2,$2::timestamptz + interval '5 minutes',1,1,5,0,0,'test')`, group, start)
+	exec(`INSERT INTO channel_monitor_v2_probe_attempts(group_id,round_start,ordinal,cadence_slot,planned_at,started_at,finished_at,status,reason)
+	 VALUES ($1,$2,1,NULL,$2,$2::timestamptz - interval '1 second',$2,'success',''),
+	        ($1,$2,2,NULL,$2,$2,$2,'failure',''),
+	        ($1,$2,3,NULL,$2,$2::timestamptz + interval '1 second',$2,'abandoned','not_dispatched'),
+	        ($1,$2,4,4,$2,$2::timestamptz + interval '2 seconds',$2,'success','')`, group, start)
+	exec("INSERT INTO channel_monitor_v2_probe_budget_days(budget_date,used_attempts) VALUES('2031-01-04',3)")
+	refund := func() sql.NullTime {
+		t.Helper()
+		var next sql.NullTime
+		// Old binaries explicitly set the cooldown to their unfiltered maximum.
+		require.NoError(t, tx.QueryRowContext(ctx, `UPDATE channel_monitor_v2_probe_budget_days
+		 SET used_attempts=used_attempts-1,next_allowed_at=$1 WHERE budget_date='2031-01-04' RETURNING next_allowed_at`, start.Add(time.Hour)).Scan(&next))
+		return next
+	}
+	next := refund()
+	require.True(t, next.Valid && next.Time.Equal(start.Add(14*time.Minute+24*time.Second)))
+	exec("DELETE FROM channel_monitor_v2_probe_attempts WHERE group_id=$1 AND ordinal=2", group)
+	// Old manual refunds don't touch next_allowed_at.
+	exec("UPDATE channel_monitor_v2_probe_budget_days SET used_attempts=used_attempts-1 WHERE budget_date='2031-01-04'")
+	var still time.Time
+	require.NoError(t, tx.QueryRowContext(ctx, "SELECT next_allowed_at FROM channel_monitor_v2_probe_budget_days WHERE budget_date='2031-01-04'").Scan(&still))
+	require.True(t, still.Equal(next.Time))
+	require.False(t, refund().Valid)
+}
+
+func TestChannelMonitorV2ConcurrentProbeTotals(t *testing.T) {
+	ctx := t.Context()
+	var group int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES($1,'openai') RETURNING id`, fmt.Sprintf("concurrent-probe-totals-%d", time.Now().UnixNano())).Scan(&group))
+	t.Cleanup(func() {
+		_, err := integrationDB.Exec("DELETE FROM groups WHERE id=$1", group)
+		require.NoError(t, err)
+	})
+	start := time.Date(2031, 1, 3, 12, 0, 0, 0, time.UTC)
+	_, err := integrationDB.ExecContext(ctx, `INSERT INTO channel_monitor_v2_display_rounds
+	 (group_id,round_start,round_end,config_version,minimum_real_requests,probes_per_round,cache_tenths,ttft_ms,probe_model)
+	 VALUES($1,$2,$2::timestamptz+interval '1 minute',1,1,24,0,0,'test')`, group, start)
+	require.NoError(t, err)
+	_, err = integrationDB.ExecContext(ctx, `INSERT INTO channel_monitor_v2_probe_attempts(group_id,round_start,ordinal,cadence_slot,planned_at,started_at,status)
+	 SELECT $1,$2,ordinal,ordinal,$2,$2,'running' FROM generate_series(1,24) AS ordinal`, group, start)
+	require.NoError(t, err)
+	// Independent terminal transactions for the same group/hour must merge.
+	errs := make(chan error, 24)
+	for i := 1; i <= 24; i++ {
+		go func() {
+			_, err := integrationDB.ExecContext(ctx, `UPDATE channel_monitor_v2_probe_attempts
+			    SET status=CASE WHEN ordinal%2=0 THEN 'success' ELSE 'failure' END,finished_at=$2
+			    WHERE group_id=$1 AND round_start=$2 AND ordinal=$3 AND status='running'`, group, start, i)
+			errs <- err
+		}()
+	}
+	for range 24 {
+		assert.NoError(t, <-errs)
+	}
+	var successes, failures int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT successes,failures FROM channel_monitor_v2_probe_totals_1h
+	 WHERE group_id=$1 AND bucket_start=$2`, group, start).Scan(&successes, &failures))
+	require.EqualValues(t, 12, successes)
+	require.EqualValues(t, 12, failures)
+}

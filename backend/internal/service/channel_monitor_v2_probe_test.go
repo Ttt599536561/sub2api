@@ -371,7 +371,7 @@ type monitorProbeOpenAIGatewayStub struct {
 	called    bool
 }
 
-func (s *monitorProbeOpenAIGatewayStub) selectMonitorProbeAccount(_ context.Context, groupID *int64, platform, _ string) (*Account, error) {
+func (s *monitorProbeOpenAIGatewayStub) selectMonitorProbeAccount(_ context.Context, groupID *int64, platform, _ string, _ map[int64]struct{}) (*Account, error) {
 	if groupID != nil {
 		s.groupID = *groupID
 	}

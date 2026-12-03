@@ -135,7 +135,7 @@ type monitorProbeSender interface {
 }
 
 type monitorProbeOpenAIGateway interface {
-	selectMonitorProbeAccount(context.Context, *int64, string, string) (*Account, error)
+	selectMonitorProbeAccount(context.Context, *int64, string, string, map[int64]struct{}) (*Account, error)
 	ForwardAsChatCompletions(context.Context, *gin.Context, *Account, []byte, string, string) (*OpenAIForwardResult, error)
 }
 
@@ -293,9 +293,37 @@ func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, pl
 	}
 }
 
-func (s *OpenAIGatewayService) selectMonitorProbeAccount(ctx context.Context, groupID *int64, platform, model string) (*Account, error) {
+func (s *OpenAIGatewayService) selectMonitorProbeAccount(ctx context.Context, groupID *int64, platform, model string, excluded map[int64]struct{}) (*Account, error) {
 	ctx = s.withOpenAIGroupPrivacyRequirement(s.withOpenAIQuotaAutoPauseContext(ctx), groupID)
-	return s.selectAccountForModelWithExclusions(ctx, groupID, platform, "", model, nil, false, 0, OpenAIEndpointCapabilityChatCompletions, false)
+	ctx = s.withOpenAIProfitControlGate(ctx, groupID)
+	return s.selectAccountForModelWithExclusions(ctx, groupID, platform, "", model, excluded, false, 0, OpenAIEndpointCapabilityChatCompletions, false)
+}
+
+var errMonitorProbeAccountBusy = errors.New("probe account is already at capacity")
+
+// Only a known capacity rejection may try another eligible account. Each
+// candidate goes through the same group, model, and gateway selection checks.
+func (s *monitorProbeGatewaySender) selectAndAcquireAccount(ctx context.Context, groupID int64, selectAccount func(map[int64]struct{}) (*Account, error)) (*Account, func(), error) {
+	excluded := map[int64]struct{}{}
+	for {
+		if err := checkMonitorProbeDispatchTime(ctx); err != nil {
+			return nil, nil, err
+		}
+		account, err := selectAccount(excluded)
+		if err != nil {
+			return nil, nil, err
+		}
+		if account != nil {
+			if _, seen := excluded[account.ID]; seen {
+				return nil, nil, errMonitorProbeAccountBusy
+			}
+		}
+		release, err := s.acquireAccount(ctx, groupID, account)
+		if !errors.Is(err, errMonitorProbeAccountBusy) {
+			return account, release, err
+		}
+		excluded[account.ID] = struct{}{}
+	}
 }
 
 func (s *monitorProbeGatewaySender) acquireAccount(ctx context.Context, groupID int64, account *Account) (func(), error) {
@@ -314,8 +342,14 @@ func (s *monitorProbeGatewaySender) acquireAccount(ctx context.Context, groupID 
 	if err != nil {
 		return nil, err
 	}
-	if slot == nil || !slot.Acquired || slot.ReleaseFunc == nil {
-		return nil, errors.New("probe account is already at capacity")
+	if slot == nil {
+		return nil, errors.New("account capacity service returned no decision")
+	}
+	if !slot.Acquired {
+		return nil, errMonitorProbeAccountBusy
+	}
+	if slot.ReleaseFunc == nil {
+		return nil, errors.New("capacity lease has no release function")
 	}
 	return slot.ReleaseFunc, nil
 }
@@ -325,11 +359,9 @@ func (s *monitorProbeGatewaySender) probeOpenAI(ctx context.Context, groupID int
 		return monitorProbeResponse{}, errors.New("OpenAI gateway is unavailable")
 	}
 	id := groupID
-	account, err := s.openai.selectMonitorProbeAccount(ctx, &id, platform, model)
-	if err != nil {
-		return monitorProbeResponse{}, err
-	}
-	release, err := s.acquireAccount(ctx, groupID, account)
+	account, release, err := s.selectAndAcquireAccount(ctx, groupID, func(excluded map[int64]struct{}) (*Account, error) {
+		return s.openai.selectMonitorProbeAccount(ctx, &id, platform, model, excluded)
+	})
 	if err != nil {
 		return monitorProbeResponse{}, err
 	}
@@ -350,11 +382,9 @@ func (s *monitorProbeGatewaySender) probeAnthropicGateway(ctx context.Context, g
 		return monitorProbeResponse{}, fmt.Errorf("unsupported System One probe model %q", model)
 	}
 	id := groupID
-	account, err := s.gateway.SelectAccountForModel(ctx, &id, "", model)
-	if err != nil {
-		return monitorProbeResponse{}, err
-	}
-	release, err := s.acquireAccount(ctx, groupID, account)
+	account, release, err := s.selectAndAcquireAccount(ctx, groupID, func(excluded map[int64]struct{}) (*Account, error) {
+		return s.gateway.SelectAccountForModelWithExclusions(ctx, &id, "", model, excluded)
+	})
 	if err != nil {
 		return monitorProbeResponse{}, err
 	}
@@ -394,11 +424,9 @@ func (s *monitorProbeGatewaySender) probeGemini(ctx context.Context, groupID int
 		return monitorProbeResponse{}, errors.New("probe gateway is unavailable for Gemini")
 	}
 	id := groupID
-	account, err := s.gemini.SelectAccountForModel(ctx, &id, "", model)
-	if err != nil {
-		return monitorProbeResponse{}, err
-	}
-	release, err := s.acquireAccount(ctx, groupID, account)
+	account, release, err := s.selectAndAcquireAccount(ctx, groupID, func(excluded map[int64]struct{}) (*Account, error) {
+		return s.gemini.SelectAccountForModelWithExclusions(ctx, &id, "", model, excluded)
+	})
 	if err != nil {
 		return monitorProbeResponse{}, err
 	}

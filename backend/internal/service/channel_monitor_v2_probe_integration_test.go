@@ -58,6 +58,7 @@ func testChannelMonitorProbeDB(t *testing.T) *sql.DB {
 		"267_channel_monitor_v2_display_rounds.sql",
 		"268_channel_monitor_v2_manual_probes.sql",
 		"269_channel_monitor_v2_probe_cadence.sql",
+		"270_channel_monitor_v2_durable_probe_plan.sql",
 	} {
 		migration, err := os.ReadFile("../../migrations/" + name)
 		require.NoError(t, err)
@@ -90,20 +91,15 @@ func TestChannelMonitorV2ProbeScheduling(t *testing.T) {
 		GroupIDs:               []int64{42},
 		LowTrafficDisplay:      &ChannelMonitorV2LowTrafficConfig{Enabled: true, MinimumRealRequests: 20, PublishedGroups: []ChannelMonitorV2PublishedGroup{{GroupID: 42, ProbesPerRound: 4, ProbeModel: "probe-model"}}},
 	}
-	claimAt := func(t *testing.T, cfg *ChannelMonitorV2Config, at time.Time) []monitorProbeJob {
+	requireNoClaims := func(t *testing.T, config *ChannelMonitorV2Config) {
 		t.Helper()
 		tx, err := db.BeginTx(ctx, nil)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
-		jobs, err := claimMonitorProbes(ctx, tx, cfg, at)
-		require.NoError(t, err)
-		require.NoError(t, tx.Commit())
-		return jobs
-	}
-	requireNoClaims := func(t *testing.T, config *ChannelMonitorV2Config) {
-		t.Helper()
 		for at := roundStart; at.Before(roundStart.Add(period)); at = at.Add(time.Second) {
-			require.Empty(t, claimAt(t, config, at))
+			jobs, err := claimMonitorProbes(ctx, tx, config, at)
+			require.NoError(t, err)
+			require.Empty(t, jobs)
 		}
 	}
 	t.Run("disabled concrete group platform cannot dispatch", func(t *testing.T) {
@@ -122,6 +118,12 @@ func TestChannelMonitorV2ProbeScheduling(t *testing.T) {
 		stale := *cfg
 		stale.Version = 2
 		requireNoClaims(t, &stale)
+		tx, err := db.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		good, err := claimMonitorProbes(ctx, tx, cfg, roundStart)
+		require.NoError(t, err)
+		require.Len(t, good, 1, "same round dispatches with current version and low traffic on enabled platforms")
 	})
 	worker := &ChannelMonitorV2ProbeWorker{db: db}
 	_, err = db.ExecContext(ctx, `INSERT INTO groups(id,status) VALUES (43,'active'),(44,'active')`)

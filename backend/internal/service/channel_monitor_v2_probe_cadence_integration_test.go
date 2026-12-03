@@ -177,7 +177,7 @@ VALUES(1,$1,1000,$1,$1,'running') ON CONFLICT DO NOTHING`, round)
 	require.Zero(t, legacyClaim(start), "legacy workers defer to the activated cadence")
 	tick(start.Add(51 * time.Second))
 	var oldSlots, failed, live int
-	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE started_at-planned_at>interval '3 seconds'), count(*) FILTER(WHERE status='failure'),count(*) FROM channel_monitor_v2_probe_attempts`).Scan(&oldSlots, &failed, &live))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE started_at-planned_at>interval '3 seconds'), count(*) FILTER(WHERE status='failure'),count(*) FILTER(WHERE started_at IS NOT NULL) FROM channel_monitor_v2_probe_attempts`).Scan(&oldSlots, &failed, &live))
 	require.Zero(t, oldSlots, "a stalled worker may not burst through overdue slots")
 	require.Zero(t, failed, "an unclaimed slot is not a failed probe")
 	require.Positive(t, live)
@@ -275,4 +275,151 @@ func TestChannelMonitorV2ProbeCadenceUndispatchedRetry(t *testing.T) {
 	require.Equal(t, 2, abandoned)
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM channel_monitor_v2_probe_budget_days").Scan(&budgetRows))
 	require.Zero(t, budgetRows)
+}
+
+func TestProbeDurablePlanRegressions(t *testing.T) {
+	for _, tc := range []string{"transition", "retry", "short pause", "late watermark", "mixed traffic", "withdrawn", "joining", "unobserved"} {
+		t.Run(tc, func(t *testing.T) {
+			db := testChannelMonitorProbeDB(t)
+			ctx := t.Context()
+			start := time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC)
+			period := time.Minute
+			groups, per := 10, 60
+			switch tc {
+			case "transition", "retry":
+				groups, per = 1, 1
+			case "joining":
+				period = 5 * time.Minute
+				groups, per = 2, 4
+			case "withdrawn", "unobserved":
+				groups, per = 2, 2
+			case "mixed traffic":
+				period = 5 * time.Minute
+				groups, per = 60, 1
+			}
+			cfg := cadenceTestConfig(t, db, start, start.Add(10*time.Minute), groups, per, period)
+			worker := ChannelMonitorV2ProbeWorker{db: db}
+			tick := func(delta time.Duration) []monitorProbeJob {
+				jobs, err := worker.schedule(ctx, cfg, start.Add(delta))
+				require.NoError(t, err)
+				if tc != "retry" {
+					for _, job := range jobs {
+						require.NoError(t, worker.finishProbe(ctx, job, monitorProbeOutcome{status: "success", dispatched: true}))
+					}
+				}
+				return jobs
+			}
+			switch tc {
+			case "transition":
+				_, err := db.ExecContext(ctx, "UPDATE channel_monitor_v2_watermarks SET usage_coverage_start=$1,error_coverage_start=$1", start.Add(-5*time.Minute))
+				require.NoError(t, err)
+				require.Len(t, tick(0), 1)
+				cfg.Version++
+				cfg.RefreshIntervalSeconds = 300
+				_, err = db.ExecContext(ctx, "UPDATE channel_monitor_v2_config SET version=2, refresh_interval_seconds=300")
+				require.NoError(t, err)
+				require.Empty(t, tick(12*time.Second))
+				require.Len(t, tick(time.Minute), 1, "the first slot belongs to the new transition round")
+			case "retry":
+				j := tick(0)
+				require.Len(t, j, 1)
+				require.NoError(t, worker.finishProbe(ctx, j[0], monitorProbeOutcome{status: "abandoned", reason: "not_dispatched"}))
+				_, err := db.ExecContext(ctx, "UPDATE channel_monitor_v2_probe_attempts SET finished_at=$1", start)
+				require.NoError(t, err)
+				retry := tick(12 * time.Second)
+				require.Len(t, retry, 1)
+				require.Equal(t, 61, retry[0].ordinal)
+				require.Empty(t, tick(13*time.Second))
+			case "short pause":
+				total := 0
+				for i := 0; i <= 10; i++ {
+					total += len(tick(time.Duration(i) * time.Second))
+				}
+				seen := map[time.Time]bool{}
+				lastTransport := start.Add(13999 * time.Millisecond)
+				_, err := db.ExecContext(ctx, "UPDATE channel_monitor_v2_probe_cadences SET last_transport_at=$1 WHERE config_version=1 AND round_start=$2", lastTransport, start)
+				require.NoError(t, err)
+				jobs := tick(14 * time.Second)
+				require.NotEmpty(t, jobs)
+				require.GreaterOrEqual(t, jobs[0].notBefore.Sub(lastTransport), 48*time.Millisecond, "leave room after an actually dispatched late transport")
+				for _, j := range jobs {
+					require.False(t, seen[j.notBefore], "simultaneous catchup at %s", j.notBefore)
+					seen[j.notBefore] = true
+				}
+				total += len(jobs)
+				for i := 15; i < 60; i++ {
+					total += len(tick(time.Duration(i) * time.Second))
+				}
+				require.Equal(t, 600, total, "the remaining 46 seconds suffice for all distinct slots")
+			case "late watermark":
+				var times []time.Time
+				covered := map[int64]bool{}
+				for tickAt := 55900 * time.Millisecond; tickAt < time.Minute; tickAt += time.Second {
+					for _, j := range tick(tickAt) {
+						times = append(times, j.notBefore)
+						covered[j.groupID] = true
+					}
+				}
+				require.Len(t, covered, groups, "spread scarce observations across all groups")
+				require.Less(t, len(times), 600)
+				for i := 1; i < len(times); i++ {
+					require.GreaterOrEqual(t, times[i].Sub(times[i-1]), 40*time.Millisecond, "avoid compressing 600/minute into 2 seconds")
+				}
+				tick(time.Minute)
+				var stale, expired int
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE status='pending'),count(*) FILTER(WHERE status='abandoned' AND reason='round_expired' AND started_at IS NULL) FROM channel_monitor_v2_probe_attempts WHERE round_start=$1`, start).Scan(&stale, &expired))
+				require.Zero(t, stale)
+				require.Equal(t, 600-len(times), expired)
+			case "joining":
+				_, err := db.ExecContext(ctx, `INSERT INTO channel_monitor_v2_display_rounds(group_id,round_start,round_end,config_version,minimum_real_requests,probes_per_round,cache_tenths,ttft_ms,probe_model) VALUES(2,$1,$2,0,20,4,0,0,'old')`, start, start.Add(time.Minute))
+				require.NoError(t, err)
+				var arrivals []int64
+				for sec := 0; sec < 300; sec++ {
+					for _, j := range tick(time.Duration(sec) * time.Second) {
+						if sec >= 60 {
+							arrivals = append(arrivals, j.groupID)
+						}
+					}
+				}
+				require.Len(t, arrivals, 7)
+				require.Contains(t, arrivals[:3], int64(1), "joining group cannot take all early positions")
+			case "unobserved":
+				_, err := db.ExecContext(ctx, `INSERT INTO channel_monitor_v2_display_rounds(group_id,round_start,round_end,config_version,minimum_real_requests,probes_per_round,cache_tenths,ttft_ms,probe_model) SELECT id,$1,$2,1,20,2,0,0,'test' FROM groups`, start, start.Add(time.Minute))
+				require.NoError(t, err)
+				_, err = db.ExecContext(ctx, `INSERT INTO channel_monitor_v2_probe_attempts(group_id,round_start,ordinal,cadence_slot,planned_at,started_at,finished_at,status,reason) VALUES (1,$1,1,1,$1,$1,$1,'success',''),(2,$1,1,1,$1,$1,$1,'abandoned','not_dispatched'),(2,$1,61,1,$1,$1,$1,'abandoned','not_dispatched')`, start)
+				require.NoError(t, err)
+				jobs := tick(time.Minute - 500*time.Millisecond)
+				require.Len(t, jobs, 1)
+				require.EqualValues(t, 2, jobs[0].groupID, "the only remaining launch goes to the group still without an observation")
+			case "withdrawn":
+				first := tick(0)
+				require.Len(t, first, 1)
+				_, err := db.ExecContext(ctx, "UPDATE groups SET status='inactive' WHERE id<>$1", first[0].groupID)
+				require.NoError(t, err)
+				var next []time.Duration
+				for i := 1; i < 60; i++ {
+					for _, j := range tick(time.Duration(i) * time.Second) {
+						require.Equal(t, first[0].groupID, j.groupID)
+						next = append(next, j.notBefore.Sub(start))
+					}
+				}
+				require.Len(t, next, 1)
+				require.Less(t, next[0], 42*time.Second, "withdrawn group must not postpone a healthy group's due job")
+			case "mixed traffic":
+				_, err := db.ExecContext(ctx, `INSERT INTO channel_monitor_v2_metrics_1m(group_id,bucket_start,success_requests) SELECT id,$1,20 FROM groups WHERE id>2`, start.Add(-time.Minute))
+				require.NoError(t, err)
+				var times []time.Duration
+				for i := 0; i < 300; i++ {
+					for _, j := range tick(time.Duration(i) * time.Second) {
+						times = append(times, j.notBefore.Sub(start))
+					}
+				}
+				require.Len(t, times, 2)
+				require.InDelta(t, 150, times[1].Seconds()-times[0].Seconds(), 2)
+				var gapUS int64
+				require.NoError(t, db.QueryRowContext(ctx, "SELECT min_gap_us FROM channel_monitor_v2_probe_cadences WHERE config_version=1 AND round_start=$1", start).Scan(&gapUS))
+				require.InDelta(t, 74_500_000, gapUS, 1, "transport spacing uses only the two eligible groups")
+			}
+		})
+	}
 }
