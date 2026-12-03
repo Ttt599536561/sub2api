@@ -2,9 +2,13 @@
 
 ## 当前代码和发布状态
 
+### 0.2.24-r7 Linux 镜像已发布
+
+2026-12-03，发行源码 `878c117d7` 和发布工作流 `c62a9df56` 已推送至 GitHub main。GHCR 正式标签 `ghcr.io/ttt599536561/sub2api-custom:0.2.24-r7` 支持 linux/amd64 与 linux/arm64，已完成原生运行和匿名拉取验证。服务器未部署。[镜像摘要、构建记录与升级说明](../deploy/CUSTOM_IMAGE_0.2.24-r7.md)
+
 ### r7 本地合入交接
 
-2026-12-03（北京时间），`feature/v2-low-traffic-monitor` 在来源工作树提交了 r7 完整源码 `db8c75c35d4e55504effae4236103eb35b797e0e`。主目录 `E:/sub2二次开发项目` 的本地 `main` 已从 `9fa1166b9` 快进到该提交。最近记录的公开镜像仍为 `0.2.24-r2`，本轮仅本地合入及复测。
+2026-12-03（北京时间），`feature/v2-low-traffic-monitor` 在来源工作树提交了 r7 完整源码 `db8c75c35d4e55504effae4236103eb35b797e0e`。主目录 `E:/sub2二次开发项目` 的本地 `main` 已从 `9fa1166b9` 快进到该提交。此处记录发布前的本地合入及复测。
 
 提交覆盖 V2 低流量配置、迁移 266/267、用户端卡片、真实请求统计与探测隔离，以及 QQ 生图退役和六键回复模板。六条后台路由和一条公开路由保留，普通 API 与批量生图继续使用共享钱包。[监控修复](changes/2026-12-03-channel-monitor-v2-low-traffic-audit.md#r7-修复与验证) · [QQ 退役及升级条件](changes/2026-12-03-qq-image-retirement.md) · [需求与验收](../tasks/prd-channel-monitor-v2-low-traffic.md#本机验收) · [开发计划](superpowers/plans/2026-12-02-channel-monitor-v2-low-traffic.md)。
 
