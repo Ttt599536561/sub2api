@@ -224,7 +224,7 @@ func (w *ChannelMonitorV2ProbeWorker) schedule(ctx context.Context, cfg *Channel
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var locked bool
 	if err = tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(194026701)`).Scan(&locked); err != nil || !locked {
 		return nil, err

@@ -71,7 +71,9 @@ func (s *monitorProbeSenderStub) Probe(ctx context.Context, groupID int64, platf
 	s.groupID, s.platform, s.model = groupID, platform, model
 	s.isProbe = isMonitorProbeContext(ctx)
 	if s.dispatched {
-		MarkMonitorProbeDispatched(ctx)
+		if err := MarkMonitorProbeDispatched(ctx); err != nil {
+			return monitorProbeResponse{}, err
+		}
 	}
 	if s.beforeReply != nil {
 		s.beforeReply(ctx)

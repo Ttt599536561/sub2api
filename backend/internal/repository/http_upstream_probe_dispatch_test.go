@@ -107,7 +107,7 @@ func TestHTTPUpstreamProbeSkipsGrokCompatibilityReplay(t *testing.T) {
 	req.Header.Set("X-XAI-Token-Auth", "xai-grok-cli")
 	resp, err := transport.RoundTrip(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { require.NoError(t, resp.Body.Close()) }()
 	require.Equal(t, []string{grokCLIProxyHost}, hosts)
 	require.Equal(t, http.StatusForbidden, resp.StatusCode)
 }
@@ -117,8 +117,8 @@ func TestHTTPUpstreamProbeDoesNotReplayRefusedHTTP2Stream(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				clientConn, peerConn := net.Pipe()
-				defer clientConn.Close()
-				defer peerConn.Close()
+				defer func() { require.NoError(t, clientConn.Close()) }()
+				defer func() { require.NoError(t, peerConn.Close()) }()
 				calls := 0
 				peerDone := make(chan error, 1)
 				go func() { peerDone <- serveHTTP2RefusedStreamPeer(peerConn, &calls) }()

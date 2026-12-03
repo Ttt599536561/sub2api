@@ -163,7 +163,7 @@ func TestChannelMonitorV2ProbePluginRequiresACompleteSuccessfulResponse(t *testi
 			resp, err := runtime.roundTrip(ctx, req, "", account)
 			require.True(t, MonitorProbeWasDispatched(ctx))
 			if resp != nil {
-				defer resp.Body.Close()
+				defer func() { require.NoError(t, resp.Body.Close()) }()
 			}
 			if tc.status != http.StatusOK {
 				require.Error(t, err)

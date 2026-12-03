@@ -391,7 +391,7 @@ func (s *monitorProbeGatewaySender) probeAnthropicGateway(ctx context.Context, g
 
 func (s *monitorProbeGatewaySender) probeGemini(ctx context.Context, groupID int64, platform, model string) (monitorProbeResponse, error) {
 	if s.gemini == nil {
-		return monitorProbeResponse{}, errors.New("Gemini gateway is unavailable")
+		return monitorProbeResponse{}, errors.New("probe gateway is unavailable for Gemini")
 	}
 	id := groupID
 	account, err := s.gemini.SelectAccountForModel(ctx, &id, "", model)
@@ -409,7 +409,7 @@ func (s *monitorProbeGatewaySender) probeGemini(ctx context.Context, groupID int
 	var forwardErr error
 	if account.Platform == PlatformAntigravity || platform == PlatformAntigravity {
 		if s.antigravity == nil {
-			return monitorProbeResponse{}, errors.New("Antigravity gateway is unavailable")
+			return monitorProbeResponse{}, errors.New("probe gateway is unavailable for Antigravity")
 		}
 		_, forwardErr = s.antigravity.ForwardGemini(ctx, c, account, model, "generateContent", false, body, false)
 	} else {

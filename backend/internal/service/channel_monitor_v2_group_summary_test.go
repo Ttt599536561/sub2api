@@ -31,13 +31,13 @@ func TestChannelMonitorV2GroupSummaryLowTrafficStates(t *testing.T) {
 	th := DefaultChannelMonitorV2HealthThresholds()
 	draw, ms := 853, int64(45)
 	input := ChannelMonitorV2SummaryInput{MinimumRealRequests: 20, CacheTenths: &draw, DisplayTTFTMs: &ms}
-	m, health, signals := ChannelMonitorV2SummaryValues(input, th)
+	m, health, _ := ChannelMonitorV2SummaryValues(input, th)
 	require.Nil(t, m.Availability)
 	require.Equal(t, .853, *m.CacheRate)
 	require.Equal(t, ms, *m.TTFTP50Ms)
 	require.Equal(t, "no-data", health)
 	input.Real = ChannelMonitorV2Metric{SuccessRequests: 1, ErrorRequests: 1, RequestCount: 2, ErrorRate: .5}
-	m, health, signals = ChannelMonitorV2SummaryValues(input, th)
+	m, health, signals := ChannelMonitorV2SummaryValues(input, th)
 	require.Equal(t, .5, *m.Availability)
 	require.Equal(t, "critical", health)
 	require.Equal(t, "critical", signals.Availability)
