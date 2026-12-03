@@ -1,5 +1,7 @@
 # 渠道监控 V2 需求补充：按分组立即探测与色块判定
 
+2026-12-04 调度规则更新：本地已改为共同轮次内均匀错峰并发，取消 r7/r8 的全站预算、固定间隔与探测名额限制。下文有关旧预算的记录用于追溯历史。[最新调度与验收](../docs/changes/2026-12-04-channel-monitor-v2-probe-cadence.md)。
+
 **状态**　本地实现见[开发交接](../docs/changes/2026-12-03-channel-monitor-v2-group-probe-status.md)。基线为 Sub2 `0.2.24-r7`，整理日期为 2026-12-03。适用于用户端 V2 低流量分组卡片和管理员对指定分组的手动探测。[原版低流量需求](prd-channel-monitor-v2-low-traffic.md)
 
 ## 1. 用户要解决的问题

@@ -11,11 +11,8 @@ import (
 )
 
 const (
-	monitorProbeConcurrency    = 4
-	monitorProbeTimeout        = 25 * time.Second
-	monitorProbeTick           = time.Second
-	monitorProbeDailyLimit     = 100
-	monitorProbeBudgetInterval = 24 * time.Hour / monitorProbeDailyLimit
+	monitorProbeTimeout = 25 * time.Second
+	monitorProbeTick    = time.Second
 )
 
 type monitorProbeDispatchDeadlineKey struct{}
@@ -31,16 +28,19 @@ func monitorProbeDispatchDeadline(ctx context.Context) time.Time {
 }
 
 type monitorProbeJob struct {
-	manual        bool
-	groupID       int64
-	round         time.Time
-	roundEnd      time.Time
-	ordinal       int
-	model         string
-	configVersion int
+	enabledPlatforms []string  // immutable platform snapshot for this configuration version
+	notBefore        time.Time // automatic slots may be claimed up to the next scheduler tick
+	manual           bool
+	groupID          int64
+	round            time.Time
+	roundEnd         time.Time
+	ordinal          int
+	model            string
+	configVersion    int
 }
 
 type monitorProbeOutcome struct {
+	startedAt      *time.Time // actual execution start for a preclaimed automatic slot
 	status, reason string
 	accountID      int64
 	dispatched     bool
@@ -90,6 +90,7 @@ func (w *ChannelMonitorV2ProbeWorker) loop(ctx context.Context) {
 			return
 		case <-timer.C:
 		}
+		tickStart := time.Now()
 		interval := monitorProbeTick
 		if !w.settings.GetChannelMonitorRuntime(ctx).PassiveAggregationAllowed() {
 			interval = 10 * time.Second
@@ -111,7 +112,8 @@ func (w *ChannelMonitorV2ProbeWorker) loop(ctx context.Context) {
 				go w.execute(ctx, job)
 			}
 		}
-		timer.Reset(interval)
+		// Account for planning time so polling latency does not accumulate across a round.
+		timer.Reset(interval - time.Since(tickStart))
 	}
 }
 
@@ -123,25 +125,37 @@ func (w *ChannelMonitorV2ProbeWorker) execute(parent context.Context, job monito
 }
 
 func (w *ChannelMonitorV2ProbeWorker) executeProbe(parent context.Context, job monitorProbeJob) error {
+	if delay := time.Until(job.notBefore); delay > 0 {
+		timer := time.NewTimer(delay)
+		select {
+		case <-parent.Done():
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+	startedAt := time.Now().UTC()
 	ctx, cancel := context.WithTimeout(parent, monitorProbeTimeout)
 	defer cancel()
 	result := monitorProbeOutcome{status: "abandoned", reason: "not_dispatched"}
-	if w.settings.GetChannelMonitorRuntime(ctx).PassiveAggregationAllowed() {
-		cfg, err := w.repo.GetConfig(ctx)
-		if err == nil && cfg.Version == job.configVersion && time.Now().Before(job.roundEnd) {
-			groups, _ := effectiveMonitorProbeGroups(cfg)
-			if _, ok := groups[job.groupID]; ok {
-				dispatchCtx := context.WithValue(ctx, monitorProbeDispatchDeadlineKey{}, job.roundEnd)
-				authorize := monitorProbeDispatchAuthorization(func(ctx context.Context, groupPlatform string) error {
-					return w.authorizeDispatch(ctx, job, groupPlatform)
-				})
-				dispatchCtx = context.WithValue(dispatchCtx, monitorProbeDispatchAuthorizationKey{}, authorize)
-				result = w.executor.run(dispatchCtx, job, enabledMonitorProbePlatforms(cfg))
-			}
+	if ctx.Err() == nil && startedAt.Before(job.roundEnd) && w.settings.GetChannelMonitorRuntime(ctx).PassiveAggregationAllowed() {
+		// The claim already validated the saved group and platforms. Checking its
+		// version avoids decoding the entire published directory for each probe.
+		var current bool
+		err := w.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM channel_monitor_v2_config WHERE id=1 AND version=$1)", job.configVersion).Scan(&current)
+		if err == nil && current {
+			dispatchCtx := context.WithValue(ctx, monitorProbeDispatchDeadlineKey{}, job.roundEnd)
+			authorize := monitorProbeDispatchAuthorization(func(ctx context.Context, groupPlatform string) error {
+				return w.authorizeDispatch(ctx, job, groupPlatform)
+			})
+			dispatchCtx = context.WithValue(dispatchCtx, monitorProbeDispatchAuthorizationKey{}, authorize)
+			result = w.executor.run(dispatchCtx, job, job.enabledPlatforms)
 		}
 	}
 	if parent.Err() != nil && result.dispatched && result.reason == "cancelled" {
 		result.status, result.reason = "abandoned", "shutdown"
+	}
+	if !job.notBefore.IsZero() {
+		result.startedAt = &startedAt
 	}
 	saveCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
 	defer done()
@@ -180,66 +194,20 @@ SELECT EXISTS(
 	return nil
 }
 
-// finishProbe commits the terminal state and refunds only reservations known not to have reached the upstream transport.
+// Only the owner of a running attempt can finalize it. No daily reservation is involved.
 func (w *ChannelMonitorV2ProbeWorker) finishProbe(ctx context.Context, job monitorProbeJob, result monitorProbeOutcome) error {
-	tx, err := w.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var startedAt time.Time
 	table := "channel_monitor_v2_probe_attempts"
 	if job.manual {
 		table = "channel_monitor_v2_manual_probe_attempts"
 	}
-	err = tx.QueryRowContext(ctx, `
+	_, err := w.db.ExecContext(ctx, `
 UPDATE `+table+`
-SET status=$4,reason=$5,account_id=NULLIF($6,0),finished_at=NOW()
-WHERE group_id=$1 AND round_start=$2 AND ordinal=$3 AND status='running'
-RETURNING started_at`, job.groupID, job.round, job.ordinal, result.status, result.reason, result.accountID).Scan(&startedAt)
-	if err == sql.ErrNoRows {
-		return tx.Commit()
-	}
-	if err != nil {
-		return err
-	}
-	if !result.dispatched {
-		day, dayStart := monitorProbeBudgetDay(startedAt)
-		var locked bool
-		if err := tx.QueryRowContext(ctx, `SELECT TRUE FROM channel_monitor_v2_probe_budget_days WHERE budget_date=$1::date FOR UPDATE`, day).Scan(&locked); err != nil {
-			return err
-		}
-		if job.manual {
-			if _, err := tx.ExecContext(ctx, `UPDATE channel_monitor_v2_probe_budget_days SET used_attempts=used_attempts-1,updated_at=NOW() WHERE budget_date=$1::date`, day); err != nil {
-				return err
-			}
-			return tx.Commit()
-		}
-		var lastDispatched sql.NullTime
-		if err := tx.QueryRowContext(ctx, `
-SELECT MAX(started_at) FROM channel_monitor_v2_probe_attempts
-WHERE started_at >= $1 AND started_at < $1::timestamptz + interval '24 hours'
-  AND NOT (group_id=$2 AND round_start=$3 AND ordinal=$4)
-  AND NOT (status='abandoned' AND reason='not_dispatched')`, dayStart, job.groupID, job.round, job.ordinal).Scan(&lastDispatched); err != nil {
-			return err
-		}
-		var nextAllowed any
-		if lastDispatched.Valid {
-			nextAllowed = monitorProbeNextAllowedAt(lastDispatched.Time)
-		}
-		if _, err := tx.ExecContext(ctx, `
-UPDATE channel_monitor_v2_probe_budget_days
-SET used_attempts=GREATEST(used_attempts-1,0),next_allowed_at=$2,updated_at=NOW()
-WHERE budget_date=$1::date`, day, nextAllowed); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+SET status=$4,reason=$5,account_id=NULLIF($6,0),started_at=COALESCE($7,started_at),finished_at=NOW()
+WHERE group_id=$1 AND round_start=$2 AND ordinal=$3 AND status='running'`, job.groupID, job.round, job.ordinal, result.status, result.reason, result.accountID, result.startedAt)
+	return err
 }
 
-// The transaction serializes planning/claiming. Network I/O starts only after
-// the global budget reservation and probe row are committed.
+// Serialize planning and claiming across replicas. Network I/O starts after commit.
 func (w *ChannelMonitorV2ProbeWorker) schedule(ctx context.Context, cfg *ChannelMonitorV2Config, now time.Time) ([]monitorProbeJob, error) {
 	tx, err := w.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -257,8 +225,8 @@ func (w *ChannelMonitorV2ProbeWorker) schedule(ctx context.Context, cfg *Channel
 	if _, err = tx.ExecContext(ctx, `DELETE FROM channel_monitor_v2_display_rounds WHERE (group_id,round_start) IN (SELECT group_id,round_start FROM channel_monitor_v2_display_rounds WHERE round_end < $1::timestamptz - interval '32 days' ORDER BY round_end LIMIT 100)`, now); err != nil {
 		return nil, err
 	}
-	day, _ := monitorProbeBudgetDay(now)
-	if _, err = tx.ExecContext(ctx, `DELETE FROM channel_monitor_v2_probe_budget_days WHERE budget_date < $1::date - 90`, day); err != nil {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM channel_monitor_v2_probe_cadences
+WHERE round_start < $1::timestamptz - interval '32 days'`, now); err != nil {
 		return nil, err
 	}
 	if err = reapLostMonitorProbeAttempts(ctx, tx, now); err != nil {

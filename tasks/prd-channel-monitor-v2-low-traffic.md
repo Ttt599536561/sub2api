@@ -1,5 +1,7 @@
 # Sub2 渠道监控 V2：低流量分组的指标与历史色块
 
+2026-12-04 调度规则更新：本地已改为共同轮次内均匀错峰并发，取消 r7/r8 的全站预算、固定间隔与探测名额限制。下文有关旧预算的记录用于追溯历史。[最新调度与验收](../docs/changes/2026-12-04-channel-monitor-v2-probe-cadence.md)。
+
 日期：2026-12-02（北京时间）
 
 状态：r7 已完成本地验收，源码提交 `db8c75c35` 已合入本地 `main`。见[合入交接](../docs/HANDOFF.md#r7-本地合入交接)与[r7 复审验证](../docs/changes/2026-12-03-channel-monitor-v2-low-traffic-audit.md#r7-修复与验证)。适用项目：`sub2api`。代码基线：`v0.2.24-r2`，主仓提交 `9fa1166b9`。开发设计与执行顺序见[开发计划](../docs/superpowers/plans/2026-12-02-channel-monitor-v2-low-traffic.md)。

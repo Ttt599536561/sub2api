@@ -47,3 +47,12 @@ func TestChannelMonitorV2AggregatorAdaptiveChunk(t *testing.T) {
 	require.Greater(t, s.backfillChunk, 30*time.Minute)
 	require.LessOrEqual(t, s.backfillChunk, channelMonitorV2MaxChunkForDepth(now, cursor.Add(-30*time.Minute)))
 }
+
+func TestMonitorAggregationAlignsLowTrafficCadence(t *testing.T) {
+	finished := time.Date(2026, 12, 4, 0, 55, 53, 0, time.UTC)
+	require.Equal(t, 247*time.Second, monitorAggregationDelay(finished, 5*time.Minute, 0, true))
+	require.Equal(t, 7*time.Second, monitorAggregationDelay(finished, time.Minute, 0, true))
+	require.Equal(t, time.Minute, monitorAggregationDelay(finished.Truncate(time.Minute), time.Minute, 0, true))
+	require.Equal(t, 5*time.Minute, monitorAggregationDelay(finished, 5*time.Minute, 0, false))
+	require.Equal(t, 10*time.Minute, monitorAggregationDelay(finished, 5*time.Minute, 10*time.Minute, true))
+}

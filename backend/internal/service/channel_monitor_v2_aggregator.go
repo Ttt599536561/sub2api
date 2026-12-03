@@ -149,6 +149,7 @@ func (s *ChannelMonitorV2Aggregator) kick() {
 func (s *ChannelMonitorV2Aggregator) loop() {
 	for {
 		interval := time.Minute
+		alignProbeRound := false
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		if !s.passiveAggregationAllowed(ctx) {
 			cancel()
@@ -165,6 +166,7 @@ func (s *ChannelMonitorV2Aggregator) loop() {
 				}
 				continue
 			}
+			alignProbeRound = cfg.LowTrafficDisplay != nil && cfg.LowTrafficDisplay.Enabled && len(cfg.LowTrafficDisplay.PublishedGroups) != 0
 			if cfg.RefreshIntervalSeconds > 0 {
 				interval = time.Duration(cfg.RefreshIntervalSeconds) * time.Second
 			}
@@ -176,13 +178,22 @@ func (s *ChannelMonitorV2Aggregator) loop() {
 		s.mu.Lock()
 		floor := s.nextWaitFloor
 		s.mu.Unlock()
-		if floor > interval {
-			interval = floor
-		}
-		if !s.wait(interval) {
+		if !s.wait(monitorAggregationDelay(time.Now(), interval, floor, alignProbeRound)) {
 			return
 		}
 	}
+}
+
+// When probes share UTC rounds, publish the previous round's watermark near
+// the new boundary instead of drifting by the duration of every aggregation.
+func monitorAggregationDelay(now time.Time, period, backoff time.Duration, alignProbeRound bool) time.Duration {
+	if backoff > period {
+		return backoff
+	}
+	if !alignProbeRound || backoff > 0 {
+		return period
+	}
+	return now.UTC().Truncate(period).Add(period).Sub(now)
 }
 
 func (s *ChannelMonitorV2Aggregator) passiveAggregationAllowed(ctx context.Context) bool {

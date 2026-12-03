@@ -1,5 +1,7 @@
 # 渠道监控 V2 开发文档：按分组立即探测与色块判定
 
+2026-12-04 调度规则更新：本地已改为共同轮次内均匀错峰并发，取消 r7/r8 的全站预算、固定间隔与探测名额限制。下文有关旧预算的记录用于追溯历史。[最新调度与验收](../../changes/2026-12-04-channel-monitor-v2-probe-cadence.md)。
+
 **给接手开发的 AI**　逐项执行下方清单。先读[本次 PRD](../../../tasks/prd-channel-monitor-v2-group-probe-status.md)，其中的验收结果是实现依据；真实请求门槛与备用指标沿用[低流量基线 PRD](../../../tasks/prd-channel-monitor-v2-low-traffic.md)。本文保留编码前的计划。实际采用的预算、时间边界、迁移和验证结果见[实现交接](../../changes/2026-12-03-channel-monitor-v2-group-probe-status.md)。
 
 **目标**　管理员可以用已保存的模型验证指定分组。普通用户通过现有颜色判断最近一次验证结果和各时段的稳定性。

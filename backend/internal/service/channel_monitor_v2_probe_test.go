@@ -355,22 +355,6 @@ func TestChannelMonitorV2ProbeDispatchCannotCrossRoundBoundary(t *testing.T) {
 	require.True(t, MonitorProbeWasDispatched(active))
 }
 
-func TestChannelMonitorV2ProbeBudgetUsesShanghaiCalendarDayAndHardLimit(t *testing.T) {
-	beforeMidnightUTC := time.Date(2026, 12, 2, 15, 59, 0, 0, time.UTC)
-	day, start := monitorProbeBudgetDay(beforeMidnightUTC)
-	require.Equal(t, "2026-12-02", day)
-	require.Equal(t, time.Date(2026, 12, 1, 16, 0, 0, 0, time.UTC), start)
-
-	afterMidnightUTC := time.Date(2026, 12, 2, 16, 0, 0, 0, time.UTC)
-	day, start = monitorProbeBudgetDay(afterMidnightUTC)
-	require.Equal(t, "2026-12-03", day)
-	require.Equal(t, time.Date(2026, 12, 2, 16, 0, 0, 0, time.UTC), start)
-
-	require.False(t, monitorProbeBudgetAllowed(monitorProbeDailyLimit, time.Time{}, afterMidnightUTC))
-	require.False(t, monitorProbeBudgetAllowed(99, afterMidnightUTC.Add(time.Minute), afterMidnightUTC))
-	require.True(t, monitorProbeBudgetAllowed(99, afterMidnightUTC.Add(-time.Second), afterMidnightUTC))
-}
-
 func TestChannelMonitorV2ProbeSenderRejectsUnknownPlatform(t *testing.T) {
 	sender := &monitorProbeGatewaySender{}
 	_, err := sender.Probe(context.Background(), 42, "not-a-platform", "probe-model")

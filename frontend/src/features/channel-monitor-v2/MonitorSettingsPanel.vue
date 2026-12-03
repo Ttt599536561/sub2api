@@ -208,7 +208,7 @@
               />
             </label>
             <p class="rounded-xl bg-blue-50 px-3 py-2 text-xs text-blue-800 dark:bg-blue-900/20 dark:text-blue-200">
-              {{ t('channelMonitorV2.settings.probeBudgetHint') }}
+              {{ t('channelMonitorV2.settings.probeCadenceHint') }}
             </p>
             <div>
               <h4 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('channelMonitorV2.settings.publishedGroups') }}</h4>

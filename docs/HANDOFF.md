@@ -2,6 +2,10 @@
 
 ## 当前代码和发布状态
 
+### 本地开发：分组探测同轮错峰并发
+
+本地代码将自动探测改为共享轮次内错峰派发，并取消手动和自动探测的全站预算。下方 r8 是已经发布的旧调度版本。源码范围、迁移 269、兼容性及验证见[本轮记录](changes/2026-12-04-channel-monitor-v2-probe-cadence.md)。
+
 ### 0.2.24-r8 Linux 镜像已发布
 
 2026-12-04，应用源码 `0d9cce43d` 和发布工作流 `b085b3dc2` 已推送到 GitHub main。正式标签 `ghcr.io/ttt599536561/sub2api-custom:0.2.24-r8` 已通过 linux/amd64、linux/arm64 原生运行和匿名拉取验证。本轮仅发布镜像。[镜像摘要与构建记录](../deploy/CUSTOM_IMAGE_0.2.24-r8.md) · [分组探测、迁移 268 与升级说明](changes/2026-12-03-channel-monitor-v2-group-probe-status.md)

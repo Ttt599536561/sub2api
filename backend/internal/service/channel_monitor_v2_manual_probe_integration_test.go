@@ -21,11 +21,11 @@ func testManualProbeClaim(t *testing.T, db *sql.DB, cfg ChannelMonitorV2Config) 
 		{GroupID: 43, ProbesPerRound: 1, ProbeModel: "A"}, {GroupID: 44, ProbesPerRound: 1, ProbeModel: "B"},
 	}}
 	now := time.Date(2031, 1, 3, 12, 1, 0, 0, time.UTC)
-	day, _ := monitorProbeBudgetDay(now)
+	day := "2031-01-03"
 	next := now.Add(14 * time.Minute)
 	_, err := db.ExecContext(ctx, "UPDATE channel_monitor_v2_config SET version=2; DELETE FROM channel_monitor_v2_probe_attempts")
 	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, "INSERT INTO channel_monitor_v2_probe_budget_days(budget_date,used_attempts,next_allowed_at) VALUES($1,98,$2) ON CONFLICT(budget_date) DO UPDATE SET used_attempts=98,next_allowed_at=excluded.next_allowed_at", day, next)
+	_, err = db.ExecContext(ctx, "INSERT INTO channel_monitor_v2_probe_budget_days(budget_date,used_attempts,next_allowed_at) VALUES($1,100,$2) ON CONFLICT(budget_date) DO UPDATE SET used_attempts=100,next_allowed_at=excluded.next_allowed_at", day, next)
 	require.NoError(t, err)
 
 	var wg sync.WaitGroup
@@ -69,14 +69,16 @@ WHERE group_id=$1 AND round_start=$2 AND NOT(status='abandoned' AND reason='not_
 	testLegacyInsertDuringManual(t, db, job, now)
 	_, _, err = w.claimManualProbe(ctx, &cfg, 43, 2, "admin:1", "first", now)
 	require.ErrorIs(t, err, ErrIdempotencyKeyConflict)
-	_, _, err = w.claimManualProbe(ctx, &cfg, 44, 2, "admin:2", "second", now)
-	require.ErrorIs(t, err, ErrChannelMonitorProbeBusy)
+	second, _, err := w.claimManualProbe(ctx, &cfg, 44, 2, "admin:2", "second", now)
+	require.NoError(t, err)
+	require.NotEqual(t, job.ordinal, second.ordinal, "independent clicks use distinct attempts")
+	require.NoError(t, w.finishProbe(ctx, second, monitorProbeOutcome{status: "success", dispatched: true}))
 	require.NoError(t, w.finishProbe(ctx, job, monitorProbeOutcome{status: "abandoned", reason: "not_dispatched"}))
 	require.NoError(t, w.finishProbe(ctx, job, monitorProbeOutcome{status: "abandoned", reason: "not_dispatched"}))
 	var used int
 	var actualNext time.Time
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT used_attempts,next_allowed_at FROM channel_monitor_v2_probe_budget_days WHERE budget_date=$1", day).Scan(&used, &actualNext))
-	require.Equal(t, 98, used)
+	require.Equal(t, 100, used)
 	require.True(t, next.Equal(actualNext))
 	_, status, err := w.claimManualProbe(ctx, &cfg, 44, 2, "admin:1", "first", now)
 	require.NoError(t, err)
@@ -85,31 +87,28 @@ WHERE group_id=$1 AND round_start=$2 AND NOT(status='abandoned' AND reason='not_
 		j, _, err := w.claimManualProbe(ctx, &cfg, 44, 2, "admin:1", "complete", now)
 		require.NoError(t, err)
 		require.NoError(t, w.finishProbe(ctx, j, monitorProbeOutcome{status: "success", dispatched: true}))
-		_, err = db.ExecContext(ctx, "UPDATE channel_monitor_v2_probe_budget_days SET next_allowed_at=NULL WHERE budget_date=$1", day)
-		require.NoError(t, err)
 		_, err = db.ExecContext(ctx, "UPDATE channel_monitor_v2_watermarks SET data_through=$1 WHERE id=1", now)
 		require.NoError(t, err)
-		tx, err := db.BeginTx(ctx, nil)
-		require.NoError(t, err)
-		defer func() { _ = tx.Rollback() }()
 		target := cfg
 		target.GroupIDs = []int64{44}
-		jobs, err := claimMonitorProbes(ctx, tx, &target, j.roundEnd.Add(-time.Second))
-		require.NoError(t, err)
+		var jobs []monitorProbeJob
+		for at := now; at.Before(j.roundEnd); at = at.Add(time.Second) {
+			batch, err := w.schedule(ctx, &target, at)
+			require.NoError(t, err)
+			jobs = append(jobs, batch...)
+			if len(jobs) > 0 {
+				break
+			}
+		}
 		require.Len(t, jobs, 1)
 		require.Equal(t, 1, jobs[0].ordinal, "r7 automatic ordinals begin at one independently of manual history")
-		require.NoError(t, tx.Commit())
 		require.NoError(t, w.finishProbe(ctx, jobs[0], monitorProbeOutcome{status: "abandoned", reason: "not_dispatched"}))
 		var paced sql.NullTime
 		require.NoError(t, db.QueryRowContext(ctx, "SELECT used_attempts,next_allowed_at FROM channel_monitor_v2_probe_budget_days WHERE budget_date=$1", day).Scan(&used, &paced))
-		require.Equal(t, 99, used, "keep the completed manual charge")
-		require.False(t, paced.Valid, "automatic refund must not rebuild pacing from a manual timestamp")
+		require.Equal(t, 100, used, "neither manual terminal nor unsent auto attempt affects legacy reservations")
+		require.True(t, paced.Valid && paced.Time.Equal(next))
 	})
 
-	_, err = db.ExecContext(ctx, "UPDATE channel_monitor_v2_probe_budget_days SET used_attempts=100 WHERE budget_date=$1", day)
-	require.NoError(t, err)
-	_, _, err = w.claimManualProbe(ctx, &cfg, 44, 2, "admin:2", "second", now)
-	require.ErrorIs(t, err, ErrChannelMonitorProbeBudgetExhausted)
 	_, _, err = w.claimManualProbe(ctx, &cfg, 41, 2, "admin:2", "third", now)
 	require.ErrorIs(t, err, ErrChannelMonitorProbeIneligible)
 }
@@ -124,6 +123,7 @@ func (r *manualProbeConfigStub) GetConfig(context.Context) (*ChannelMonitorV2Con
 }
 
 type manualProbeTestSender struct {
+	sentAt    time.Time
 	calls     int
 	groupID   int64
 	model     string
@@ -135,6 +135,7 @@ func (s *manualProbeTestSender) Probe(ctx context.Context, groupID int64, platfo
 	if err := MarkMonitorProbeDispatched(ctx); err != nil {
 		return monitorProbeResponse{}, err
 	}
+	s.sentAt = time.Now()
 	s.calls++
 	s.groupID, s.model = groupID, model
 	return monitorProbeResponse{StatusCode: 200, AccountID: s.accountID, Body: []byte(`{"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}`)}, nil
@@ -157,9 +158,6 @@ VALUES(145,NOW()-interval '1 minute',NOW()+interval '5 minutes',2,5,1,200,100,'s
 	w := &ChannelMonitorV2ProbeWorker{db: db, repo: &manualProbeConfigStub{cfg: &cfg}, settings: &monitorProbeRuntimeStub{enabled: true}, runCtx: runCtx, cancel: cancel,
 		executor: &monitorProbeExecutor{groups: monitorProbeGroupReaderStub{group: &Group{ID: 145, Platform: PlatformOpenAI, Status: StatusActive}}, sender: sender}}
 	defer w.Stop()
-	day, _ := monitorProbeBudgetDay(time.Now())
-	_, err = db.ExecContext(ctx, "DELETE FROM channel_monitor_v2_probe_budget_days WHERE budget_date=$1", day)
-	require.NoError(t, err)
 	for range 2 {
 		status, err := w.RunManualProbe(ctx, 145, 2, "admin:1", "test-key")
 		require.NoError(t, err)
@@ -172,6 +170,22 @@ VALUES(145,NOW()-interval '1 minute',NOW()+interval '5 minutes',2,5,1,200,100,'s
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FILTER(WHERE group_id=145),COUNT(*) FILTER(WHERE group_id=144) FROM channel_monitor_v2_manual_probe_attempts WHERE manual_key_hash=$1", HashIdempotencyKey("test-key")).Scan(&own, &other))
 	require.Equal(t, 1, own)
 	require.Zero(t, other)
+
+	t.Run("preclaimed automatic slot waits to send and publishes actual start", func(t *testing.T) {
+		job := monitorProbeJob{groupID: 145, configVersion: 2, model: "saved-model", ordinal: 1, enabledPlatforms: []string{PlatformOpenAI}}
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT round_start,round_end FROM channel_monitor_v2_display_rounds WHERE group_id=145 ORDER BY round_start DESC LIMIT 1`).Scan(&job.round, &job.roundEnd))
+		job.notBefore = time.Now().UTC().Add(350 * time.Millisecond).Truncate(time.Microsecond)
+		_, err := db.ExecContext(ctx, `INSERT INTO channel_monitor_v2_probe_attempts(group_id,round_start,ordinal,cadence_slot,planned_at,started_at,status) VALUES($1,$2,$3,1,$4,$4,'running')`, job.groupID, job.round, job.ordinal, job.notBefore)
+		require.NoError(t, err)
+		require.NoError(t, w.executeProbe(ctx, job))
+		require.Equal(t, 2, sender.calls)
+		require.False(t, sender.sentAt.Before(job.notBefore))
+		var began time.Time
+		var status string
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT status,started_at FROM channel_monitor_v2_probe_attempts WHERE group_id=$1 AND round_start=$2 AND ordinal=$3`, job.groupID, job.round, job.ordinal).Scan(&status, &began))
+		require.Equal(t, "success", status)
+		require.False(t, began.Before(job.notBefore))
+	})
 }
 
 func testLegacyInsertDuringManual(t *testing.T, db *sql.DB, job monitorProbeJob, now time.Time) {

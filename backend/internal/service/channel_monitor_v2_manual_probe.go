@@ -11,10 +11,8 @@ import (
 )
 
 var (
-	ErrChannelMonitorProbeIneligible      = appErrors.Conflict("CHANNEL_MONITOR_PROBE_INELIGIBLE", "group is not eligible for a manual probe")
-	ErrChannelMonitorProbeBusy            = appErrors.Conflict("CHANNEL_MONITOR_PROBE_BUSY", "probe capacity is in use")
-	ErrChannelMonitorProbeBudgetExhausted = appErrors.TooManyRequests("CHANNEL_MONITOR_PROBE_BUDGET_EXHAUSTED", "daily probe budget exhausted")
-	ErrChannelMonitorProbeUnavailable     = appErrors.ServiceUnavailable("CHANNEL_MONITOR_PROBE_UNAVAILABLE", "probe worker is unavailable")
+	ErrChannelMonitorProbeIneligible  = appErrors.Conflict("CHANNEL_MONITOR_PROBE_INELIGIBLE", "group is not eligible for a manual probe")
+	ErrChannelMonitorProbeUnavailable = appErrors.ServiceUnavailable("CHANNEL_MONITOR_PROBE_UNAVAILABLE", "probe worker is unavailable")
 )
 
 // RunManualProbe replays the original attempt on duplicate clicks, including while the
@@ -124,31 +122,6 @@ AND (platform=ANY($2) OR platform=$3) FOR SHARE`, groupID, pq.Array(platforms), 
 	if err != nil {
 		return job, "", err
 	}
-	var running, groupRunning int
-	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(*) FILTER(WHERE group_id=$1)
-FROM channel_monitor_v2_all_probe_attempts WHERE status='running'`, groupID).Scan(&running, &groupRunning); err != nil {
-		return job, "", err
-	}
-	if running >= monitorProbeConcurrency || groupRunning > 0 {
-		return job, "", ErrChannelMonitorProbeBusy
-	}
-
-	day, _ := monitorProbeBudgetDay(now)
-	if _, err = tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_probe_budget_days(budget_date)
-VALUES($1::date) ON CONFLICT DO NOTHING`, day); err != nil {
-		return job, "", err
-	}
-	var used int
-	err = tx.QueryRowContext(ctx, `UPDATE channel_monitor_v2_probe_budget_days
-SET used_attempts=used_attempts+1,updated_at=NOW() WHERE budget_date=$1::date AND used_attempts<$2
-RETURNING used_attempts`, day, monitorProbeDailyLimit).Scan(&used)
-	if errors.Is(err, sql.ErrNoRows) {
-		return job, "", ErrChannelMonitorProbeBudgetExhausted
-	}
-	if err != nil {
-		return job, "", err
-	}
-
 	// Preserve any already published display snapshot, including snapshots from
 	// earlier configuration versions. Dispatch always uses the current saved model.
 	target := *cfg
@@ -160,7 +133,7 @@ RETURNING used_attempts`, day, monitorProbeDailyLimit).Scan(&used)
 	if err = w.plan(ctx, tx, &target, now, period); err != nil {
 		return job, "", err
 	}
-	job = monitorProbeJob{manual: true, groupID: groupID, model: group.ProbeModel, configVersion: version}
+	job = monitorProbeJob{enabledPlatforms: platforms, manual: true, groupID: groupID, model: group.ProbeModel, configVersion: version}
 	err = tx.QueryRowContext(ctx, `SELECT round_start,round_end FROM channel_monitor_v2_display_rounds
 WHERE group_id=$1 AND round_start<=$2 AND round_end>$2 ORDER BY round_start DESC LIMIT 1`, groupID, now).Scan(&job.round, &job.roundEnd)
 	if errors.Is(err, sql.ErrNoRows) {
