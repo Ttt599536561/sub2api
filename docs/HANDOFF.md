@@ -2,9 +2,9 @@
 
 ## 当前代码和发布状态
 
-### 本地主目录后续开发：分组立即探测与色块判定
+### 0.2.24-r8 Linux 镜像已发布
 
-本地代码增加管理员按组探测、持久幂等和纯探测样本的当前／历史分色。迁移 268、复测、兼容性及源码范围见[实现交接](changes/2026-12-03-channel-monitor-v2-group-probe-status.md)。下面的公开 r7 镜像对应更早的发行源码。
+2026-12-04，应用源码 `0d9cce43d` 和发布工作流 `b085b3dc2` 已推送到 GitHub main。正式标签 `ghcr.io/ttt599536561/sub2api-custom:0.2.24-r8` 已通过 linux/amd64、linux/arm64 原生运行和匿名拉取验证。本轮仅发布镜像。[镜像摘要与构建记录](../deploy/CUSTOM_IMAGE_0.2.24-r8.md) · [分组探测、迁移 268 与升级说明](changes/2026-12-03-channel-monitor-v2-group-probe-status.md)
 
 ### 0.2.24-r7 Linux 镜像已发布
 
