@@ -16,7 +16,7 @@ env:
   IMAGE: ghcr.io/ttt599536561/sub2api-custom
   VERSION: 0.2.24-r7
   # Build the exact application commit requested for this release, independent of the workflow commit.
-  SOURCE_COMMIT: afaf01c1adf6b17d714d3c9ceab79796e6aa04a2
+  SOURCE_COMMIT: e1667b432edafe2940715cfcc9cff4c679653c86
 
 jobs:
   gate:
