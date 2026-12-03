@@ -143,7 +143,7 @@ export default {
       minimumRealRequests: 'Real-request sample threshold N',
       probeCadenceHint: 'Set 1–60 automatic probes per round for each low-traffic group. Probe starts for each group are spaced evenly across the 1- or 5-minute aggregation interval. A probe can start while an earlier one is still running. Probes may incur upstream charges.',
       publishedGroups: 'Published groups and fallback ranges',
-      publishedGroupsHint: 'Select active monitored groups on enabled platforms. Selected groups are hidden from users when their platform is disabled. Real cache and TTFT measurements replace these ranges once N is reached.',
+      publishedGroupsHint: 'Select active monitored groups on enabled platforms. Disabling a platform hides its groups. The card shows the cache rate from the tooltip of the latest bucket with a real request or a completed probe, or — if that rate is missing. Only an entirely empty window uses the fallback from the latest round for that group. TTFT uses measured values once N real requests are reached.',
       publishableGroupsEmpty: 'No active groups are currently in the monitored scope.',
       probesPerRound: 'Automatic probes per round',
       cacheMin: 'Fallback cache minimum %',

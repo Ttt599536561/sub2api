@@ -141,7 +141,7 @@ export default {
       minimumRealRequests: '真实请求样本门槛 N',
       probeCadenceHint: '每个低流量分组每轮可配置 1–60 次自动探测。系统将该组的探测均匀分布在 1 分钟或 5 分钟的汇总周期内，后一次可在前一次结束前启动。探测可能产生上游费用。',
       publishedGroups: '公开分组及备用区间',
-      publishedGroupsHint: '仅可选择监控范围内且平台已启用的活跃分组。关闭平台时，已选分组暂不对用户展示。真实请求达到 N 后，缓存率与首 Token 改用实测数据。',
+      publishedGroupsHint: '仅可发布已启用平台内的活跃监控分组。关闭平台后，其分组暂时隐藏。卡片缓存率与最近一个有真实请求或已完成探测的色块悬停值一致，缺值显示「—」。仅当所选窗口内所有格都无记录时，才取本组最新轮次的备用值。首 Token 在真实请求达到 N 后使用实测值。',
       publishableGroupsEmpty: '当前监控范围内没有可发布的活跃分组。',
       probesPerRound: '每轮自动探测次数',
       cacheMin: '备用缓存率下限 %',

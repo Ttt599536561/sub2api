@@ -550,6 +550,52 @@ VALUES ($1,$2,1,$3,$3,$4,'success','admin:1',repeat('a',64),1)`,
 	require.Zero(t, *card.Metrics.Availability)
 }
 
+func TestChannelMonitorV2CardCacheUsesProbeBucketDrawWithoutRealTraffic(t *testing.T) {
+	ctx := t.Context()
+	tx := testTx(t)
+	var group int64
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO groups(name,platform) VALUES('probe-only-card-cache','openai') RETURNING id").Scan(&group))
+	start := time.Date(2031, 1, 3, 12, 0, 0, 0, time.UTC)
+	period := 5 * time.Minute
+	cfg := service.ChannelMonitorV2Config{
+		Enabled: true, Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}},
+		GroupIDs: []int64{group}, LowTrafficDisplay: &service.ChannelMonitorV2LowTrafficConfig{
+			Enabled: true, MinimumRealRequests: 20, PublishedGroups: []service.ChannelMonitorV2PublishedGroup{{
+				GroupID: group, CacheMinTenths: 600, CacheMaxTenths: 900,
+			}},
+		},
+	}
+	for i, draw := range []int{650, 900, 713} {
+		at := start.Add(time.Duration(i) * period)
+		_, err := tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_display_rounds
+(group_id,round_start,round_end,config_version,minimum_real_requests,probes_per_round,cache_tenths,ttft_ms,probe_model)
+VALUES($1,$2,$3,1,20,1,$4,400,'test')`, group, at, at.Add(period), draw)
+		require.NoError(t, err)
+		if i < 2 {
+			_, err = tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_probe_attempts
+(group_id,round_start,ordinal,planned_at,started_at,finished_at,status)
+VALUES($1,$2,1,$2,$2,$3,'success')`, group, at, at.Add(time.Second))
+			require.NoError(t, err)
+		}
+	}
+	filter := service.ChannelMonitorV2Filter{Start: start, End: start.Add(3 * period), Bucket: period}
+	repo := &channelMonitorV2Repository{snapshot: tx}
+	var result service.ChannelMonitorV2GroupSummaries
+	require.NoError(t, repo.populateGroupSummaries(ctx, filter, cfg, filter.End, &result))
+	require.Len(t, result.Items, 1)
+	card := result.Items[0]
+	require.Len(t, card.Buckets, 3)
+	require.Equal(t, "healthy", card.Buckets[1].Health)
+	require.Equal(t, "no-data", card.Buckets[2].Health)
+	require.NotNil(t, card.Metrics.Availability)
+	require.Equal(t, 1.0, *card.Metrics.Availability)
+	require.NotNil(t, card.Buckets[1].CacheRate)
+	require.Equal(t, 0.9, *card.Buckets[1].CacheRate)
+	require.NotNil(t, card.Metrics.CacheRate)
+	require.Equal(t, *card.Buckets[1].CacheRate, *card.Metrics.CacheRate,
+		"an empty later round must not replace the saved draw of the latest completed probe bucket")
+}
+
 func TestChannelMonitorV2HourlyProbeTotals(t *testing.T) {
 	tx := testTx(t)
 	ctx := t.Context()
@@ -670,4 +716,65 @@ func TestChannelMonitorV2ConcurrentProbeTotals(t *testing.T) {
 	 WHERE group_id=$1 AND bucket_start=$2`, group, start).Scan(&successes, &failures))
 	require.EqualValues(t, 12, successes)
 	require.EqualValues(t, 12, failures)
+}
+
+func TestChannelMonitorV2CardCacheUsesLastRecordedBucket(t *testing.T) {
+	ctx := t.Context()
+	tx := testTx(t)
+	repo := &channelMonitorV2Repository{snapshot: tx}
+	start := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	filter := service.ChannelMonitorV2Filter{Start: start, End: start.Add(15 * time.Minute), Bucket: 5 * time.Minute}
+	var id int64
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO groups(name,platform) VALUES ('latest-card-cache','openai') RETURNING id").Scan(&id))
+	cfg := service.ChannelMonitorV2Config{
+		Enabled: true, Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}},
+		LowTrafficDisplay: &service.ChannelMonitorV2LowTrafficConfig{Enabled: true, MinimumRealRequests: 1, PublishedGroups: []service.ChannelMonitorV2PublishedGroup{{GroupID: id}}},
+		HealthThresholds:  service.DefaultChannelMonitorV2HealthThresholds(),
+	}
+	cfg.HealthThresholds.MinimumSample = 1
+	cfg.HealthThresholds.WarningCacheRate = .8
+	cfg.HealthThresholds.CriticalCacheRate = .5
+	_, err := tx.ExecContext(ctx, `UPDATE channel_monitor_v2_watermarks
+		SET usage_coverage_start=$1,error_coverage_start=$1,data_through=$2,last_successful_at=$2 WHERE id=1`, start, filter.End)
+	require.NoError(t, err)
+	// The full window contains 100 cached and 2,000 total input tokens (5%).
+	// The later recorded bucket alone contains 90 cached out of 100 (90%).
+	_, err = tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_metrics_1m
+		(bucket_start,platform,group_id,model,success_requests,input_tokens,cache_read_tokens)
+		VALUES ($1,'openai',$3,'model',9,1890,10),($2,'openai',$3,'model',1,10,90)`, start, start.Add(6*time.Minute), id)
+	require.NoError(t, err)
+	read := func() service.ChannelMonitorV2GroupSummary {
+		t.Helper()
+		require.NoError(t, repo.recomputeFixedRollups(ctx, tx, start, filter.End))
+		var result service.ChannelMonitorV2GroupSummaries
+		require.NoError(t, repo.populateGroupSummaries(ctx, filter, cfg, filter.End, &result))
+		require.Len(t, result.Items, 1)
+		return result.Items[0]
+	}
+	card := read()
+	require.Len(t, card.Buckets, 3)
+	require.Equal(t, "no-data", card.Buckets[2].Health)
+	require.Equal(t, .9, *card.Buckets[1].CacheRate)
+	require.Equal(t, card.Buckets[1].CacheRate, card.Metrics.CacheRate)
+	require.Equal(t, "healthy", card.MetricHealth.Cache)
+	require.Equal(t, 1.0, *card.Metrics.Availability)
+
+	// A real request with zero cached input is a measured zero. A recorded
+	// error without input tokens has no rate; neither inherits an older value.
+	_, err = tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_metrics_1m
+		(bucket_start,platform,group_id,model,success_requests,input_tokens)
+		VALUES ($1,'openai',$2,'model',1,100)`, start.Add(11*time.Minute), id)
+	require.NoError(t, err)
+	card = read()
+	require.Equal(t, 0.0, *card.Buckets[2].CacheRate)
+	require.Equal(t, card.Buckets[2].CacheRate, card.Metrics.CacheRate)
+	require.Equal(t, "critical", card.MetricHealth.Cache)
+
+	_, err = tx.ExecContext(ctx, `UPDATE channel_monitor_v2_metrics_1m
+		SET success_requests=0,error_requests=1,input_tokens=0 WHERE group_id=$1 AND bucket_start=$2`, id, start.Add(11*time.Minute))
+	require.NoError(t, err)
+	card = read()
+	require.Nil(t, card.Buckets[2].CacheRate)
+	require.Nil(t, card.Metrics.CacheRate)
+	require.Equal(t, "no-data", card.MetricHealth.Cache)
 }

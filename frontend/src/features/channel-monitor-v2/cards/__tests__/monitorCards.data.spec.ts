@@ -23,6 +23,26 @@ describe('monitor card data', () => {
     expect(card.health).toBe('no-data')
     expect(card.metricHealth).toEqual({ availability: 'no-data', ttft: 'no-data', cache: 'no-data' })
   })
+  it.each([0.9, 0])('uses the latest recorded bar cache rate (%s) and its cache health', latestRate => {
+    const latest = { bucket_start: '2026-10-23T01:10:00Z', metrics: { ...metrics, cache_rate: latestRate, error_rate: 0.5 }, health: { ...health, cache: 'critical' as const } }
+    const earlier = { bucket_start: '2026-10-23T01:05:00Z', metrics, health }
+    const [card] = buildCards({ ...input(), rows: [row({ buckets: [latest, earlier] })] })
+    expect(card.bars.at(-1)?.metrics).toBeNull()
+    expect(card.bars.filter(bar => bar.metrics).map(bar => bar.metrics?.cache_rate)).toEqual([metrics.cache_rate, latestRate])
+    expect(card.metrics).toEqual({ cache_rate: latestRate, availability: 1 - metrics.error_rate, ttft_p50_ms: metrics.ttft.p50_ms })
+    expect(card.metricHealth).toEqual({ availability: health.error_rate, ttft: health.ttft, cache: latest.health.cache })
+    expect(card.health).toBe(health.overall)
+  })
+  it('leaves cache unavailable when traffic is summarized without a displayed history record', () => {
+    const [card] = buildCards({ ...input(), rows: [row({ buckets: [] })] })
+    expect(card.metrics).toEqual({ cache_rate: null, availability: 1 - metrics.error_rate, ttft_p50_ms: metrics.ttft.p50_ms })
+    expect(card.metricHealth.cache).toBe('no-data')
+  })
+  it('excludes history outside the displayed bar limit when choosing the current cache rate', () => {
+    const [card] = buildCards({ ...input(), coverage: { ...coverage, bucket_seconds: 60 }, rows: [row({ buckets: [{ bucket_start: '2026-10-23T00:05:00Z', metrics, health }] })] })
+    expect(card.bars.every(bar => !bar.metrics)).toBe(true)
+    expect(card.metrics?.cache_rate).toBeNull()
+  })
   it('keeps unavailable TTFT neutral', () => {
     const [card] = buildCards({ ...input(), rows: [row({ metrics: { ...metrics, ttft: { ...metrics.ttft, p50_ms: null } } })] })
     expect(card.metricHealth.ttft).toBe('unknown')

@@ -6,7 +6,7 @@ import MonitorCards from '../MonitorCards.vue'
 import MonitorBars from '../MonitorBars.vue'
 import type { SummaryHealth } from '@/api/channelMonitorV2'
 import { buildCards, buildPublishedCards, groupByProvider } from '../monitorCards'
-import { coverage, group, health, row, zeroMetrics } from './fixtures'
+import { coverage, group, health, metrics, row, zeroMetrics } from './fixtures'
 
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-i18n')>(),
@@ -109,6 +109,53 @@ describe('MonitorCard', () => {
 })
 
 describe('MonitorCards', () => {
+  async function checkHoveredCacheRates(items: ReturnType<typeof buildCards>, previous: number, latest: number, expected: string) {
+    const wrapper = mount(MonitorCards, {
+      attachTo: document.body,
+      props: { sections: groupByProvider(items), countdownSeconds: 30 },
+    })
+    mounted.push(wrapper)
+    const header = wrapper.get('[data-metric="cache"] dd')
+    const bars = wrapper.findAll('.monitor-bar')
+    async function hoveredRate(index: number) {
+      const bar = bars[index]
+      await bar.trigger('mouseenter')
+      const tooltip = document.getElementById(bar.attributes('aria-describedby') ?? '')
+      expect(tooltip?.getAttribute('role')).toBe('tooltip')
+      return Array.from(tooltip!.querySelectorAll('p')).find(line => line.textContent?.startsWith('Cache rate: '))?.textContent
+    }
+    expect(header.text()).toBe(expected)
+    expect(await hoveredRate(previous)).toBe('Cache rate: 25.0%')
+    expect(await hoveredRate(latest)).toBe('Cache rate: ' + header.text())
+  }
+
+  it.each([[0.9, '90.0%'], [0, '0.0%']] as const)('shows the latest real bucket cache rate %s in the header and on mouse hover', async (rate, expected) => {
+    const items = buildCards({
+      range: '90m', coverage, dimensionGroups: [], groups: [], userRates: {}, ratesAvailable: false,
+      rows: [row({ buckets: [
+        { bucket_start: '2026-10-23T01:20:00Z', health, metrics: { ...metrics, cache_rate: rate } },
+        { bucket_start: '2026-10-23T01:15:00Z', health, metrics: { ...metrics, cache_rate: 0.25 } },
+      ] })],
+    })
+    // Slots 15 and 16 have actual requests, slot 17 is empty.
+    await checkHoveredCacheRates(items, 15, 16, expected)
+  })
+
+  it('displays the saved low-traffic fallback from the published summary consistently on hover', async () => {
+    const saved = { cache_rate: 0.853, availability: null, ttft_p50_ms: 250 }
+    const edges = ['20:00', '20:05', '20:10', '20:15'].map(time => '2026-12-03T' + time + ':00Z')
+    const items = buildPublishedCards([{
+      group_id: 7, platform: 'openai', name: 'Quiet group', health: 'healthy', metrics: { ...saved, availability: 1 },
+      metric_health: { availability: 'healthy', cache: 'healthy', ttft: 'healthy' },
+      buckets: [
+        { ...saved, cache_rate: 0.25, start: edges[0], end: edges[1], health: 'no-data' },
+        { ...saved, availability: 1, start: edges[1], end: edges[2], health: 'healthy' },
+        { ...saved, cache_rate: 0.713, start: edges[2], end: edges[3], health: 'no-data' },
+      ],
+    }], { groups: [], userRates: {}, ratesAvailable: false })
+    await checkHoveredCacheRates(items, 0, 1, '85.3%')
+  })
+
   it('renders a provider heading and channel count for each section', () => {
     const wrapper = mount(MonitorCards, { props: { sections: groupByProvider(cards()), countdownSeconds: 8 } })
     mounted.push(wrapper)

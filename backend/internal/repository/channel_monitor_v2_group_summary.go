@@ -168,8 +168,15 @@ func (r *channelMonitorV2Repository) populateGroupSummaries(ctx context.Context,
 		row := service.ChannelMonitorV2GroupSummary{GroupID: id, Name: g.info.name, Platform: g.info.platform, Metrics: m, Health: h, MetricHealth: signals, Buckets: make([]service.ChannelMonitorV2SummaryBucket, len(g.buckets))}
 		for i := range g.buckets {
 			at := f.Start.Add(time.Duration(i) * f.Bucket)
-			m, h, _ := g.buckets[i].result(cfg.HealthThresholds, cfg.LowTrafficDisplay.MinimumRealRequests)
-			row.Buckets[i] = service.ChannelMonitorV2SummaryBucket{Start: at, End: at.Add(f.Bucket), Health: g.buckets[i].input.BucketHealth(h), ChannelMonitorV2SummaryMetrics: m}
+			metrics, health, bucketSignals := g.buckets[i].result(cfg.HealthThresholds, cfg.LowTrafficDisplay.MinimumRealRequests)
+			bucket := service.ChannelMonitorV2SummaryBucket{Start: at, End: at.Add(f.Bucket), Health: g.buckets[i].input.BucketHealth(health), ChannelMonitorV2SummaryMetrics: metrics}
+			row.Buckets[i] = bucket
+			// Buckets are chronological. Use the same value as the latest recorded
+			// bucket's tooltip, keeping the saved round draw for a wholly idle window.
+			if bucket.Health != "no-data" {
+				row.Metrics.CacheRate = bucket.CacheRate
+				row.MetricHealth.Cache = bucketSignals.Cache
+			}
 		}
 		result.Items = append(result.Items, row)
 	}
