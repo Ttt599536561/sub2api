@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"testing"
 	"time"
@@ -207,23 +208,28 @@ VALUES($1,'openai',$2,'probe',$3)`, start.Add(time.Duration(row.minute)*time.Min
 	require.EqualValues(t, 12, group.total.real.success)
 }
 
+// Use the aggregation transaction for all fixture rows so accounts and groups
+// cannot become visible to unrelated routing or scheduler tests.
+func createMonitorUsageFixture(t *testing.T, ctx context.Context, tx *sql.Tx, name, platform string) (userID, accountID, groupID, keyID int64) {
+	t.Helper()
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO users (email, password_hash) VALUES ($1, 'test') RETURNING id", name+"@example.test").Scan(&userID))
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO accounts (name, platform, type) VALUES ($1, $2, 'oauth') RETURNING id", name, platform).Scan(&accountID))
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO groups (name, platform) VALUES ($1, $2) RETURNING id", name, platform).Scan(&groupID))
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO api_keys (name, key, user_id) VALUES ($1, $1, $2) RETURNING id", name, userID).Scan(&keyID))
+	return
+}
+
 func TestChannelMonitorV2CountsCompletedFreeRequests(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	client := testEntClient(t)
-	user := mustCreateUser(t, client, &service.User{})
-	group := mustCreateGroup(t, client, &service.Group{Name: "monitor-free-traffic", Platform: service.PlatformOpenAI})
-	account := mustCreateAccount(t, client, &service.Account{Name: "monitor-free-traffic", Platform: service.PlatformOpenAI})
-	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID})
-	secondKey := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID})
-
-	tx, err := integrationDB.BeginTx(ctx, nil)
-	require.NoError(t, err)
-	defer func() { _ = tx.Rollback() }()
+	tx := testTx(t)
+	userID, accountID, groupID, keyID := createMonitorUsageFixture(t, ctx, tx, "monitor-free-traffic", service.PlatformOpenAI)
+	var secondKeyID int64
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO api_keys (name, key, user_id) VALUES ('free-second', 'free-second', $1) RETURNING id", userID).Scan(&secondKeyID))
 	start := time.Now().UTC().Truncate(5 * time.Minute).Add(-5 * time.Minute)
 	// Requests from different API keys may have the same client request ID.
 	// A failure placeholder does not qualify even if it carried a duration.
-	_, err = tx.ExecContext(ctx, `
+	_, err := tx.ExecContext(ctx, `
 INSERT INTO usage_logs (user_id, api_key_id, account_id, group_id, created_at, request_id,
   model, request_type, input_tokens, output_tokens, cache_read_tokens, first_token_ms, duration_ms, billing_mode)
 VALUES
@@ -232,7 +238,7 @@ VALUES
   ($1,$2,$3,$4,$5,'free-live','probe',5,0,0,0,NULL,1000,NULL),
   ($1,$2,$3,$4,$5,'failed-placeholder','probe',1,0,0,0,NULL,1000,NULL),
   ($1,$2,$3,$4,$5,'cyber-billing','probe',4,20,0,10,200,1000,'token')`,
-		user.ID, key.ID, account.ID, group.ID, start, secondKey.ID)
+		userID, keyID, accountID, groupID, start, secondKeyID)
 	require.NoError(t, err)
 	end := start.Add(5 * time.Minute)
 	for _, query := range []string{channelMonitorV2UsageMetricsSQL, channelMonitorV2UserMetricsSQL} {
@@ -247,16 +253,16 @@ VALUES
 
 	filter := service.ChannelMonitorV2Filter{
 		Start: start, End: end, Bucket: 5 * time.Minute,
-		RestrictGroups: true, AllowedGroupIDs: []int64{group.ID},
+		RestrictGroups: true, AllowedGroupIDs: []int64{groupID},
 	}
 	summary := &summaryGroup{buckets: make([]summaryEvidence, 1)}
 	cfg := service.ChannelMonitorV2Config{Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: service.PlatformOpenAI, Enabled: true}}}
-	require.NoError(t, repo.readSummaryReal(ctx, filter, filter, cfg, summaryGroups{group.ID: summary}))
+	require.NoError(t, repo.readSummaryReal(ctx, filter, filter, cfg, summaryGroups{groupID: summary}))
 	require.NotNil(t, summary.total.real)
 	require.EqualValues(t, 3, summary.total.real.success)
 	var userSuccess int64
 	require.NoError(t, tx.QueryRowContext(ctx, `SELECT success_requests FROM channel_monitor_v2_user_metrics_1m
-WHERE group_id=$1 AND user_id=$2 AND bucket_start=$3`, group.ID, user.ID, start).Scan(&userSuccess))
+WHERE group_id=$1 AND user_id=$2 AND bucket_start=$3`, groupID, userID, start).Scan(&userSuccess))
 	require.EqualValues(t, 3, userSuccess)
 	metrics, _, _ := summary.total.result(service.DefaultChannelMonitorV2HealthThresholds(), 3)
 	require.InDelta(t, 0.5, *metrics.CacheRate, 1e-10)
@@ -269,16 +275,11 @@ WHERE group_id=$1 AND user_id=$2 AND bucket_start=$3`, group.ID, user.ID, start)
 func TestChannelMonitorV2InterruptedStreamRequestCount(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	client := testEntClient(t)
-	user := mustCreateUser(t, client, &service.User{})
-	account := mustCreateAccount(t, client, &service.Account{Name: "monitor-partial", Platform: service.PlatformOpenAI})
-	group := mustCreateGroup(t, client, &service.Group{Name: "monitor-partial", Platform: service.PlatformOpenAI})
-	otherGroup := mustCreateGroup(t, client, &service.Group{Name: "monitor-other", Platform: service.PlatformOpenAI})
-	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID})
-	otherKey := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID})
-	tx, err := integrationDB.BeginTx(ctx, nil)
-	require.NoError(t, err)
-	defer func() { _ = tx.Rollback() }()
+	tx := testTx(t)
+	userID, accountID, groupID, keyID := createMonitorUsageFixture(t, ctx, tx, "monitor-partial", service.PlatformOpenAI)
+	var otherGroupID, otherKeyID int64
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO groups (name, platform) VALUES ('monitor-other', 'openai') RETURNING id").Scan(&otherGroupID))
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO api_keys (name, key, user_id) VALUES ('partial-other', 'partial-other', $1) RETURNING id", userID).Scan(&otherKeyID))
 	start := time.Now().UTC().Truncate(time.Minute).Add(-3 * time.Minute)
 	split := start.Add(time.Minute)
 	end := split.Add(time.Minute)
@@ -288,7 +289,7 @@ func TestChannelMonitorV2InterruptedStreamRequestCount(t *testing.T) {
 		_, err := tx.ExecContext(ctx, `
 INSERT INTO usage_logs (user_id,api_key_id,account_id,group_id,created_at,request_id,
   model,request_type,stream,input_tokens,actual_cost)
-VALUES ($1,$2,$3,$4,$5,$6,'partial-model',2,true,12,1)`, user.ID, keyID, account.ID, groupID, split, id)
+VALUES ($1,$2,$3,$4,$5,$6,'partial-model',2,true,12,1)`, userID, keyID, accountID, groupID, split, id)
 		require.NoError(t, err)
 	}
 	ops := func(clientID, requestID string, keyID, groupID int64, status int, at time.Time, countTokens bool) {
@@ -297,33 +298,33 @@ VALUES ($1,$2,$3,$4,$5,$6,'partial-model',2,true,12,1)`, user.ID, keyID, account
 INSERT INTO ops_error_logs (user_id,api_key_id,account_id,group_id,created_at,client_request_id,request_id,
   platform,model,error_phase,error_type,status_code,stream,is_count_tokens)
 VALUES ($1,$2,$3,$4,$5,$6,$7,'openai','partial-model','upstream','upstream_error',$8,true,$9)`,
-			user.ID, keyID, account.ID, groupID, at, clientID, requestID, status, countTokens)
+			userID, keyID, accountID, groupID, at, clientID, requestID, status, countTokens)
 		require.NoError(t, err)
 	}
 
 	early := split.Add(-time.Second)
-	usage("client:partial", key.ID, group.ID)
-	ops("partial", "caller-id", key.ID, group.ID, 504, early, false)
-	usage("client:partial", otherKey.ID, group.ID) // unrelated API key
-	usage("client:successful", key.ID, group.ID)
-	ops("successful", "caller-id", key.ID, group.ID, 200, early, false) // recovered attempt
-	ops("second-failure", "caller-id", key.ID, group.ID, 503, early, false)
-	ops("second-failure", "caller-id", key.ID, group.ID, 504, split, false) // duplicate across buckets
-	ops("third-failure", "caller-id", otherKey.ID, group.ID, 503, early, false)
-	usage("local:caller-id", key.ID, group.ID) // caller-controlled header alone is ambiguous
-	usage("client:count-tokens", key.ID, group.ID)
-	ops("count-tokens", "caller-id", key.ID, group.ID, 500, early, true)
-	usage("client:other-group", key.ID, group.ID)
-	ops("other-group", "caller-id", key.ID, otherGroup.ID, 503, early, false)
+	usage("client:partial", keyID, groupID)
+	ops("partial", "caller-id", keyID, groupID, 504, early, false)
+	usage("client:partial", otherKeyID, groupID) // unrelated API key
+	usage("client:successful", keyID, groupID)
+	ops("successful", "caller-id", keyID, groupID, 200, early, false) // recovered attempt
+	ops("second-failure", "caller-id", keyID, groupID, 503, early, false)
+	ops("second-failure", "caller-id", keyID, groupID, 504, split, false) // duplicate across buckets
+	ops("third-failure", "caller-id", otherKeyID, groupID, 503, early, false)
+	usage("local:caller-id", keyID, groupID) // caller-controlled header alone is ambiguous
+	usage("client:count-tokens", keyID, groupID)
+	ops("count-tokens", "caller-id", keyID, groupID, 500, early, true)
+	usage("client:other-group", keyID, groupID)
+	ops("other-group", "caller-id", keyID, otherGroupID, 503, early, false)
 
 	// Both identifiers belong to the WebSocket handshake. Individual turns can
 	// share a nonempty header or have no request_id at all.
-	_, err = tx.ExecContext(ctx, `
+	_, err := tx.ExecContext(ctx, `
 INSERT INTO ops_error_logs (user_id,api_key_id,account_id,group_id,created_at,client_request_id,request_id,
   platform,model,error_phase,error_type,status_code,stream,request_type)
 SELECT $1,$2,$3,$4,$5,connection_id,request_id,'openai','ws-model','upstream','upstream_error',504,true,3
 FROM (VALUES ('ws-null', NULL), ('ws-empty',''), ('ws-header','handshake-header')) ids(connection_id,request_id)
-CROSS JOIN generate_series(1,2) AS turns`, user.ID, key.ID, account.ID, group.ID, early)
+CROSS JOIN generate_series(1,2) AS turns`, userID, keyID, accountID, groupID, early)
 	require.NoError(t, err)
 
 	for _, window := range [][2]time.Time{{start, split}, {split, end}} {
@@ -331,20 +332,20 @@ CROSS JOIN generate_series(1,2) AS turns`, user.ID, key.ID, account.ID, group.ID
 			_, err = tx.ExecContext(ctx, fmt.Sprintf(query, channelMonitorV2PlatformSQL, channelMonitorV2ModelSQL), window[0], window[1])
 			require.NoError(t, err)
 		}
-		_, err = tx.ExecContext(ctx, channelMonitorV2ErrorAggregationSQL, window[0], window[1])
+		_, err := tx.ExecContext(ctx, channelMonitorV2ErrorAggregationSQL, window[0], window[1])
 		require.NoError(t, err)
 	}
 	for _, table := range []string{"channel_monitor_v2_metrics_1m", "channel_monitor_v2_user_metrics_1m"} {
 		var success, failures, tokens int64
 		require.NoError(t, tx.QueryRowContext(ctx,
 			"SELECT SUM(success_requests),SUM(error_requests),SUM(input_tokens) FROM "+table+" WHERE group_id=$1 AND model='partial-model'",
-			group.ID).Scan(&success, &failures, &tokens))
+			groupID).Scan(&success, &failures, &tokens))
 		assert.EqualValues(t, 5, success, table)
 		assert.EqualValues(t, 3, failures, table)
 		assert.EqualValues(t, 72, tokens, table)
 		var wsFailures int64
 		require.NoError(t, tx.QueryRowContext(ctx,
-			"SELECT SUM(error_requests) FROM "+table+" WHERE group_id=$1 AND model='ws-model'", group.ID).Scan(&wsFailures))
+			"SELECT SUM(error_requests) FROM "+table+" WHERE group_id=$1 AND model='ws-model'", groupID).Scan(&wsFailures))
 		assert.EqualValues(t, 6, wsFailures, table)
 	}
 }
@@ -352,15 +353,10 @@ CROSS JOIN generate_series(1,2) AS turns`, user.ID, key.ID, account.ID, group.ID
 func TestChannelMonitorV2MeteredSyncFailure(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	client := testEntClient(t)
-	user := mustCreateUser(t, client, &service.User{})
-	group := mustCreateGroup(t, client, &service.Group{Name: "monitor-sync", Platform: service.PlatformGemini})
-	emptyGroup := mustCreateGroup(t, client, &service.Group{Name: "monitor-empty-candidates", Platform: service.PlatformGemini})
-	account := mustCreateAccount(t, client, &service.Account{Name: "monitor-sync", Platform: service.PlatformGemini})
-	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID})
-	tx, err := integrationDB.BeginTx(ctx, nil)
-	require.NoError(t, err)
-	defer func() { _ = tx.Rollback() }()
+	tx := testTx(t)
+	userID, accountID, groupID, keyID := createMonitorUsageFixture(t, ctx, tx, "monitor-sync", service.PlatformGemini)
+	var emptyGroupID int64
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO groups (name, platform) VALUES ('monitor-empty-candidates', 'gemini') RETURNING id").Scan(&emptyGroupID))
 
 	start := time.Now().UTC().Truncate(time.Minute).Add(-3 * time.Minute)
 	split := start.Add(time.Minute)
@@ -385,21 +381,21 @@ func TestChannelMonitorV2MeteredSyncFailure(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		groupID := group.ID
+		caseGroupID := groupID
 		if tc.model == "empty-candidates" {
-			groupID = emptyGroup.ID
+			caseGroupID = emptyGroupID
 		}
 		_, err := tx.ExecContext(ctx, `
 INSERT INTO usage_logs (user_id,api_key_id,account_id,group_id,created_at,request_id,model,
   request_type,stream,openai_ws_mode,input_tokens,actual_cost,duration_ms)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,3,0,117)`,
-			user.ID, key.ID, account.ID, groupID, split, tc.usageID, tc.model, tc.usageType, tc.usageStream, tc.wsMode)
+			userID, keyID, accountID, caseGroupID, split, tc.usageID, tc.model, tc.usageType, tc.usageStream, tc.wsMode)
 		require.NoError(t, err)
 		_, err = tx.ExecContext(ctx, `
 INSERT INTO ops_error_logs (user_id,api_key_id,account_id,group_id,created_at,client_request_id,request_id,
   platform,model,error_phase,error_type,status_code,stream,request_type)
 VALUES ($1,$2,$3,$4,$5,$6,'header','gemini',$7,'upstream','upstream_error',$8,$9,$10)`,
-			user.ID, key.ID, account.ID, groupID, split.Add(-time.Second), tc.opsClientID, tc.model, tc.status, tc.opsStream, tc.opsType)
+			userID, keyID, accountID, caseGroupID, split.Add(-time.Second), tc.opsClientID, tc.model, tc.status, tc.opsStream, tc.opsType)
 		require.NoError(t, err)
 	}
 
@@ -416,7 +412,7 @@ VALUES ($1,$2,$3,$4,$5,$6,'header','gemini',$7,'upstream','upstream_error',$8,$9
 			for _, table := range []string{"channel_monitor_v2_metrics_1m", "channel_monitor_v2_user_metrics_1m"} {
 				var successes, failures, tokens, duration, samples int64
 				require.NoError(t, tx.QueryRowContext(ctx, `SELECT SUM(success_requests),SUM(error_requests),
-SUM(input_tokens),SUM(duration_sum_ms),SUM(duration_count) FROM `+table+` WHERE group_id IN ($1,$2) AND model=$3`, group.ID, emptyGroup.ID, tc.model).
+SUM(input_tokens),SUM(duration_sum_ms),SUM(duration_count) FROM `+table+` WHERE group_id IN ($1,$2) AND model=$3`, groupID, emptyGroupID, tc.model).
 					Scan(&successes, &failures, &tokens, &duration, &samples))
 				assert.EqualValues(t, tc.success, successes, table)
 				assert.EqualValues(t, tc.failures, failures, table)
@@ -431,12 +427,12 @@ SUM(input_tokens),SUM(duration_sum_ms),SUM(duration_count) FROM `+table+` WHERE 
 	// below the two-request threshold for replacing the round's cache value.
 	filter := service.ChannelMonitorV2Filter{
 		Start: start, End: end, Bucket: time.Minute,
-		RestrictGroups: true, AllowedGroupIDs: []int64{emptyGroup.ID},
+		RestrictGroups: true, AllowedGroupIDs: []int64{emptyGroupID},
 	}
 	card := &summaryGroup{buckets: make([]summaryEvidence, 2)}
 	cfg := service.ChannelMonitorV2Config{Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: service.PlatformGemini, Enabled: true}}}
 	repo := &channelMonitorV2Repository{snapshot: tx}
-	require.NoError(t, repo.readSummaryReal(ctx, filter, filter, cfg, summaryGroups{emptyGroup.ID: card}))
+	require.NoError(t, repo.readSummaryReal(ctx, filter, filter, cfg, summaryGroups{emptyGroupID: card}))
 	cacheTenths := 853
 	card.total.input.CacheTenths = &cacheTenths
 	metrics, _, _ := card.total.result(service.DefaultChannelMonitorV2HealthThresholds(), 2)
