@@ -4,29 +4,19 @@
 
 ### r7 本地合入交接
 
-2026-12-03（北京时间）核对。目标为 `E:/sub2二次开发项目` 的本地 `main`；来源为 `E:/sub2二次开发项目/.worktrees/v2-low-traffic-20261202` 的 `feature/v2-low-traffic-monitor`。两者 HEAD 均为 `9fa1166b99b3abcb327c59e5f84a9d516d385a8a`，暂存区均为空。直接合并现有分支会显示已经是最新；应先在来源工作树保存完整源码提交。
+2026-12-03（北京时间），`feature/v2-low-traffic-monitor` 在来源工作树提交了 r7 完整源码 `db8c75c35d4e55504effae4236103eb35b797e0e`。主目录 `E:/sub2二次开发项目` 的本地 `main` 已从 `9fa1166b9` 快进到该提交。最近记录的公开镜像仍为 `0.2.24-r2`，本轮仅本地合入及复测。
 
-**合入内容。** 交付的是 r2 基线之后的全部本地改动：V2 低流量配置与迁移 266/267、用户端只显示卡片、真实请求统计和探测隔离、QQ 生图业务移除、六键模板服务，以及 r7 修复。移除文件也是交付的一部分，普通 API/批量生图仍使用的共享钱包逻辑继续保留。详见[变更记录](../CHANGELOG.md)、[监控修复与验证](changes/2026-12-03-channel-monitor-v2-low-traffic-audit.md#r7-修复与验证)和[QQ 退役说明](changes/2026-12-03-qq-image-retirement.md)。
+提交覆盖 V2 低流量配置、迁移 266/267、用户端卡片、真实请求统计与探测隔离，以及 QQ 生图退役和六键回复模板。六条后台路由和一条公开路由保留，普通 API 与批量生图继续使用共享钱包。[监控修复](changes/2026-12-03-channel-monitor-v2-low-traffic-audit.md#r7-修复与验证) · [QQ 退役及升级条件](changes/2026-12-03-qq-image-retirement.md) · [需求与验收](../tasks/prd-channel-monitor-v2-low-traffic.md#本机验收) · [开发计划](superpowers/plans/2026-12-02-channel-monitor-v2-low-traffic.md)。
 
-**接手顺序**
+主目录原有的计划放行规则已纳入 `.gitignore`；同名 PRD、开发计划和交接已整合到仓库相对链接。原环境脚本、`merge-tree-output.txt` 和 `backend/internal/web/dist/` 保留在主目录。原始文档差异与文件校验清单保存在本机 `.cache/r7-main-preservation-20261203/`。
 
-1. 在同一次 PowerShell 调用中载入项目环境，分别盘点两端。以下是只读命令。交接时来源有 **134 个已修改、95 个已删除、44 个未跟踪文件**，这些数字用于与接手时的实际状态对照。
-2. 核对来源的新增、修改和删除后，一并提交代码、测试、迁移和配套文档。44 个未跟踪文件包括 `backend/internal/qqreply/`、V2 汇总与探测实现、两项迁移、前端模板 API 和两份复审记录。`docs/superpowers/plans/2026-12-02-channel-monitor-v2-low-traffic.md` 还被来源工作树忽略，**不计在 44 个中**。主目录已有专门放行该计划的 `.gitignore` 改动；保存来源提交时把这条单文件例外带入工作树，或仅对该计划显式暂存。提交前用 `git diff --cached --name-status` 和 `git ls-files -- docs/superpowers/plans/2026-12-02-channel-monitor-v2-low-traffic.md` 确认计划和其他文件均已纳入。
-3. 主目录已有本地修改。重点对照 `docs/HANDOFF.md` 及两份同名未跟踪文档 `tasks/prd-channel-monitor-v2-low-traffic.md`、上述开发计划。工作树 PRD 含最新卡片要求和验收步骤，计划使用仓库相对链接。先在 E 盘保全两端差异，再整合为主目录内可用的链接。主目录原有的 `tools/project-env.ps1`、`tools/with-project-env.ps1`、`merge-tree-output.txt` 和本地 `backend/internal/web/dist/` 单独保留。构建产物、`.cache/`、`output/`、本机账号与私有配置不加入源码提交。
-4. 来源提交完成后再次检查两端 HEAD。若 `main` 仍是来源分支祖先，可快进合入；若已分叉，按实际提交与主目录本地改动解决冲突。核对主目录包含来源提交、两项迁移、七条模板路由及 QQ 旧业务代码的删除。然后复测主目录，更新两端交接为实际合入 SHA 和验证结果。GitHub 推送、镜像发布及服务器部署属于单独操作。
+**本地主目录复测（`db8c75c35`）**
 
-```powershell
-. 'E:/sub2二次开发项目/tools/project-env.ps1'
-$sourceTree = 'E:/sub2二次开发项目/.worktrees/v2-low-traffic-20261202'
-$targetMain = 'E:/sub2二次开发项目'
-git -C $sourceTree status --short --branch --untracked-files=all
-git -C $sourceTree diff --name-status HEAD
-git -C $sourceTree check-ignore -v -- docs/superpowers/plans/2026-12-02-channel-monitor-v2-low-traffic.md
-git -C $targetMain status --short --branch --untracked-files=all
-git -C $targetMain log -1 --oneline --decorate
-```
-
-**验收证据。** 此工作树的 r7 已通过相关 Go 整包测试、隔离 PostgreSQL 18 专项、44 个前端测试文件共 824 项、Vue 类型检查、生产构建和 Chromium 登录验收。Windows 程序的 SHA-256 为 `98131287de0448c82ca3bfc2a3113ceb53d3d22c07d76bc1815a6c295acf55a8`，见主目录 `output/channel-monitor-v2-acceptance/BUILD.txt`。源码中的 `backend/cmd/server/VERSION` 仍为 `0.2.24-r2`，验收构建通过 `main.Version` 注入 `0.2.24-r7`。主目录合入后从干净的前端输出目录重新生成 embed 资源。Windows 后端整包测试沿用已安装的 Git `sh` 和 E 盘项目缓存。合入后的验证另行记录。
+- Windows 使用 Git 自带的 `sh` 与 E 盘缓存，运行 `go test -p 2 -tags unit -count=1`。service、repository、handler、server、routes、middleware、cmd/server、qqreply 八个整包全部通过；28,556 个测试及子测试通过事件、94 个条件跳过、0 失败。
+- 在临时 PostgreSQL 18.1 容器中复测 V2 仓储与探测（7 个顶层用例），并在另一独立库运行 qqreply 全包（9 个顶层用例，其中 5 个使用真实数据库）。两组均零跳过、零失败。
+- 原验收清单的 44 个前端测试文件、824 项用例全部通过，Vue 类型检查与 Vite 生产构建通过。从全新输出目录取得 193 个前端文件，`go test -tags embed,unit -count=1 ./internal/web` 通过。Windows amd64 嵌入构建注入 `main.Version=0.2.24-r7` 和上述源码 SHA，程序 SHA-256 为 `3c8fbd7e4719398b82076cf1308b00b8e0d50340d8e160c66a25953356d6b25a`。仓内 `backend/cmd/server/VERSION` 沿用 `0.2.24-r2`。
+- Chromium 通过新构建的本机程序和临时 PostgreSQL/Redis 登录测试账号。普通入口与旧详情链接都显示三张已发布卡片，待发布分组保持隐藏。四个退役 QQ 书签均直接返回 404、`no-store` 和 `no-referrer`，未加载应用资源。浏览器自动请求站点图标时，HTTP 接收端确认未携带 Referer。
+- 恢复主目录原 `dist` 后核对了全部 450 个文件、两个环境脚本和 `merge-tree-output.txt` 的 SHA-256，均与合入前一致。本机验证日志保存在 `.cache/r7-local-merge-check/`。
 
 ### 2026-12-03 本机 r7 验收
 
@@ -41,9 +31,7 @@ git -C $targetMain log -1 --oneline --decorate
 - **本机验收版本**　Windows amd64 `0.2.24-r7`，前端已嵌入 `E:/sub2二次开发项目/output/channel-monitor-v2-acceptance/sub2api.exe`。同目录 `BUILD.txt` 记录源码基线、构建时间与 SHA-256，`README.md` 记录启停方式。
 - **验收入口**　[本机登录](http://127.0.0.1:18129/login)。同目录 `accounts.json` 保存独立测试账号，普通用户查看[渠道状态卡片](http://127.0.0.1:18129/monitor)，旧详情链接也打开卡片，管理员在[渠道监控后台](http://127.0.0.1:18129/admin/channels/monitor)修改发布名单。实际渠道账号和生产数据均不在此实例。见[验收步骤](../tasks/prd-channel-monitor-v2-low-traffic.md#本机验收)。
 
-- **代码位置**　`E:/sub2二次开发项目/.worktrees/v2-low-traffic-20261202`，分支 `feature/v2-low-traffic-monitor`。基线 `9fa1166b9` 对应 `v0.2.24-r2`。功能仍是未提交的本地工作树改动，已构建本机验收版本。对外发布状态见主仓交接。
-- **验证记录**　分阶段结果见[监控复审记录](changes/2026-12-03-channel-monitor-v2-low-traffic-audit.md)。当前 r7 的验证范围及待合入状态见本页顶部。
-- **本地差异**　后端摘要、探测实现、266/267 迁移及部分回归测试还是未跟踪文件，结合 `git status --short --untracked-files=all` 与 `git diff HEAD` 一并读取。
+- **代码位置**　合入前的验收构建出自 `.worktrees/v2-low-traffic-20261202`。当前主目录包含完整源码 `db8c75c35`，分阶段结果见[监控复审记录](changes/2026-12-03-channel-monitor-v2-low-traffic-audit.md)。上面的验收程序及其 `BUILD.txt` 对应合入前构建。
 - **阅读顺序**　[需求与验收场景](../tasks/prd-channel-monitor-v2-low-traffic.md)、[本轮修复与独立复审重点](changes/2026-12-03-channel-monitor-v2-low-traffic-audit.md)、[开发计划](superpowers/plans/2026-12-02-channel-monitor-v2-low-traffic.md)。复测沿用 E 盘项目脚本、隔离数据库和模拟上游。
 
 ## 2026-12-03 凌晨开发记录（历史）

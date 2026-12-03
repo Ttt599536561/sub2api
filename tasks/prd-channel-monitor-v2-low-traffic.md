@@ -2,7 +2,7 @@
 
 日期：2026-12-02（北京时间）
 
-状态：r7 已完成本地验收，源码仍在功能工作树，待合入主目录 `main`。见[合入交接](../docs/HANDOFF.md#r7-本地合入交接)与[r7 复审验证](../docs/changes/2026-12-03-channel-monitor-v2-low-traffic-audit.md#r7-修复与验证)。适用项目：`sub2api`。代码基线：`v0.2.24-r2`，主仓提交 `9fa1166b9`。开发设计与执行顺序见[开发计划](../docs/superpowers/plans/2026-12-02-channel-monitor-v2-low-traffic.md)。
+状态：r7 已完成本地验收，源码提交 `db8c75c35` 已合入本地 `main`。见[合入交接](../docs/HANDOFF.md#r7-本地合入交接)与[r7 复审验证](../docs/changes/2026-12-03-channel-monitor-v2-low-traffic-audit.md#r7-修复与验证)。适用项目：`sub2api`。代码基线：`v0.2.24-r2`，主仓提交 `9fa1166b9`。开发设计与执行顺序见[开发计划](../docs/superpowers/plans/2026-12-02-channel-monitor-v2-low-traffic.md)。
 
 ## 1. 用户目标
 
