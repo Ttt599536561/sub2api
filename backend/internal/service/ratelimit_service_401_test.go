@@ -367,3 +367,18 @@ func TestRateLimitService_HandleUpstreamError_OAuth401NoRefreshTokenSetsError(t 
 		require.Len(t, invalidator.accounts, 1)
 	})
 }
+
+func TestChannelMonitorV2ProbeMalformedAnthropicPassthroughCannotDisableAccount(t *testing.T) {
+	ctx := WithMonitorProbeContext(t.Context())
+	repo := &rateLimitAccountRepoStub{}
+	limiter := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	account := newAnthropicAPIKeyAccountForTest()
+	account.Credentials["custom_error_codes_enabled"] = true
+	account.Credentials["custom_error_codes"] = []any{float64(http.StatusBadGateway)}
+	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+	err := invalidNonStreamingJSONFailoverError(ctx, limiter, resp, account, []byte("incomplete upstream body"), errors.New("invalid JSON"))
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, err, &failover)
+	require.Equal(t, http.StatusBadGateway, failover.StatusCode)
+	require.Zero(t, repo.setErrorCalls)
+}

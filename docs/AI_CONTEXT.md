@@ -1,11 +1,11 @@
 # AI上下文卡：sub2api / qq-image
 
-本仓文档核对日期：2026-11-24（外部服务状态未在本次在线核验）。先读 [跨项目路由](AI_START_HERE.md) / [机器索引](PROJECT_INDEX.json)。本卡是定位资料，不是在线状态检查。
+本仓文档核对日期：2026-12-03（外部服务状态未在本次在线核验）。先读 [跨项目路由](AI_START_HERE.md) / [机器索引](PROJECT_INDEX.json)。本卡是定位资料，不是在线状态检查。
 
 ## Identity
 
 - `repository_id=sub2api`；canonical root=`E:/sub2二次开发项目`；Go/Gin/Ent + Vue/pnpm；数据库PostgreSQL + Redis。
-- `sub2-web`：账户、渠道、API代理、余额、福利与管理后台。`qq-image`：同一应用内的QQ群付费生图模块，随同一Docker镜像发布。
+- `sub2-web`：账户、渠道、API代理、余额、福利与管理后台。QQ 生图仅留数据库历史；独立菜单和智商查询继续使用 Sub2 的回复模板服务。
 - 每次PowerShell先 `. 'E:\sub2二次开发项目\tools\project-env.ps1'`。工作树也用此入口；检查dirty后再决定隔离，不覆盖用户修改。
 - QQ功能已合入main。`.worktrees/qq-image-generation-20261023` 是保留的同仓工作树，新任务默认主目录；明确指定工作树或已有任务时先核对其状态再继续。
 - `C:/Users/Administrator/Desktop/Sub2api` 当前为指向E盘主目录的旧联接；侧栏“Sub2api”不代表独立仓库。不要在C盘路径构建或清理联接。
@@ -24,23 +24,17 @@
 
 | 任务 | 最短源码入口 |
 | --- | --- |
-| QQ命令、识别、绑定、授权、订单/计费、图片存取与发送 | `backend/internal/qqimage/`，先看 `qq_commands.go` |
-| 生图侧 QQ 事件接收与验签 | 腾讯向 `POST /api/v1/qq-image/events` 投递；入口在 `backend/internal/handler/qq_image_handler.go`，验签在 `backend/internal/qqimage/qq_verifier.go` |
-| QQ管理/API/媒体 | `backend/internal/server/routes/qq_image.go`；`backend/internal/handler/qq_image*.go` |
-| QQ后台配置、文案编辑 | `frontend/src/views/admin/WelfareSettingsView.vue`；`frontend/src/components/admin/QQImagePanel.vue`、`QQReplyTemplatesPanel.vue`；`frontend/src/api/qqImage.ts` |
-| 用户绑定/作品图库 | `frontend/src/views/user/QQBindView.vue`、`QQOrdersView.vue`；`frontend/src/components/user/QQGalleryCard.vue`、`QQGalleryDetail.vue`；`frontend/src/composables/useQQGalleryMedia.ts` |
-| QQ 独立业务开关 | `frontend/src/views/admin/SettingsView.vue`、`backend/internal/handler/admin/setting_handler.go`、`backend/internal/qqimage/business_controls.go`；实现与规则见 [QQ 开关记录](changes/2026-10-27-qq-controls-gallery.md) |
+| 已退役的 QQ 生图 | 数据库保留历史表；r6 移除领取、订单、退款及结算代码，见[版本与升级说明](changes/2026-12-03-qq-image-retirement.md)。 |
+| QQ 菜单和智商查询回复模板 | 管理端的六类模板通过独立同步令牌对接检测仓的 QQ Worker。 |
 | 福利签到/抽奖 | `backend/internal/service/welfare_service.go`、`backend/migrations/251_welfare_checkin_rules_v3.sql`、`backend/migrations/252_welfare_lottery_rules_v4.sql`；[福利规则](WELFARE_CENTER.md) |
-| 邮箱验证/换绑/SMTP | `backend/internal/service/auth_email_binding.go`；检索同目录 `SendQQImageEmailCode` / email；沿用普通账号认证 |
+| 邮箱验证/换绑/SMTP | `backend/internal/service/auth_email_binding.go` 及同目录普通账号邮箱验证实现 |
 | 构建/发布/迁移 | `.github/workflows/`、`deploy/`、`backend/migrations/`；先读对应release记录 |
 
 ## Cross-project contract
 
-- 当前联合模式下，CF `oneapi-observer-qq` 处理裸@、通用菜单和智商截图；Sub2处理 `/识别群 /绑定 /确认绑定 /生图帮助 /生图 /任务 /重发`。`/生图一个黑洞` 也有专门边界规则，改动时核对两侧。
-- 联合模式以 `QQ_IMAGE_EXTERNAL_HELP=true` 将通用帮助交给 CF，独立部署默认 false。2026-10-27 接管记录已确认正式站配置此开关及独立加密密钥，测试收费接收停止；后续升级保留原值与原密钥，不双开收费接收器。实际连接状态须另行只读核查。
-- Sub2 的生图指令由腾讯签名 HTTP 回调送达。检测仓的 CF 连接继续处理菜单与智商查询；排查时分别核对回调投递与 CF 连接状态。
-- Sub2发布回复模板，CF从固定测试站读取六类菜单/智商文案。编辑内容先查后台发布版本；更改同步契约要审两仓。
-- 用户/授权/余额/订单/生图图片属于选中的Sub2实例；当前图片保存在PostgreSQL，未启用检测站R2方案。QQ生成图片与检测站生成HTML不是同一执行器；该模块扣本实例 users.balance，不扣月卡/福利钱包。测试域名也不等于QQ平台sandbox。取消/解绑是网站能力，不杜撰 `/取消` 或 `/解绑` QQ命令。
+- 在本地退役版本中，Sub2 停止接收 QQ 生图事件和发起生成或投递。旧版接管、收件及恢复步骤见历史版本的部署交接。
+- Sub2 发布六类菜单/智商回复模板。检测仓的独立 QQ Worker 仍从固定测试站读取已发布版本。
+- 历史订单、已存图片、用户余额和冻结款属于原 Sub2 实例。升级时保留数据库、钱包和审计记录。
 - CF源码位于 `E:/CodexData/sites/ai-check-20261011/cloudflare-qq`；其部署、管理令牌和DO状态由独立仓交接，不随本镜像更新。
 
 ## Read next

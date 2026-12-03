@@ -75,7 +75,7 @@ func RegisterAdminRoutes(
 		// 优惠码管理
 		registerPromoCodeRoutes(admin, h)
 
-		registerQQImageAdminRoutes(admin, h.QQImage)
+		registerQQReplyTemplatesAdminRoutes(admin, h.QQReplyTemplates)
 
 		// 系统设置
 		registerSettingsRoutes(admin, h, stepUpAuth)

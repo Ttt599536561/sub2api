@@ -14,7 +14,7 @@ describe('monitor card data', () => {
   it('distinguishes redacted unknown real buckets from no traffic', () => {
     const unknown = { ...health, overall: 'unknown' as const }
     const [card] = buildCards({ ...input(), rows: [row({ metrics: zeroMetrics, health: unknown, buckets: [{ bucket_start: '2026-10-23T01:25:00Z', metrics: zeroMetrics, health: unknown }] })] })
-    expect(card.hasTraffic).toBe(true)
+    expect(card.metrics).not.toBeNull()
     expect(card.health).toBe('unknown')
     expect(card.bars.at(-1)?.health).toBe('unknown')
   })
@@ -32,7 +32,7 @@ describe('monitor card data', () => {
     expect(card.bars).toHaveLength(18)
     expect(card.bars[0]).toMatchObject({ start: '2026-10-23T00:00:00.000Z', end: '2026-10-23T00:05:00.000Z', health: 'no-data', metrics: null })
     expect(card.bars.filter(bar => bar.health === 'no-data')).toHaveLength(17)
-    expect(card.bars.at(-1)?.metrics).toEqual(metrics)
+    expect(card.bars.at(-1)?.metrics).toEqual({ cache_rate: metrics.cache_rate, availability: 1 - metrics.error_rate, ttft_p50_ms: metrics.ttft.p50_ms })
   })
   it.each([['90m', 18], ['24h', 24], ['7d', 14], ['30d', 30]] as const)('caps %s at the last %s original buckets', (range, count) => {
     const [card] = buildCards({ ...input(), range, coverage: { ...coverage, bucket_seconds: 60 } })
@@ -96,10 +96,10 @@ describe('monitor card data', () => {
     expect(buildCards({ ...input(), groups: [group({ platform: 'anthropic' })] })[0].provider).toBe('anthropic')
   })
   it('retains nonzero summarized error ratios without a bucket', () => {
-    expect(buildCards({ ...input(), rows: [row({ metrics: { ...zeroMetrics, error_rate: 0.2 }, buckets: [] })] })[0].hasTraffic).toBe(true)
+    expect(buildCards({ ...input(), rows: [row({ metrics: { ...zeroMetrics, error_rate: 0.2 }, buckets: [] })] })[0].metrics?.availability).toBe(0.8)
   })
   it('retains an explicit nonzero success ratio without buckets or absolute counts', () => {
-    expect(buildCards({ ...input(), rows: [row({ metrics: { ...zeroMetrics, success_rate: 0.8 }, buckets: [] })] })[0].hasTraffic).toBe(true)
+    expect(buildCards({ ...input(), rows: [row({ metrics: { ...zeroMetrics, success_rate: 0.8 }, buckets: [] })] })[0].metrics).not.toBeNull()
   })
   it('keeps distinct source platforms uniquely keyed when metadata places them under one provider', () => {
     const cards = buildCards({ ...input(), rows: [row(), row({ platform: 'codex' })] })

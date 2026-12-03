@@ -39,15 +39,16 @@ func TestScopedAdminKeysCannotInheritCustomAdminRoutes(t *testing.T) {
 	users := service.NewUserService(&scopedRouteUsers{}, nil, nil, nil)
 	auth := middleware.NewAdminAuthMiddleware(nil, users, settings, nil)
 	handlers := &handler.Handlers{
-		Admin:   &handler.AdminHandlers{Setting: adminhandler.NewSettingHandler(settings, nil, nil, nil, nil, nil, nil)},
-		Welfare: &handler.WelfareHandler{},
-		QQImage: &handler.QQImageHandler{},
+		Admin:            &handler.AdminHandlers{Setting: adminhandler.NewSettingHandler(settings, nil, nil, nil, nil, nil, nil)},
+		Welfare:          &handler.WelfareHandler{},
+		QQReplyTemplates: &handler.QQReplyTemplateHandler{},
 	}
 	router := gin.New()
 	RegisterAdminRoutes(router.Group("/api/v1"), handlers, auth,
 		middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }),
 		middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() }), nil, nil)
 	prefixes := []string{"welfare", "qq-image", "prompt-audit", "affiliates", "channel-monitors", "channel-monitor-templates", "channel-monitor-v2"}
+	deniedRoutes := map[string]bool{}
 	for _, prefix := range prefixes {
 		t.Run(prefix, func(t *testing.T) {
 			count := 0
@@ -68,8 +69,11 @@ func TestScopedAdminKeysCannotInheritCustomAdminRoutes(t *testing.T) {
 				router.ServeHTTP(recorder, request)
 				require.Equal(t, http.StatusForbidden, recorder.Code, route.Method+" "+route.Path+": "+recorder.Body.String())
 				require.Contains(t, recorder.Body.String(), "管理密钥未获此操作权限", "denial must come from scoped authentication")
+				deniedRoutes[route.Method+" "+route.Path] = true
 			}
 			require.Positive(t, count, "custom routes must actually be registered")
 		})
 	}
+	require.True(t, deniedRoutes["PUT /api/v1/admin/qq-image/reply-templates"])
+	require.True(t, deniedRoutes["POST /api/v1/admin/qq-image/reply-templates/rollback"])
 }

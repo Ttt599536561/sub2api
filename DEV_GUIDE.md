@@ -398,7 +398,7 @@ E:/sub2二次开发项目/
 │   │   ├── handler/         # HTTP 处理器
 │   │   ├── service/         # 业务逻辑
 │   │   ├── repository/      # 数据访问层
-│   │   ├── qqimage/         # QQ 付费生图模块
+│   │   ├── qqreply/         # 独立 QQ 菜单与智商查询的回复模板
 │   │   └── server/          # 服务器配置
 │   ├── migrations/          # 数据库迁移脚本
 │   └── go.mod               # Go 工具链与依赖

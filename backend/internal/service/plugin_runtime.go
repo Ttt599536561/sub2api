@@ -281,6 +281,10 @@ func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, pr
 		cancel()
 		return nil, normalizePluginRPCError(ctx, "创建插件转发流", err, false)
 	}
+	if err := MarkMonitorProbeDispatched(ctx); err != nil {
+		cancel()
+		return nil, err
+	}
 	requestID := strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.FormatInt(account.ID, 36)
 	if err := stream.Send(&pluginv1.ForwardRequest{Frame: &pluginv1.ForwardRequest_Start{Start: &pluginv1.ForwardRequestStart{
 		RequestId:          requestID,
@@ -323,6 +327,11 @@ func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, pr
 	}
 	if frameError := first.GetError(); frameError != nil {
 		cancel()
+		// The plugin protocol explicitly distinguishes a rejected request
+		// from an upstream dispatch or one whose delivery is uncertain.
+		if !frameError.RequestSent {
+			clearUndispatchedMonitorProbe(ctx)
+		}
 		return nil, &PluginTransportError{Code: frameError.Code, Message: frameError.Message, RequestSent: frameError.RequestSent}
 	}
 	start := first.GetStart()
@@ -334,13 +343,22 @@ func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, pr
 			RequestSent: true,
 		}
 	}
+	probe := isMonitorProbeContext(ctx)
+	if probe && (start.StatusCode < http.StatusOK || (start.StatusCode >= http.StatusMultipleChoices && start.StatusCode < http.StatusBadRequest)) {
+		cancel()
+		return nil, &PluginTransportError{
+			Code:        "MONITOR_PROBE_HTTP_STATUS",
+			Message:     fmt.Sprintf("unexpected upstream status %d", start.StatusCode),
+			RequestSent: true,
+		}
+	}
 	pipeReader, pipeWriter := io.Pipe()
 	body := &pluginResponseBody{
 		reader: pipeReader,
 		cancel: cancel,
 		done:   r.finishRequest,
 	}
-	go receivePluginResponseBody(stream, pipeWriter, sendErr)
+	go receivePluginResponseBody(stream, pipeWriter, sendErr, probe)
 	return &http.Response{
 		Status:        start.Status,
 		StatusCode:    int(start.StatusCode),
@@ -413,11 +431,14 @@ func sendPluginRequestBody(stream pluginv1.TransportPlugin_ForwardClient, body i
 	return stream.CloseSend()
 }
 
-func receivePluginResponseBody(stream pluginv1.TransportPlugin_ForwardClient, writer *io.PipeWriter, sendErr <-chan error) {
+func receivePluginResponseBody(stream pluginv1.TransportPlugin_ForwardClient, writer *io.PipeWriter, sendErr <-chan error, probe bool) {
 	defer func() { _ = writer.Close() }()
 	for {
 		frame, err := stream.Recv()
 		if err == io.EOF {
+			if probe {
+				_ = writer.CloseWithError(io.ErrUnexpectedEOF)
+			}
 			return
 		}
 		if err != nil {

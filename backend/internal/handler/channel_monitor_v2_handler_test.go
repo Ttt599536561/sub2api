@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -45,6 +46,47 @@ func TestChannelMonitorV2MatrixHandlerRejectsInvalidGroupBy(t *testing.T) {
 	h := NewChannelMonitorV2Handler(service.NewChannelMonitorV2Service(nil), nil)
 	h.Matrix(c)
 	require.Equal(t, http.StatusBadRequest, recorder.Code)
+}
+
+func TestChannelMonitorV2PublishedSummariesRequireLogin(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, "/channel-monitor-v2/group-summaries?range=90m&group_id=999", nil)
+	h := &ChannelMonitorV2Handler{}
+	h.GroupSummaries(c)
+	require.Equal(t, http.StatusUnauthorized, recorder.Code)
+}
+
+type channelMonitorV2SummaryRepoStub struct {
+	service.ChannelMonitorV2Repository
+	filter service.ChannelMonitorV2Filter
+}
+
+func (r *channelMonitorV2SummaryRepoStub) GetGroupSummaries(_ context.Context, filter service.ChannelMonitorV2Filter, _ time.Time) (*service.ChannelMonitorV2GroupSummaries, error) {
+	r.filter = filter
+	return &service.ChannelMonitorV2GroupSummaries{
+		Mode: "published", Items: []service.ChannelMonitorV2GroupSummary{{GroupID: 7, Name: "published group"}},
+	}, nil
+}
+
+func TestChannelMonitorV2PublishedSummariesUseDirectoryForLoggedInUser(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, "/channel-monitor-v2/group-summaries?range=24h&group_id=999&platform=grok", nil)
+	c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 42})
+	repo := &channelMonitorV2SummaryRepoStub{}
+	authorizer := &channelMonitorV2GroupAuthorizerStub{}
+	h := &ChannelMonitorV2Handler{service: service.NewChannelMonitorV2Service(repo), apiKeyService: authorizer}
+
+	h.GroupSummaries(c)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Contains(t, recorder.Body.String(), `"name":"published group"`)
+	require.Equal(t, "24h", repo.filter.Range)
+	require.Empty(t, repo.filter.GroupIDs)
+	require.Empty(t, repo.filter.Platforms)
+	require.Empty(t, authorizer.calls, "the published summary does not grant or require group invocation access")
 }
 
 func TestChannelMonitorV2ScopeFilterUsesAvailableGroupsForOrdinaryUser(t *testing.T) {

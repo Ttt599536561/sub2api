@@ -35,6 +35,23 @@ afterEach(() => {
 })
 
 describe('MonitorCard', () => {
+  it('renders independent nullable metrics and fixed-decimal cache rates on cards and buckets', async () => {
+    const values = { cache_rate: 0.001, availability: null, ttft_p50_ms: 0 }
+    const card = { ...cards()[0], metrics: values, health: 'no-data' as const,
+      bars: [{ ...cards()[0].bars[0], health: 'critical' as const, metrics: { ...values, availability: 0, ttft_p50_ms: null } }] }
+    const wrapper = mount(MonitorCard, { attachTo: document.body, props: { card, countdownSeconds: 60 } })
+    mounted.push(wrapper)
+    expect(wrapper.get('[data-metric="cache"] dd').text()).toBe('0.1%')
+    expect(wrapper.get('[data-metric="availability"] dd').text()).toBe('—')
+    expect(wrapper.get('[data-metric="ttft"] dd').text()).toBe('0ms')
+    const bar = wrapper.get('.monitor-bar')
+    expect(bar.attributes('data-health')).toBe('critical')
+    await bar.trigger('mouseenter')
+    const tooltip = document.querySelector('[role="tooltip"]')?.textContent
+    expect(tooltip).toContain('Cache rate: 0.1%')
+    expect(tooltip).toContain('Availability: 0.00%')
+    expect(tooltip).toContain('No first-token samples')
+  })
   it('shows localized names, zero user pricing and backend metric states using ratio formatting', () => {
     const wrapper = mount(MonitorCard, { props: { card: cards()[0], countdownSeconds: 57 } })
     mounted.push(wrapper)

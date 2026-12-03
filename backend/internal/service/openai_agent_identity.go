@@ -254,6 +254,11 @@ func ensureAgentIdentityTaskForAccount(ctx context.Context, repo AccountReposito
 	if currentTaskID != "" && (expectedTaskID == "" || currentTaskID != expectedTaskID) {
 		return nil
 	}
+	// A probe can sign with an existing task. Only normal traffic may register
+	// or replace a task and invalidate connections that use the old credentials.
+	if isMonitorProbeContext(ctx) {
+		return errors.New("monitor probe requires an existing agent identity task")
+	}
 	if taskMu == nil {
 		return errors.New("agent identity task lock is unavailable")
 	}

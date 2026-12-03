@@ -184,7 +184,7 @@ func ProvideAdminSettingHandler(settingService *service.SettingService, emailSer
 
 // ProvideHandlers creates the Handlers struct
 func ProvideHandlers(
-	qqImageHandler *QQImageHandler,
+	qqReplyTemplateHandler *QQReplyTemplateHandler,
 	welfareHandler *WelfareHandler,
 	authHandler *AuthHandler,
 	userHandler *UserHandler,
@@ -213,7 +213,7 @@ func ProvideHandlers(
 	_ *service.OpenAIQuotaAutoResetService,
 ) *Handlers {
 	return &Handlers{
-		QQImage:          qqImageHandler,
+		QQReplyTemplates: qqReplyTemplateHandler,
 		Welfare:          welfareHandler,
 		Auth:             authHandler,
 		User:             userHandler,
@@ -242,8 +242,7 @@ func ProvideHandlers(
 
 // ProviderSet is the Wire provider set for all handlers
 var ProviderSet = wire.NewSet(
-	ProvideQQImageRuntime,
-	ProvideQQImageHandler,
+	ProvideQQReplyTemplateHandler,
 	ProvideWelfareHandler,
 	// Top-level handlers
 	NewAuthHandler,

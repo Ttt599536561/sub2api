@@ -94,6 +94,10 @@ func (p *AntigravityTokenProvider) GetAccessToken(ctx context.Context, account *
 		}
 	}
 
+	if isMonitorProbeContext(ctx) {
+		return existingMonitorProbeOAuthToken(account)
+	}
+
 	// 2) Refresh if needed (pre-expiry skew).
 	expiresAt := account.GetCredentialAsTime("expires_at")
 	needsRefresh := expiresAt == nil || time.Until(*expiresAt) <= antigravityTokenRefreshSkew

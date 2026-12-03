@@ -233,21 +233,6 @@ describe('RegisterView', () => {
     ).toBeTruthy()
   })
 
-  it.each([false, true])('keeps the fixed QQ return through registration (email verification %s)', async emailVerify => {
-    routeQuery.redirect = '/qq/bind'
-    getPublicSettingsMock.mockResolvedValue({ ...publicSettings, turnstile_enabled: false, email_verify_enabled: emailVerify })
-    const wrapper = mountRegister(); await flushPromises()
-    await wrapper.get('#email').setValue('user@example.test')
-    await wrapper.get('#password').setValue('secret-123')
-    await wrapper.get('#confirmPassword').setValue('secret-123')
-    await wrapper.get('form').trigger('submit.prevent'); await flushPromises()
-    if (emailVerify) {
-      expect(JSON.parse(sessionStorage.getItem('register_data')!)).toHaveProperty('qq_return_path', '/qq/bind')
-      expect(pushMock).toHaveBeenCalledWith({ path: '/email-verify', query: { redirect: '/qq/bind' } })
-    } else expect(pushMock).toHaveBeenCalledWith('/qq/bind')
-    wrapper.unmount()
-  })
-
   it('hides the affiliate field and omits cached attribution from protected registration', async () => {
     getAffiliateAttributionMock.mockResolvedValue({ locked: true })
     getPublicSettingsMock.mockResolvedValue({ ...publicSettings, turnstile_enabled: false })

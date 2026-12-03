@@ -417,14 +417,14 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	// 8. Handle error response with failover
 	if resp.StatusCode >= 400 {
 		respBody, upstreamMsg, completeErrorBody := s.readOpenAIUpstreamErrorWithCompleteness(resp)
-		if !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {
+		if !isMonitorProbeContext(ctx) && !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {
 			expectedTaskID := account.GetCredential("task_id")
 			if err := s.recoverAgentIdentityTask(ctx, account, expectedTaskID); err != nil {
 				return nil, fmt.Errorf("agent identity task recovery failed: %w", err)
 			}
 			return s.forwardAsChatCompletions(markAgentIdentityTaskRecoveryTried(ctx), c, account, body, promptCacheKey, defaultMappedModel, compatPromptCacheTenantIsolated)
 		}
-		if account.Type == AccountTypeAPIKey &&
+		if !isMonitorProbeContext(ctx) && account.Type == AccountTypeAPIKey &&
 			!account.routesByModel() &&
 			openai_compat.ResolveResponsesSupport(account.Extra) == openai_compat.ResponsesSupportUnknown &&
 			!isResponsesEndpointSupportedByStatus(resp.StatusCode) {
@@ -436,7 +436,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 			return s.forwardAsRawChatCompletionsWithStartTime(ctx, c, account, body, defaultMappedModel, startTime)
 		}
 		responsesMode, _ := account.Extra[openai_compat.ExtraKeyResponsesMode].(string)
-		if account.IsOpenAIApiKey() &&
+		if !isMonitorProbeContext(ctx) && account.IsOpenAIApiKey() &&
 			openai_compat.NormalizeResponsesSupportMode(responsesMode) == openai_compat.ResponsesSupportModeAuto &&
 			openai_compat.ResolveResponsesSupport(account.Extra) == openai_compat.ResponsesSupportYes &&
 			!isResponsesShape &&
@@ -496,7 +496,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		if snapshot := ParseCodexRateLimitHeaders(resp.Header); snapshot != nil {
 			s.updateCodexUsageSnapshot(ctx, account.ID, snapshot)
 		}
-	} else if handleErr == nil && account.IsShadow() && account.ParentAccountID != nil {
+	} else if handleErr == nil && !isMonitorProbeContext(ctx) && account.IsShadow() && account.ParentAccountID != nil {
 		notifyOpenAIAutoReset(*account.ParentAccountID)
 	}
 
@@ -727,6 +727,15 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 	if finalResponse == nil {
 		writeChatCompletionsError(c, http.StatusBadGateway, "api_error", "Upstream stream ended without a terminal response event")
 		return nil, fmt.Errorf("upstream stream ended without terminal event")
+	}
+	if c.Request != nil && isMonitorProbeContext(c.Request.Context()) {
+		status := strings.TrimSpace(finalResponse.Status)
+		tokenLimitReached := status == "incomplete" && finalResponse.IncompleteDetails != nil &&
+			finalResponse.IncompleteDetails.Reason == "max_output_tokens"
+		if status != "completed" && !tokenLimitReached {
+			writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", "Upstream did not complete the monitor probe")
+			return nil, fmt.Errorf("upstream did not complete the monitor probe: status=%q", status)
+		}
 	}
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {

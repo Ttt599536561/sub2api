@@ -37,12 +37,13 @@ type ChannelMonitorV2PlatformConfig struct {
 }
 
 type ChannelMonitorV2Config struct {
-	Version                int                              `json:"version"`
-	Enabled                bool                             `json:"enabled"`
-	RefreshIntervalSeconds int                              `json:"refresh_interval_seconds"`
-	Platforms              []ChannelMonitorV2PlatformConfig `json:"platforms"`
-	GroupIDs               []int64                          `json:"group_ids"`
-	HealthThresholds       ChannelMonitorV2HealthThresholds `json:"health_thresholds"`
+	LowTrafficDisplay      *ChannelMonitorV2LowTrafficConfig `json:"low_traffic_display,omitempty"`
+	Version                int                               `json:"version"`
+	Enabled                bool                              `json:"enabled"`
+	RefreshIntervalSeconds int                               `json:"refresh_interval_seconds"`
+	Platforms              []ChannelMonitorV2PlatformConfig  `json:"platforms"`
+	GroupIDs               []int64                           `json:"group_ids"`
+	HealthThresholds       ChannelMonitorV2HealthThresholds  `json:"health_thresholds"`
 	// IgnoredErrorCategories are excluded from error_rate / health scoring.
 	// They still appear in the error breakdown with ignored=true (greyed in UI).
 	// Unknown categories always roll into "other" via the taxonomy classifier.
@@ -296,6 +297,7 @@ type ChannelMonitorV2List[T any] struct {
 }
 
 type ChannelMonitorV2Repository interface {
+	GetGroupSummaries(ctx context.Context, filter ChannelMonitorV2Filter, asOf time.Time) (*ChannelMonitorV2GroupSummaries, error)
 	GetConfig(ctx context.Context) (*ChannelMonitorV2Config, error)
 	UpdateConfig(ctx context.Context, config ChannelMonitorV2Config, expectedVersion int) (*ChannelMonitorV2Config, error)
 	GetDimensions(ctx context.Context, filter ChannelMonitorV2Filter, config ChannelMonitorV2Config) (*ChannelMonitorV2Dimensions, error)
@@ -623,6 +625,7 @@ func redactChannelMonitorV2PublicConfig(cfg *ChannelMonitorV2Config) {
 		return
 	}
 	cfg.GroupIDs = nil
+	cfg.LowTrafficDisplay = nil
 	cfg.IgnoredErrorCategories = nil
 	cfg.UpdatedBy = nil
 	for i := range cfg.Platforms {
@@ -747,7 +750,18 @@ func channelMonitorV2TopUsersWithSelf(items []ChannelMonitorV2UserRow, selfIndex
 	return out
 }
 
+// NormalizeChannelMonitorV2Config prepares a stored configuration for use.
+// Older admin clients can narrow the monitored groups while leaving the stored
+// publication policy untouched. The effective directory intersects both lists.
+func NormalizeChannelMonitorV2Config(cfg *ChannelMonitorV2Config) error {
+	return normalizeChannelMonitorV2ConfigFields(cfg, false)
+}
+
 func normalizeChannelMonitorV2Config(cfg *ChannelMonitorV2Config) error {
+	return normalizeChannelMonitorV2ConfigFields(cfg, true)
+}
+
+func normalizeChannelMonitorV2ConfigFields(cfg *ChannelMonitorV2Config, validatePublicationScope bool) error {
 	if cfg.RefreshIntervalSeconds == 0 {
 		cfg.RefreshIntervalSeconds = 300
 	}
@@ -775,7 +789,23 @@ func normalizeChannelMonitorV2Config(cfg *ChannelMonitorV2Config) error {
 		p.Models = normalizeStringSet(p.Models)
 	}
 	sort.Slice(cfg.Platforms, func(i, j int) bool { return cfg.Platforms[i].Platform < cfg.Platforms[j].Platform })
-	return nil
+	if policy := cfg.LowTrafficDisplay; policy != nil {
+		legacyProbeCount := policy.ProbesPerRound
+		if policy.MinimumRealRequests == 0 && (legacyProbeCount > 0 || !policy.Enabled) {
+			policy.MinimumRealRequests = cfg.HealthThresholds.MinimumSample
+		}
+		for i := range policy.PublishedGroups {
+			if policy.PublishedGroups[i].ProbesPerRound == 0 && legacyProbeCount > 0 {
+				policy.PublishedGroups[i].ProbesPerRound = legacyProbeCount
+			}
+		}
+		policy.ProbesPerRound = 0
+	}
+	var monitored []int64
+	if validatePublicationScope {
+		monitored = cfg.GroupIDs
+	}
+	return cfg.LowTrafficDisplay.validate(monitored)
 }
 
 // DefaultChannelMonitorV2IgnoredErrorCategories are factory defaults for

@@ -47,7 +47,7 @@ type AdminHandlers struct {
 
 // Handlers contains all HTTP handlers
 type Handlers struct {
-	QQImage          *QQImageHandler
+	QQReplyTemplates *QQReplyTemplateHandler
 	Welfare          *WelfareHandler
 	Auth             *AuthHandler
 	User             *UserHandler

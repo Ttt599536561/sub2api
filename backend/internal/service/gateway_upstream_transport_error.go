@@ -43,6 +43,9 @@ func (s *GatewayService) handleUpstreamTransportError(ctx context.Context, c *gi
 	if isClientCanceledTransportError(ctx, err) {
 		return err
 	}
+	if isMonitorProbeContext(ctx) {
+		return &UpstreamFailoverError{StatusCode: http.StatusBadGateway, ResponseBody: gatewayTransportFailoverBody}
+	}
 	safeErr := sanitizeUpstreamErrorMessage(err.Error())
 	setOpsUpstreamError(c, 0, safeErr, "")
 	event.ProxyID, event.ProxyName = opsUpstreamProxyAttribution(account)

@@ -100,6 +100,8 @@ func runSetupServer() {
 	r.Use(middleware.CORS(config.CORSConfig{}))
 	r.Use(middleware.SecurityHeaders(config.CSPConfig{Enabled: true, Policy: config.DefaultCSPPolicy}, nil))
 
+	r.Use(middleware.RetiredQQPageNotFound)
+
 	// Register setup routes
 	setup.RegisterRoutes(r)
 

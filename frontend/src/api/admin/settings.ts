@@ -747,8 +747,6 @@ export interface SystemSettings {
   subscription_enabled: boolean;
 
   // QQ new-business switches; omitted by older servers, default enabled.
-  qq_binding_enabled?: boolean;
-  qq_image_enabled?: boolean;
 
   // Model Plaza feature switches + description
   model_plaza_enabled: boolean;
@@ -1063,8 +1061,6 @@ export interface UpdateSettingsRequest {
   subscription_enabled?: boolean;
 
   // QQ new-business switches (independent of technical configuration).
-  qq_binding_enabled?: boolean;
-  qq_image_enabled?: boolean;
 
   // Model Plaza feature switches + description
   model_plaza_enabled?: boolean;

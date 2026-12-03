@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -120,4 +121,28 @@ func TestAntigravityRetryLoop_429WithResetDelay_CoolsEveryAccount(t *testing.T) 
 
 	require.True(t, runBare429Loop(t, c, bare429Account(13), body))
 	require.True(t, runBare429Loop(t, c, bare429Account(6), body))
+}
+
+func TestChannelMonitorV2ProbeAntigravitySuccessLeavesAccountAndURLHealthUntouched(t *testing.T) {
+	setupBare429Test(t)
+	account := bare429Account(77)
+	baseURL := resolveAntigravityForwardBaseURL(account)
+	antigravity.DefaultURLAvailability.MarkUnavailable(baseURL)
+	cache := &mockInternal500Cache{}
+	svc := &AntigravityGatewayService{internal500Cache: cache}
+	ctx := WithMonitorProbeContext(t.Context())
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       http.NoBody,
+	}}}
+	result, err := svc.antigravityRetryLoop(antigravityRetryLoopParams{
+		ctx: ctx, account: account, accessToken: "test-token", action: "streamGenerateContent",
+		body: []byte(`{"input":"test"}`), httpUpstream: upstream,
+	})
+	require.NoError(t, err)
+	require.NoError(t, result.resp.Body.Close())
+	require.Len(t, upstream.requests, 1)
+	assert.Empty(t, cache.resetCalls, "probe success cannot clear a real-request failure streak")
+	assert.False(t, antigravity.DefaultURLAvailability.IsAvailable(baseURL), "probe success cannot clear the production URL cooldown")
 }

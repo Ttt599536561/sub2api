@@ -228,3 +228,46 @@ func TestRateLimitService_ApplyAccountSchedulingThreshold_UnsupportedPlatformDoe
 	require.Nil(t, account.TempUnschedulableUntil)
 	require.Empty(t, account.TempUnschedulableReason)
 }
+
+func TestChannelMonitorV2ProbeHonorsSchedulingThresholdWithoutWriting(t *testing.T) {
+	accountSchedulingThresholdsSF.Forget(SettingKeyAccountSchedulingThresholds)
+	accountSchedulingThresholdsCache.Store(&cachedAccountSchedulingThresholds{})
+	t.Cleanup(func() { accountSchedulingThresholdsCache.Store(&cachedAccountSchedulingThresholds{}) })
+	settings := newMockSettingRepo()
+	settings.data[SettingKeyAccountSchedulingThresholds] = "{\"openai\":80}"
+	repo := &rateLimitAccountRepoStub{}
+	limiter := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	limiter.SetSettingService(NewSettingService(settings, &config.Config{}))
+	account := &Account{ID: 1001, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true,
+		Extra: map[string]any{
+			"codex_7d_used_percent": 91.5,
+			"codex_7d_reset_at":     time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
+		}}
+	require.True(t, limiter.ApplyAccountSchedulingThreshold(WithMonitorProbeContext(t.Context()), account))
+	require.Zero(t, repo.tempCalls)
+	require.Nil(t, account.TempUnschedulableUntil)
+}
+
+func TestChannelMonitorV2ProbeHonorsFableThresholdOnlyForThatModel(t *testing.T) {
+	accountSchedulingThresholdsSF.Forget(SettingKeyAccountSchedulingThresholds)
+	accountSchedulingThresholdsCache.Store(&cachedAccountSchedulingThresholds{})
+	t.Cleanup(func() { accountSchedulingThresholdsCache.Store(&cachedAccountSchedulingThresholds{}) })
+	settings := newMockSettingRepo()
+	repo := &fableSchedulingThresholdRepoStub{}
+	limiter := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	limiter.SetSettingService(NewSettingService(settings, &config.Config{}))
+	account := &Account{ID: 1001, Platform: PlatformAnthropic, Status: StatusActive, Schedulable: true,
+		Credentials: map[string]any{"account_scheduling_threshold": 60},
+		Extra: map[string]any{
+			"passive_usage_7d_oi_utilization": 0.61,
+			"passive_usage_7d_oi_reset":       float64(time.Now().Add(time.Hour).Unix()),
+		}}
+	ctx := WithMonitorProbeContext(t.Context())
+	for model, want := range map[string]bool{"claude-fable-5": true, "claude-opus-4-8": false} {
+		modelCtx := context.WithValue(ctx, monitorProbeRequestedModelKey{}, model)
+		require.Equal(t, want, limiter.ApplyAccountSchedulingThreshold(modelCtx, account), model)
+	}
+	require.Zero(t, repo.tempCalls)
+	require.Zero(t, repo.modelCalls)
+	require.True(t, account.IsSchedulableForModel("claude-fable-5"))
+}

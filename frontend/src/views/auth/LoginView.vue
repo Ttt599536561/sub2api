@@ -201,7 +201,7 @@
       <p class="text-gray-500 dark:text-dark-400">
         {{ t('auth.dontHaveAccount') }}
         <router-link
-          :to="qqAuthTarget('/register', router.currentRoute.value.query.redirect)"
+          to="/register"
           class="font-medium text-primary-600 transition-colors hover:text-primary-500 dark:text-primary-400 dark:hover:text-primary-300"
         >
           {{ t('auth.signUp') }}
@@ -252,7 +252,7 @@ import type {
 import { extractI18nErrorMessage } from '@/utils/apiError'
 import { clearAllAffiliateReferralCodes } from '@/utils/oauthAffiliate'
 import { useAffiliateAttribution } from '@/composables/useAffiliateAttribution'
-import { qqAuthTarget, safeAuthReturnPath } from '@/utils/qqImage'
+import { safeAuthReturnPath } from '@/utils/authReturnPath'
 
 const { loading: affiliateAttributionLoading, refresh: refreshAffiliateAttribution } = useAffiliateAttribution()
 

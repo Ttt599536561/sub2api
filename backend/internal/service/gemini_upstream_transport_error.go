@@ -28,6 +28,9 @@ func (s *GeminiMessagesCompatService) handleUpstreamTransportError(ctx context.C
 	if isClientCanceledTransportError(ctx, err) {
 		return err
 	}
+	if isMonitorProbeContext(ctx) {
+		return &UpstreamFailoverError{StatusCode: http.StatusBadGateway, ResponseBody: geminiTransportFailoverBody}
+	}
 	safeErr := sanitizeUpstreamErrorMessage(err.Error())
 	setOpsUpstreamError(c, 0, safeErr, "")
 	event := OpsUpstreamErrorEvent{

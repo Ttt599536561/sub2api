@@ -90,6 +90,10 @@ func (p *GrokTokenProvider) GetAccessToken(ctx context.Context, account *Account
 		}
 	}
 
+	if isMonitorProbeContext(ctx) {
+		return existingMonitorProbeOAuthToken(account)
+	}
+
 	needsRefresh := expiresAt == nil || time.Until(*expiresAt) <= grokTokenRefreshSkew
 	if needsRefresh {
 		if p.refreshAPI == nil || p.executor == nil {

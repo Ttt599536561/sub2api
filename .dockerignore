@@ -29,6 +29,8 @@ Thumbs.db
 
 # Build artifacts
 dist/
+# The frontend builder supplies this directory; exclude locally retained chunks.
+backend/internal/web/dist/
 build/
 
 # Node modules (will be installed in container)

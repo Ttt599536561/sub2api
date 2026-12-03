@@ -24,6 +24,9 @@ var geminiVertexCredentialFailoverBody = []byte(`{"error":{"code":401,"message":
 //
 // 不是该类失败时返回 nil，由调用方继续处理。本函数不写响应。
 func (s *GeminiMessagesCompatService) handleVertexServiceAccountNotFound(ctx context.Context, c *gin.Context, account *Account, err error) *UpstreamFailoverError {
+	if isMonitorProbeContext(ctx) {
+		return nil
+	}
 	tokenErr, ok := vertexServiceAccountNotFoundError(err)
 	if !ok {
 		return nil

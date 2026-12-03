@@ -1,0 +1,447 @@
+//go:build integration
+
+package repository
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestChannelMonitorV2ReadSummaryRoundsPreservesHistoricalThresholdAndLatestRound(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	require.NotNil(t, integrationDB, "integration TestMain must initialize PostgreSQL")
+
+	tx, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+
+	var groupID int64
+	name := fmt.Sprintf("channel-monitor-v2-summary-%d", time.Now().UnixNano())
+	err = tx.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES ($1,'openai') RETURNING id`, name).Scan(&groupID)
+	require.NoError(t, err)
+
+	start := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	rounds := []struct {
+		start, end time.Time
+		minimum    int64
+		cache      int
+		ttft       int64
+	}{
+		{start.Add(time.Minute), start.Add(2 * time.Minute), 20, 500, 100},
+		{start.Add(3 * time.Minute), start.Add(4 * time.Minute), 3, 700, 200},
+		{start.Add(6 * time.Minute), start.Add(7 * time.Minute), 7, 900, 300},
+	}
+	for _, round := range rounds {
+		_, err := tx.ExecContext(ctx, `
+INSERT INTO channel_monitor_v2_display_rounds
+    (group_id,round_start,round_end,config_version,minimum_real_requests,probes_per_round,cache_tenths,ttft_ms,probe_model)
+VALUES ($1,$2,$3,1,$4,1,$5,$6,'test-model')`, groupID, round.start, round.end, round.minimum, round.cache, round.ttft)
+		require.NoError(t, err)
+	}
+
+	filter := service.ChannelMonitorV2Filter{Start: start, End: start.Add(10 * time.Minute), Bucket: 5 * time.Minute}
+	group := &summaryGroup{buckets: make([]summaryEvidence, 2)}
+	groups := summaryGroups{groupID: group}
+	repo := &channelMonitorV2Repository{snapshot: tx}
+	err = repo.readSummaryRounds(ctx, filter, start.Add(9*time.Minute), []int64{groupID}, groups)
+	require.NoError(t, err)
+
+	require.Equal(t, int64(3), group.buckets[0].input.MinimumRealRequests, "bucket threshold must come from its latest display round")
+	require.Equal(t, int64(7), group.buckets[1].input.MinimumRealRequests)
+	require.Equal(t, 700, *group.buckets[0].input.CacheTenths)
+	require.Equal(t, int64(200), *group.buckets[0].input.DisplayTTFTMs)
+
+	// Five real requests meet the threshold saved by the latest round in the
+	// first display bucket. The current setting is 10, so using it by mistake
+	// would incorrectly show the synthetic 70% cache value instead of real 50%.
+	real := newMetricAccumulator()
+	real.success = 5
+	real.input = 100
+	real.cacheRead = 100
+	real.ttftCount = 5
+	real.hist["ttft"][42] = 5
+	group.buckets[0].real = real
+	metrics, _, _ := group.buckets[0].result(service.DefaultChannelMonitorV2HealthThresholds(), 10)
+	require.InDelta(t, 0.5, *metrics.CacheRate, 1e-10)
+	require.Equal(t, int64(42), *metrics.TTFTP50Ms)
+
+	// The overall card uses the newest round in the selected window even after
+	// that round has ended; otherwise its cache/TTFT fallback goes blank.
+	require.Equal(t, 900, *group.total.input.CacheTenths)
+	require.Equal(t, int64(300), *group.total.input.DisplayTTFTMs)
+	probeStart := start.Add(8 * time.Minute)
+	for ordinal, status := range []string{"success", "failure", "abandoned"} {
+		at := probeStart.Add(time.Duration(ordinal) * time.Second)
+		_, err = tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_probe_attempts
+(group_id,round_start,ordinal,planned_at,started_at,finished_at,status)
+VALUES ($1,$2,$3,$4,$4,$5,$6)`, groupID, rounds[0].start, ordinal+1, at, at.Add(time.Second), status)
+		require.NoError(t, err)
+	}
+	err = repo.readSummaryProbes(ctx, filter, start.Add(9*time.Minute), []int64{groupID}, groups)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, group.buckets[1].input.ProbeSuccess)
+	require.EqualValues(t, 1, group.buckets[1].input.ProbeFailure)
+	// Abandoned attempts are retained for audit/budget accounting but excluded
+	// from public availability, since no upstream request was dispatched.
+}
+
+func TestChannelMonitorV2LegacyScopeUpdateKeepsPublishedPolicyReadable(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	repo := &channelMonitorV2Repository{db: integrationDB}
+
+	var original []byte
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT to_jsonb(c) FROM channel_monitor_v2_config c WHERE id=1`).Scan(&original))
+	t.Cleanup(func() {
+		_, err := integrationDB.Exec(`UPDATE channel_monitor_v2_config AS c
+SET (version,enabled,refresh_interval_seconds,platforms,group_ids,ignored_error_categories,health_thresholds,updated_at,updated_by,low_traffic_display) =
+    (old.version,old.enabled,old.refresh_interval_seconds,old.platforms,old.group_ids,old.ignored_error_categories,old.health_thresholds,old.updated_at,old.updated_by,old.low_traffic_display)
+FROM jsonb_populate_record(NULL::channel_monitor_v2_config,$1::jsonb) AS old WHERE c.id=1`, string(original))
+		require.NoError(t, err)
+	})
+
+	var published, retained int64
+	for index, target := range []*int64{&published, &retained} {
+		name := fmt.Sprintf("channel-monitor-v2-legacy-scope-%d-%d", time.Now().UnixNano(), index)
+		err := integrationDB.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES($1,'openai') RETURNING id`, name).Scan(target)
+		require.NoError(t, err)
+		id := *target
+		t.Cleanup(func() {
+			_, err := integrationDB.Exec(`DELETE FROM groups WHERE id=$1`, id)
+			require.NoError(t, err)
+		})
+	}
+	cfg, err := repo.GetConfig(ctx)
+	require.NoError(t, err)
+	cfg.Enabled = true
+	cfg.Platforms = []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}}
+	cfg.GroupIDs = []int64{published, retained}
+	cfg.LowTrafficDisplay = &service.ChannelMonitorV2LowTrafficConfig{
+		Enabled: true, MinimumRealRequests: 20,
+		PublishedGroups: []service.ChannelMonitorV2PublishedGroup{{GroupID: published, ProbesPerRound: 1, ProbeModel: "probe"}},
+	}
+	configured, err := repo.UpdateConfig(ctx, *cfg, cfg.Version)
+	require.NoError(t, err)
+	start := time.Now().UTC().Truncate(5 * time.Minute)
+	end := start.Add(10 * time.Minute)
+	filter := service.ChannelMonitorV2Filter{Start: start, End: end, Bucket: 5 * time.Minute}
+	asOf := end.Add(-time.Minute)
+	_, err = integrationDB.ExecContext(ctx, `INSERT INTO channel_monitor_v2_display_rounds
+(group_id,round_start,round_end,config_version,minimum_real_requests,probes_per_round,cache_tenths,ttft_ms,probe_model)
+VALUES ($1,$2,$2::timestamptz + interval '1 minute',$3,20,1,853,420,'probe')`, published, start.Add(5*time.Minute), configured.Version)
+	require.NoError(t, err)
+
+	summary, err := repo.GetGroupSummaries(ctx, filter, asOf)
+	require.NoError(t, err)
+	require.Equal(t, "published", summary.Mode)
+	require.Len(t, summary.Items, 1, "an active but unlisted group stays private")
+	card := summary.Items[0]
+	require.Equal(t, published, card.GroupID)
+	require.Nil(t, card.Metrics.Availability)
+	require.InDelta(t, 0.853, *card.Metrics.CacheRate, 1e-10)
+	require.EqualValues(t, 420, *card.Metrics.TTFTP50Ms)
+	require.Len(t, card.Buckets, 2)
+	require.Nil(t, card.Buckets[0].CacheRate)
+	require.Equal(t, "no-data", card.Buckets[0].Health)
+	require.InDelta(t, 0.853, *card.Buckets[1].CacheRate, 1e-10)
+
+	legacy := *configured
+	legacy.GroupIDs = []int64{retained}
+	legacy.LowTrafficDisplay = nil
+	updated, err := repo.UpdateConfig(ctx, legacy, configured.Version)
+	require.NoError(t, err)
+	require.Equal(t, configured.Version+1, updated.Version)
+	require.Equal(t, configured.LowTrafficDisplay, updated.LowTrafficDisplay)
+	require.Equal(t, []int64{retained}, updated.GroupIDs)
+	_, err = repo.UpdateConfig(ctx, legacy, configured.Version)
+	require.ErrorIs(t, err, service.ErrChannelMonitorV2ConfigConflict)
+
+	readBack, err := repo.GetConfig(ctx)
+	require.NoError(t, err)
+	require.Equal(t, updated, readBack)
+	summary, err = repo.GetGroupSummaries(ctx, filter, asOf)
+	require.NoError(t, err)
+	require.Equal(t, "published", summary.Mode)
+	require.Empty(t, summary.Items, "stored policy cannot override the narrowed monitoring scope")
+}
+
+func TestChannelMonitorV2ReadSummaryRealClipsPartialRollupsToCoverage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tx, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	var id int64
+	name := fmt.Sprintf("channel-monitor-v2-partial-rollup-%d", time.Now().UnixNano())
+	require.NoError(t, tx.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES($1,'openai') RETURNING id`, name).Scan(&id))
+	start := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	for _, row := range []struct{ minute, requests int }{{1, 100}, {3, 3}, {6, 4}, {11, 5}, {13, 100}} {
+		_, err := tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_metrics_1m(bucket_start,platform,group_id,model,success_requests)
+VALUES($1,'openai',$2,'probe',$3)`, start.Add(time.Duration(row.minute)*time.Minute), id, row.requests)
+		require.NoError(t, err)
+	}
+	repo := &channelMonitorV2Repository{snapshot: tx}
+	require.NoError(t, repo.recomputeFixedRollups(ctx, tx, start, start.Add(15*time.Minute)))
+	display := service.ChannelMonitorV2Filter{
+		Start: start, End: start.Add(15 * time.Minute), Bucket: 5 * time.Minute,
+		RestrictGroups: true, AllowedGroupIDs: []int64{id},
+	}
+	source := display
+	source.Start, source.End = start.Add(2*time.Minute), start.Add(12*time.Minute)
+	group := &summaryGroup{buckets: make([]summaryEvidence, 3)}
+	groups := summaryGroups{id: group}
+	cfg := service.ChannelMonitorV2Config{Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}}}
+	require.NoError(t, repo.readSummaryReal(ctx, source, display, cfg, groups))
+
+	require.NotNil(t, group.buckets[0].real)
+	require.EqualValues(t, 3, group.buckets[0].real.success)
+	require.EqualValues(t, 4, group.buckets[1].real.success)
+	require.EqualValues(t, 5, group.buckets[2].real.success)
+	require.EqualValues(t, 12, group.total.real.success)
+}
+
+func TestChannelMonitorV2CountsCompletedFreeRequests(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client := testEntClient(t)
+	user := mustCreateUser(t, client, &service.User{})
+	group := mustCreateGroup(t, client, &service.Group{Name: "monitor-free-traffic", Platform: service.PlatformOpenAI})
+	account := mustCreateAccount(t, client, &service.Account{Name: "monitor-free-traffic", Platform: service.PlatformOpenAI})
+	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID})
+	secondKey := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID})
+
+	tx, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	start := time.Now().UTC().Truncate(5 * time.Minute).Add(-5 * time.Minute)
+	// Requests from different API keys may have the same client request ID.
+	// A failure placeholder does not qualify even if it carried a duration.
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO usage_logs (user_id, api_key_id, account_id, group_id, created_at, request_id,
+  model, request_type, input_tokens, output_tokens, cache_read_tokens, first_token_ms, duration_ms, billing_mode)
+VALUES
+  ($1,$2,$3,$4,$5,'free-token','probe',2,10,5,10,400,1000,'token'),
+  ($1,$6,$3,$4,$5,'free-token','probe',2,10,5,10,400,1000,'token'),
+  ($1,$2,$3,$4,$5,'free-live','probe',5,0,0,0,NULL,1000,NULL),
+  ($1,$2,$3,$4,$5,'failed-placeholder','probe',1,0,0,0,NULL,1000,NULL),
+  ($1,$2,$3,$4,$5,'cyber-billing','probe',4,20,0,10,200,1000,'token')`,
+		user.ID, key.ID, account.ID, group.ID, start, secondKey.ID)
+	require.NoError(t, err)
+	end := start.Add(5 * time.Minute)
+	for _, query := range []string{channelMonitorV2UsageMetricsSQL, channelMonitorV2UserMetricsSQL} {
+		_, err = tx.ExecContext(ctx, fmt.Sprintf(query, channelMonitorV2PlatformSQL, channelMonitorV2ModelSQL), start, end)
+		require.NoError(t, err)
+	}
+	histograms := fmt.Sprintf(channelMonitorV2HistogramSQL, channelMonitorV2PlatformSQL, channelMonitorV2ModelSQL, channelMonitorV2HistogramBoundSQL("latency.value_ms"))
+	_, err = tx.ExecContext(ctx, histograms, start, end)
+	require.NoError(t, err)
+	repo := &channelMonitorV2Repository{snapshot: tx}
+	require.NoError(t, repo.recomputeFixedRollups(ctx, tx, start, end))
+
+	filter := service.ChannelMonitorV2Filter{
+		Start: start, End: end, Bucket: 5 * time.Minute,
+		RestrictGroups: true, AllowedGroupIDs: []int64{group.ID},
+	}
+	summary := &summaryGroup{buckets: make([]summaryEvidence, 1)}
+	cfg := service.ChannelMonitorV2Config{Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: service.PlatformOpenAI, Enabled: true}}}
+	require.NoError(t, repo.readSummaryReal(ctx, filter, filter, cfg, summaryGroups{group.ID: summary}))
+	require.NotNil(t, summary.total.real)
+	require.EqualValues(t, 3, summary.total.real.success)
+	var userSuccess int64
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT success_requests FROM channel_monitor_v2_user_metrics_1m
+WHERE group_id=$1 AND user_id=$2 AND bucket_start=$3`, group.ID, user.ID, start).Scan(&userSuccess))
+	require.EqualValues(t, 3, userSuccess)
+	metrics, _, _ := summary.total.result(service.DefaultChannelMonitorV2HealthThresholds(), 3)
+	require.InDelta(t, 0.5, *metrics.CacheRate, 1e-10)
+	require.EqualValues(t, 500, *metrics.TTFTP50Ms)
+	require.EqualValues(t, 1, *metrics.Availability)
+}
+
+// A billed stream can have metered usage and a separate terminal error. Billing
+// workers and the Ops writer timestamp their rows independently.
+func TestChannelMonitorV2InterruptedStreamRequestCount(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client := testEntClient(t)
+	user := mustCreateUser(t, client, &service.User{})
+	account := mustCreateAccount(t, client, &service.Account{Name: "monitor-partial", Platform: service.PlatformOpenAI})
+	group := mustCreateGroup(t, client, &service.Group{Name: "monitor-partial", Platform: service.PlatformOpenAI})
+	otherGroup := mustCreateGroup(t, client, &service.Group{Name: "monitor-other", Platform: service.PlatformOpenAI})
+	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID})
+	otherKey := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID})
+	tx, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	start := time.Now().UTC().Truncate(time.Minute).Add(-3 * time.Minute)
+	split := start.Add(time.Minute)
+	end := split.Add(time.Minute)
+
+	usage := func(id string, keyID, groupID int64) {
+		t.Helper()
+		_, err := tx.ExecContext(ctx, `
+INSERT INTO usage_logs (user_id,api_key_id,account_id,group_id,created_at,request_id,
+  model,request_type,stream,input_tokens,actual_cost)
+VALUES ($1,$2,$3,$4,$5,$6,'partial-model',2,true,12,1)`, user.ID, keyID, account.ID, groupID, split, id)
+		require.NoError(t, err)
+	}
+	ops := func(clientID, requestID string, keyID, groupID int64, status int, at time.Time, countTokens bool) {
+		t.Helper()
+		_, err := tx.ExecContext(ctx, `
+INSERT INTO ops_error_logs (user_id,api_key_id,account_id,group_id,created_at,client_request_id,request_id,
+  platform,model,error_phase,error_type,status_code,stream,is_count_tokens)
+VALUES ($1,$2,$3,$4,$5,$6,$7,'openai','partial-model','upstream','upstream_error',$8,true,$9)`,
+			user.ID, keyID, account.ID, groupID, at, clientID, requestID, status, countTokens)
+		require.NoError(t, err)
+	}
+
+	early := split.Add(-time.Second)
+	usage("client:partial", key.ID, group.ID)
+	ops("partial", "caller-id", key.ID, group.ID, 504, early, false)
+	usage("client:partial", otherKey.ID, group.ID) // unrelated API key
+	usage("client:successful", key.ID, group.ID)
+	ops("successful", "caller-id", key.ID, group.ID, 200, early, false) // recovered attempt
+	ops("second-failure", "caller-id", key.ID, group.ID, 503, early, false)
+	ops("second-failure", "caller-id", key.ID, group.ID, 504, split, false) // duplicate across buckets
+	ops("third-failure", "caller-id", otherKey.ID, group.ID, 503, early, false)
+	usage("local:caller-id", key.ID, group.ID) // caller-controlled header alone is ambiguous
+	usage("client:count-tokens", key.ID, group.ID)
+	ops("count-tokens", "caller-id", key.ID, group.ID, 500, early, true)
+	usage("client:other-group", key.ID, group.ID)
+	ops("other-group", "caller-id", key.ID, otherGroup.ID, 503, early, false)
+
+	// Both identifiers belong to the WebSocket handshake. Individual turns can
+	// share a nonempty header or have no request_id at all.
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO ops_error_logs (user_id,api_key_id,account_id,group_id,created_at,client_request_id,request_id,
+  platform,model,error_phase,error_type,status_code,stream,request_type)
+SELECT $1,$2,$3,$4,$5,connection_id,request_id,'openai','ws-model','upstream','upstream_error',504,true,3
+FROM (VALUES ('ws-null', NULL), ('ws-empty',''), ('ws-header','handshake-header')) ids(connection_id,request_id)
+CROSS JOIN generate_series(1,2) AS turns`, user.ID, key.ID, account.ID, group.ID, early)
+	require.NoError(t, err)
+
+	for _, window := range [][2]time.Time{{start, split}, {split, end}} {
+		for _, query := range []string{channelMonitorV2UsageMetricsSQL, channelMonitorV2UserMetricsSQL} {
+			_, err = tx.ExecContext(ctx, fmt.Sprintf(query, channelMonitorV2PlatformSQL, channelMonitorV2ModelSQL), window[0], window[1])
+			require.NoError(t, err)
+		}
+		_, err = tx.ExecContext(ctx, channelMonitorV2ErrorAggregationSQL, window[0], window[1])
+		require.NoError(t, err)
+	}
+	for _, table := range []string{"channel_monitor_v2_metrics_1m", "channel_monitor_v2_user_metrics_1m"} {
+		var success, failures, tokens int64
+		require.NoError(t, tx.QueryRowContext(ctx,
+			"SELECT SUM(success_requests),SUM(error_requests),SUM(input_tokens) FROM "+table+" WHERE group_id=$1 AND model='partial-model'",
+			group.ID).Scan(&success, &failures, &tokens))
+		assert.EqualValues(t, 5, success, table)
+		assert.EqualValues(t, 3, failures, table)
+		assert.EqualValues(t, 72, tokens, table)
+		var wsFailures int64
+		require.NoError(t, tx.QueryRowContext(ctx,
+			"SELECT SUM(error_requests) FROM "+table+" WHERE group_id=$1 AND model='ws-model'", group.ID).Scan(&wsFailures))
+		assert.EqualValues(t, 6, wsFailures, table)
+	}
+}
+
+func TestChannelMonitorV2MeteredSyncFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client := testEntClient(t)
+	user := mustCreateUser(t, client, &service.User{})
+	group := mustCreateGroup(t, client, &service.Group{Name: "monitor-sync", Platform: service.PlatformGemini})
+	emptyGroup := mustCreateGroup(t, client, &service.Group{Name: "monitor-empty-candidates", Platform: service.PlatformGemini})
+	account := mustCreateAccount(t, client, &service.Account{Name: "monitor-sync", Platform: service.PlatformGemini})
+	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID})
+	tx, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+
+	start := time.Now().UTC().Truncate(time.Minute).Add(-3 * time.Minute)
+	split := start.Add(time.Minute)
+	end := split.Add(time.Minute)
+	// Each row represents a separate pair of log records. Model is used only
+	// to inspect each result after both production aggregation queries run.
+	cases := []struct {
+		model, usageID, opsClientID    string
+		usageType, opsType, status     int
+		usageStream, wsMode, opsStream bool
+		success, failures              int
+	}{
+		{"empty-candidates", "client:empty", "empty", 1, 1, 502, false, false, false, 0, 1},
+		{"legacy-sync", "client:legacy", "legacy", 0, 0, 502, false, false, false, 0, 1},
+		{"recovered", "client:recovered", "recovered", 1, 1, 200, false, false, false, 1, 0},
+		{"caller-id", "local:header", "header", 1, 1, 502, false, false, false, 1, 1},
+		{"other-http-call", "client:other", "unrelated", 1, 1, 502, false, false, false, 1, 1},
+		{"ws-turn", "client:ws", "ws", 3, 3, 502, true, true, true, 1, 1},
+		{"legacy-ws-turn", "client:legacy-ws", "legacy-ws", 0, 3, 502, true, true, true, 1, 1},
+		{"ws-error", "client:ws-error", "ws-error", 2, 3, 502, true, false, true, 1, 1},
+		{"live-session", "client:live", "live", 5, 1, 502, false, false, false, 1, 1},
+	}
+
+	for _, tc := range cases {
+		groupID := group.ID
+		if tc.model == "empty-candidates" {
+			groupID = emptyGroup.ID
+		}
+		_, err := tx.ExecContext(ctx, `
+INSERT INTO usage_logs (user_id,api_key_id,account_id,group_id,created_at,request_id,model,
+  request_type,stream,openai_ws_mode,input_tokens,actual_cost,duration_ms)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,3,0,117)`,
+			user.ID, key.ID, account.ID, groupID, split, tc.usageID, tc.model, tc.usageType, tc.usageStream, tc.wsMode)
+		require.NoError(t, err)
+		_, err = tx.ExecContext(ctx, `
+INSERT INTO ops_error_logs (user_id,api_key_id,account_id,group_id,created_at,client_request_id,request_id,
+  platform,model,error_phase,error_type,status_code,stream,request_type)
+VALUES ($1,$2,$3,$4,$5,$6,'header','gemini',$7,'upstream','upstream_error',$8,$9,$10)`,
+			user.ID, key.ID, account.ID, groupID, split.Add(-time.Second), tc.opsClientID, tc.model, tc.status, tc.opsStream, tc.opsType)
+		require.NoError(t, err)
+	}
+
+	for _, window := range [][2]time.Time{{start, split}, {split, end}} {
+		for _, query := range []string{channelMonitorV2UsageMetricsSQL, channelMonitorV2UserMetricsSQL} {
+			_, err := tx.ExecContext(ctx, fmt.Sprintf(query, channelMonitorV2PlatformSQL, channelMonitorV2ModelSQL), window[0], window[1])
+			require.NoError(t, err)
+		}
+		_, err := tx.ExecContext(ctx, channelMonitorV2ErrorAggregationSQL, window[0], window[1])
+		require.NoError(t, err)
+	}
+	for _, tc := range cases {
+		t.Run(tc.model, func(t *testing.T) {
+			for _, table := range []string{"channel_monitor_v2_metrics_1m", "channel_monitor_v2_user_metrics_1m"} {
+				var successes, failures, tokens, duration, samples int64
+				require.NoError(t, tx.QueryRowContext(ctx, `SELECT SUM(success_requests),SUM(error_requests),
+SUM(input_tokens),SUM(duration_sum_ms),SUM(duration_count) FROM `+table+` WHERE group_id IN ($1,$2) AND model=$3`, group.ID, emptyGroup.ID, tc.model).
+					Scan(&successes, &failures, &tokens, &duration, &samples))
+				assert.EqualValues(t, tc.success, successes, table)
+				assert.EqualValues(t, tc.failures, failures, table)
+				assert.EqualValues(t, 3, tokens, table)
+				assert.EqualValues(t, 117, duration, table)
+				assert.EqualValues(t, 1, samples, table)
+			}
+		})
+	}
+
+	// The empty-candidate request alone must show 0% availability and stay
+	// below the two-request threshold for replacing the round's cache value.
+	filter := service.ChannelMonitorV2Filter{
+		Start: start, End: end, Bucket: time.Minute,
+		RestrictGroups: true, AllowedGroupIDs: []int64{emptyGroup.ID},
+	}
+	card := &summaryGroup{buckets: make([]summaryEvidence, 2)}
+	cfg := service.ChannelMonitorV2Config{Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: service.PlatformGemini, Enabled: true}}}
+	repo := &channelMonitorV2Repository{snapshot: tx}
+	require.NoError(t, repo.readSummaryReal(ctx, filter, filter, cfg, summaryGroups{emptyGroup.ID: card}))
+	cacheTenths := 853
+	card.total.input.CacheTenths = &cacheTenths
+	metrics, _, _ := card.total.result(service.DefaultChannelMonitorV2HealthThresholds(), 2)
+	require.NotNil(t, metrics.Availability)
+	require.Zero(t, *metrics.Availability)
+	require.NotNil(t, metrics.CacheRate)
+	require.InDelta(t, 0.853, *metrics.CacheRate, 1e-10)
+}

@@ -1,0 +1,428 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
+	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+)
+
+const monitorProbeSystemOneQuestion = "probe"
+
+var errMonitorProbeIncompleteResponse = errors.New("monitor probe received an incomplete response")
+
+type monitorProbeContextKey struct{}
+
+type monitorProbeContextState struct {
+	dispatched atomic.Bool
+}
+
+func withMonitorProbeContext(ctx context.Context) context.Context {
+	if monitorProbeState(ctx) != nil {
+		return ctx
+	}
+	return context.WithValue(WithHTTPUpstreamRedirectsDisabled(ctx), monitorProbeContextKey{}, &monitorProbeContextState{})
+}
+
+func monitorProbeState(ctx context.Context) *monitorProbeContextState {
+	if ctx == nil {
+		return nil
+	}
+	state, _ := ctx.Value(monitorProbeContextKey{}).(*monitorProbeContextState)
+	return state
+}
+
+func isMonitorProbeContext(ctx context.Context) bool {
+	return monitorProbeState(ctx) != nil
+}
+
+// Monitoring uses existing credentials. Refresh and credential repair can
+// change shared account state and belong to the regular OAuth lifecycle.
+func existingMonitorProbeOAuthToken(account *Account) (string, error) {
+	if expiresAt := account.GetCredentialAsTime("expires_at"); expiresAt != nil && !time.Now().Before(*expiresAt) {
+		return "", errors.New("monitor probe OAuth access token expired")
+	}
+	token := strings.TrimSpace(account.GetCredential("access_token"))
+	if token == "" {
+		return "", errors.New("monitor probe OAuth access token missing")
+	}
+	return token, nil
+}
+
+// MarkMonitorProbeDispatched admits one upstream transport attempt for an internal probe.
+func MarkMonitorProbeDispatched(ctx context.Context) error {
+	state := monitorProbeState(ctx)
+	if state == nil {
+		return nil
+	}
+	if state.dispatched.Load() {
+		return errors.New("monitor probe already dispatched")
+	}
+	if err := checkMonitorProbeDispatchTime(ctx); err != nil {
+		return err
+	}
+	if authorize, ok := ctx.Value(monitorProbeDispatchAuthorizationKey{}).(monitorProbeDispatchAuthorization); ok {
+		groupPlatform, _ := ctx.Value(monitorProbeDispatchGroupPlatformKey{}).(string)
+		if err := authorize(ctx, groupPlatform); err != nil {
+			return err
+		}
+		if err := checkMonitorProbeDispatchTime(ctx); err != nil {
+			return err
+		}
+	}
+	if !state.dispatched.CompareAndSwap(false, true) {
+		return errors.New("monitor probe already dispatched")
+	}
+	return nil
+}
+
+func checkMonitorProbeDispatchTime(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline := monitorProbeDispatchDeadline(ctx); !deadline.IsZero() && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// clearUndispatchedMonitorProbe is only for a transport that confirms it did not send.
+func clearUndispatchedMonitorProbe(ctx context.Context) {
+	if state := monitorProbeState(ctx); state != nil {
+		state.dispatched.Store(false)
+	}
+}
+
+// WithMonitorProbeContext marks an internal gateway call as a channel-monitor probe.
+func WithMonitorProbeContext(ctx context.Context) context.Context {
+	return withMonitorProbeContext(ctx)
+}
+
+// MonitorProbeWasDispatched reports whether this probe reached the upstream HTTP transport.
+func MonitorProbeWasDispatched(ctx context.Context) bool {
+	return monitorProbeWasDispatched(ctx)
+}
+
+func monitorProbeWasDispatched(ctx context.Context) bool {
+	state := monitorProbeState(ctx)
+	return state != nil && state.dispatched.Load()
+}
+
+type monitorProbeGroupLookup interface {
+	GetByID(context.Context, int64) (*Group, error)
+}
+
+type monitorProbeRouteLookup interface {
+	Resolve(context.Context, int64, string, string) (CompositeRouteDecision, error)
+}
+
+type monitorProbeSender interface {
+	Probe(context.Context, int64, string, string) (monitorProbeResponse, error)
+}
+
+type monitorProbeOpenAIGateway interface {
+	selectMonitorProbeAccount(context.Context, *int64, string, string) (*Account, error)
+	ForwardAsChatCompletions(context.Context, *gin.Context, *Account, []byte, string, string) (*OpenAIForwardResult, error)
+}
+
+type monitorProbeAccountSlots interface {
+	AcquireAccountSlot(context.Context, int64, int) (*AcquireResult, error)
+}
+
+type monitorProbeResponse struct {
+	StatusCode int
+	Body       []byte
+	AccountID  int64
+}
+
+type monitorProbeExecutor struct {
+	groups   monitorProbeGroupLookup
+	resolver monitorProbeRouteLookup
+	sender   monitorProbeSender
+}
+
+func (e *monitorProbeExecutor) run(ctx context.Context, job monitorProbeJob, enabledPlatforms []string) monitorProbeOutcome {
+	notDispatched := func() monitorProbeOutcome { return monitorProbeOutcome{status: "abandoned", reason: "not_dispatched"} }
+	if e == nil || e.groups == nil || e.sender == nil || job.groupID <= 0 || strings.TrimSpace(job.model) == "" {
+		return notDispatched()
+	}
+	probeCtx := withMonitorProbeContext(ctx)
+	group, err := e.groups.GetByID(probeCtx, job.groupID)
+	if err != nil || group == nil || group.Status != "active" {
+		return notDispatched()
+	}
+	probeCtx = context.WithValue(probeCtx, monitorProbeDispatchGroupPlatformKey{}, group.Platform)
+	platform, model := strings.ToLower(strings.TrimSpace(group.Platform)), strings.TrimSpace(job.model)
+	if platform == PlatformComposite {
+		if e.resolver == nil {
+			return notDispatched()
+		}
+		decision, resolveErr := e.resolver.Resolve(probeCtx, group.ID, model, CompositeRouteEndpointChatCompletions)
+		if resolveErr != nil || !decision.Matched || strings.TrimSpace(decision.TargetPlatform) == "" {
+			return notDispatched()
+		}
+		platform = strings.ToLower(strings.TrimSpace(decision.TargetPlatform))
+		if strings.TrimSpace(decision.UpstreamModel) != "" {
+			model = strings.TrimSpace(decision.UpstreamModel)
+		}
+	}
+	if probeCtx.Err() != nil || !slices.Contains(enabledPlatforms, platform) {
+		return notDispatched()
+	}
+	probeCtx = context.WithValue(probeCtx, monitorProbeRequestedModelKey{}, model)
+	response, err := e.sender.Probe(probeCtx, group.ID, platform, model)
+	if !monitorProbeWasDispatched(probeCtx) {
+		return notDispatched()
+	}
+	if err != nil || ctx.Err() != nil {
+		return monitorProbeOutcome{status: "failure", reason: monitorProbeSendFailure(ctx, err), accountID: response.AccountID, dispatched: true}
+	}
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return monitorProbeOutcome{status: "failure", reason: "upstream_http_error", accountID: response.AccountID, dispatched: true}
+	}
+	if !completedMonitorProbe(platform, response.Body) {
+		return monitorProbeOutcome{status: "failure", reason: "incomplete_response", accountID: response.AccountID, dispatched: true}
+	}
+	return monitorProbeOutcome{status: "success", accountID: response.AccountID, dispatched: true}
+}
+func monitorProbeSendFailure(ctx context.Context, err error) string {
+	if ctx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	if ctx.Err() == context.Canceled || errors.Is(err, context.Canceled) {
+		return "cancelled"
+	}
+	if errors.Is(err, errMonitorProbeIncompleteResponse) {
+		return "incomplete_response"
+	}
+	return "upstream_error"
+}
+
+func completedMonitorProbe(platform string, body []byte) bool {
+	if !gjson.ValidBytes(body) || gjson.GetBytes(body, "error").IsObject() {
+		return false
+	}
+	platform = strings.ToLower(strings.TrimSpace(platform))
+	if domain.UsesOpenAIGateway(platform) {
+		status := gjson.GetBytes(body, "status").String()
+		if status != "" {
+			return status == "completed" && gjson.GetBytes(body, "output").IsArray()
+		}
+		choices := gjson.GetBytes(body, "choices").Array()
+		if len(choices) == 0 || !choices[0].Get("message").IsObject() {
+			return false
+		}
+		reason := choices[0].Get("finish_reason").String()
+		return reason == "stop" || reason == "length" || reason == "tool_calls" || reason == "function_call"
+	}
+	switch platform {
+	case PlatformTypeSafe:
+		answer := gjson.GetBytes(body, "answers."+monitorProbeSystemOneQuestion)
+		score := answer.Get("noul")
+		return gjson.GetBytes(body, "error").Type == gjson.Null && answer.Get("type").String() == "noul" &&
+			score.Type == gjson.Number && score.Num >= 0 && score.Num <= 1
+	case PlatformAnthropic:
+		return completedAnthropicMonitorProbe(gjson.GetBytes(body, "type").String(),
+			gjson.GetBytes(body, "content").IsArray(), gjson.GetBytes(body, "stop_reason").String())
+	case PlatformGemini, PlatformAntigravity:
+		candidates := gjson.GetBytes(body, "candidates").Array()
+		if len(candidates) == 0 {
+			return false
+		}
+		reason := strings.ToUpper(candidates[0].Get("finishReason").String())
+		return (reason == "STOP" || reason == "MAX_TOKENS") && candidates[0].Get("content.parts").IsArray()
+	default:
+		return false
+	}
+}
+
+func completedAnthropicMonitorProbe(messageType string, hasContentArray bool, stopReason string) bool {
+	if messageType != "message" || !hasContentArray {
+		return false
+	}
+	switch stopReason {
+	case "end_turn", "max_tokens", "stop_sequence", "tool_use":
+		return true
+	default:
+		return false
+	}
+}
+
+type monitorProbeGatewaySender struct {
+	gateway     *GatewayService
+	openai      monitorProbeOpenAIGateway
+	gemini      *GeminiMessagesCompatService
+	antigravity *AntigravityGatewayService
+	concurrency monitorProbeAccountSlots
+}
+
+func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, platform, model string) (monitorProbeResponse, error) {
+	if s == nil || groupID <= 0 || strings.TrimSpace(platform) == "" || strings.TrimSpace(model) == "" {
+		return monitorProbeResponse{}, errors.New("invalid probe target")
+	}
+	platform = strings.ToLower(strings.TrimSpace(platform))
+	model = strings.TrimSpace(model)
+	spec, ok := domain.LookupPlatform(platform)
+	if !ok {
+		return monitorProbeResponse{}, fmt.Errorf("unsupported probe platform %q", platform)
+	}
+	forcedCtx := context.WithValue(ctx, ctxkey.ForcePlatform, platform)
+	switch spec.Gateway {
+	case domain.PlatformGatewayOpenAI:
+		return s.probeOpenAI(forcedCtx, groupID, platform, model)
+	case domain.PlatformGatewayGemini, domain.PlatformGatewayAntigravity:
+		return s.probeGemini(forcedCtx, groupID, platform, model)
+	case domain.PlatformGatewayAnthropic:
+		return s.probeAnthropicGateway(forcedCtx, groupID, platform, model)
+	default:
+		return monitorProbeResponse{}, fmt.Errorf("unsupported probe gateway %q", spec.Gateway)
+	}
+}
+
+func (s *OpenAIGatewayService) selectMonitorProbeAccount(ctx context.Context, groupID *int64, platform, model string) (*Account, error) {
+	ctx = s.withOpenAIGroupPrivacyRequirement(s.withOpenAIQuotaAutoPauseContext(ctx), groupID)
+	return s.selectAccountForModelWithExclusions(ctx, groupID, platform, "", model, nil, false, 0, OpenAIEndpointCapabilityChatCompletions, false)
+}
+
+func (s *monitorProbeGatewaySender) acquireAccount(ctx context.Context, groupID int64, account *Account) (func(), error) {
+	if account == nil {
+		return nil, errors.New("no account selected")
+	}
+	if !slices.Contains(account.GroupIDs, groupID) && !slices.ContainsFunc(account.AccountGroups, func(membership AccountGroup) bool {
+		return membership.GroupID == groupID
+	}) {
+		return nil, errors.New("selected account does not belong to the probe group")
+	}
+	if s.concurrency == nil {
+		return nil, errors.New("account capacity service is unavailable")
+	}
+	slot, err := s.concurrency.AcquireAccountSlot(ctx, account.ID, account.Concurrency)
+	if err != nil {
+		return nil, err
+	}
+	if slot == nil || !slot.Acquired || slot.ReleaseFunc == nil {
+		return nil, errors.New("probe account is already at capacity")
+	}
+	return slot.ReleaseFunc, nil
+}
+
+func (s *monitorProbeGatewaySender) probeOpenAI(ctx context.Context, groupID int64, platform, model string) (monitorProbeResponse, error) {
+	if s.openai == nil {
+		return monitorProbeResponse{}, errors.New("OpenAI gateway is unavailable")
+	}
+	id := groupID
+	account, err := s.openai.selectMonitorProbeAccount(ctx, &id, platform, model)
+	if err != nil {
+		return monitorProbeResponse{}, err
+	}
+	release, err := s.acquireAccount(ctx, groupID, account)
+	if err != nil {
+		return monitorProbeResponse{}, err
+	}
+	defer release()
+	ctx = context.WithValue(ctx, monitorProbeDispatchAccountKey{}, account.ID)
+	modelJSON, _ := json.Marshal(model)
+	body := []byte(fmt.Sprintf(`{"model":%s,"messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":1,"stream":false}`, modelJSON))
+	c, recorder := newMonitorProbeContext(ctx, "/v1/chat/completions", body)
+	_, err = s.openai.ForwardAsChatCompletions(ctx, c, account, body, "", "")
+	return monitorProbeResponse{StatusCode: recorder.Code, Body: append([]byte(nil), recorder.Body.Bytes()...), AccountID: account.ID}, err
+}
+
+func (s *monitorProbeGatewaySender) probeAnthropicGateway(ctx context.Context, groupID int64, platform, model string) (monitorProbeResponse, error) {
+	if s.gateway == nil {
+		return monitorProbeResponse{}, errors.New("gateway is unavailable")
+	}
+	if platform == PlatformTypeSafe && model != typesafe.JevLatestModel {
+		return monitorProbeResponse{}, fmt.Errorf("unsupported System One probe model %q", model)
+	}
+	id := groupID
+	account, err := s.gateway.SelectAccountForModel(ctx, &id, "", model)
+	if err != nil {
+		return monitorProbeResponse{}, err
+	}
+	release, err := s.acquireAccount(ctx, groupID, account)
+	if err != nil {
+		return monitorProbeResponse{}, err
+	}
+	defer release()
+	ctx = context.WithValue(ctx, monitorProbeDispatchAccountKey{}, account.ID)
+	if platform == PlatformTypeSafe {
+		body, err := json.Marshal(typesafe.Request{
+			Model: model, State: "Connection test",
+			Questions: map[string]typesafe.Question{
+				monitorProbeSystemOneQuestion: {Type: "noul", Instructions: "Is this a connection test?"},
+			},
+		})
+		if err != nil {
+			return monitorProbeResponse{}, err
+		}
+		c, _ := newMonitorProbeContext(ctx, typesafe.SystemOnePath, body)
+		result, err := s.gateway.ForwardSystemOne(ctx, c, account, body)
+		if err != nil {
+			return monitorProbeResponse{AccountID: account.ID}, err
+		}
+		return monitorProbeResponse{StatusCode: result.StatusCode, Body: result.Body, AccountID: account.ID}, nil
+	}
+	modelJSON, _ := json.Marshal(model)
+	body := []byte(fmt.Sprintf(`{"model":%s,"max_tokens":1,"messages":[{"role":"user","content":"Reply with OK."}],"stream":false}`, modelJSON))
+	parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), PlatformAnthropic)
+	if err != nil {
+		return monitorProbeResponse{}, err
+	}
+	parsed.GroupID = &id
+	c, recorder := newMonitorProbeContext(ctx, "/v1/messages", body)
+	_, err = s.gateway.Forward(ctx, c, account, parsed)
+	return monitorProbeResponse{StatusCode: recorder.Code, Body: append([]byte(nil), recorder.Body.Bytes()...), AccountID: account.ID}, err
+}
+
+func (s *monitorProbeGatewaySender) probeGemini(ctx context.Context, groupID int64, platform, model string) (monitorProbeResponse, error) {
+	if s.gemini == nil {
+		return monitorProbeResponse{}, errors.New("Gemini gateway is unavailable")
+	}
+	id := groupID
+	account, err := s.gemini.SelectAccountForModel(ctx, &id, "", model)
+	if err != nil {
+		return monitorProbeResponse{}, err
+	}
+	release, err := s.acquireAccount(ctx, groupID, account)
+	if err != nil {
+		return monitorProbeResponse{}, err
+	}
+	defer release()
+	ctx = context.WithValue(ctx, monitorProbeDispatchAccountKey{}, account.ID)
+	body := []byte(`{"contents":[{"role":"user","parts":[{"text":"Reply with OK."}]}],"generationConfig":{"maxOutputTokens":1,"temperature":0}}`)
+	c, recorder := newMonitorProbeContext(ctx, "/v1beta/models/"+url.PathEscape(model)+":generateContent", body)
+	var forwardErr error
+	if account.Platform == PlatformAntigravity || platform == PlatformAntigravity {
+		if s.antigravity == nil {
+			return monitorProbeResponse{}, errors.New("Antigravity gateway is unavailable")
+		}
+		_, forwardErr = s.antigravity.ForwardGemini(ctx, c, account, model, "generateContent", false, body, false)
+	} else {
+		_, forwardErr = s.gemini.ForwardNative(ctx, c, account, model, "generateContent", false, body)
+	}
+	return monitorProbeResponse{StatusCode: recorder.Code, Body: append([]byte(nil), recorder.Body.Bytes()...), AccountID: account.ID}, forwardErr
+}
+
+func newMonitorProbeContext(ctx context.Context, path string, body []byte) (*gin.Context, *httptest.ResponseRecorder) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body)).WithContext(ctx)
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("User-Agent", "Sub2API-ChannelMonitor/2")
+	return c, recorder
+}

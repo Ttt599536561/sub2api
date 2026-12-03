@@ -27,7 +27,6 @@ func RegisterUserRoutes(
 	{
 		// 用户接口
 		user := authenticated.Group("/user")
-		registerQQImageUserRoutes(user, h.QQImage)
 		{
 			if h.Welfare != nil {
 				welfare := user.Group("/welfare")
@@ -173,6 +172,7 @@ func RegisterUserRoutes(
 		monitorV2.Use(channelMonitorModeV2Guard(settingService))
 		{
 			monitorV2.GET("/dimensions", h.ChannelMonitorV2.Dimensions)
+			monitorV2.GET("/group-summaries", h.ChannelMonitorV2.GroupSummaries)
 			monitorV2.GET("/snapshot", h.ChannelMonitorV2.Snapshot)
 			monitorV2.GET("/models", h.ChannelMonitorV2.Models)
 			monitorV2.GET("/matrix", h.ChannelMonitorV2.Matrix)

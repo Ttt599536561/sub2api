@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "purpose": "AI task routing; identities and boundaries, not live deployment state",
-  "verified_local_on": "2026-11-24",
+  "verified_local_on": "2026-12-03",
   "timezone": "Asia/Shanghai",
   "canonical_file": "E:/sub2二次开发项目/docs/PROJECT_INDEX.json",
   "startup_rules": "E:/sub2二次开发项目/docs/AI_START_HERE.md",
@@ -22,7 +22,7 @@
       "maintenance_entry": "docs/HANDOFF.md#当前代码和发布状态",
       "changelog": "CHANGELOG.md",
       "git_remote": "https://github.com/Ttt599536561/sub2api",
-      "purpose": "Go/Gin/Ent + Vue 管理与API平台；用户、余额、渠道、福利及QQ付费生图业务",
+      "purpose": "Go/Gin/Ent + Vue 管理与 API 平台；用户、余额、渠道、福利及 QQ 菜单/智商回复模板",
       "data": [
         "PostgreSQL",
         "Redis"
@@ -30,6 +30,7 @@
       "services": [
         "sub2-web",
         "qq-image",
+        "qq-reply-templates",
         "qq-invite"
       ],
       "source_selection": "默认主目录；QQ功能已合入main。已有工作树只是同仓checkout，不因名称含QQ就切回旧工作树。",
@@ -95,7 +96,7 @@
     },
     "qq-image": {
       "repository": "sub2api",
-      "kind": "embedded_business_module",
+      "kind": "retired_qq_image_generation",
       "aliases": [
         "QQ群生图",
         "QQ生图项目",
@@ -104,46 +105,22 @@
         "生图订单"
       ],
       "source": [
-        "backend/internal/qqimage",
-        "backend/internal/handler/qq_image_handler.go",
-        "backend/internal/server/routes/qq_image.go",
-        "frontend/src/views/user/QQBindView.vue",
-        "frontend/src/views/user/QQOrdersView.vue",
-        "frontend/src/components/user/QQGalleryCard.vue",
-        "frontend/src/components/user/QQGalleryDetail.vue",
-        "frontend/src/composables/useQQGalleryMedia.ts",
-        "frontend/src/views/admin/WelfareSettingsView.vue",
-        "frontend/src/components/admin/QQImagePanel.vue",
-        "frontend/src/components/admin/QQReplyTemplatesPanel.vue"
+        "backend/migrations/248_qq_image_generation.sql",
+        "backend/migrations/249_qq_image_group_discovery.sql"
       ],
       "owns": [
-        "QQ群识别/白名单",
-        "网站账号绑定/授权",
-        "绑定与生图业务独立开关",
-        "用户私有作品图库",
-        "余额冻结与结算",
-        "生图订单",
-        "调用生图上游",
-        "图片保存/投递/重发",
-        "生图侧 QQ 签名 HTTP 回调 POST /api/v1/qq-image/events 与 HTTP 发件",
-        "回复模板管理与发布"
+        "已退役模块的数据归档，保留历史迁移和数据库表"
       ],
-      "deployment_unit": "same Sub2 application; not an independent repository or Cloudflare Worker",
-      "commands": [
-        "/识别群",
-        "/绑定",
-        "/确认绑定",
-        "/生图帮助",
-        "/生图",
-        "/任务",
-        "/重发"
-      ],
+      "deployment_unit": "Historical deployments only",
+      "commands": [],
       "data": "selected Sub2 instance PostgreSQL/Redis; generated images currently PostgreSQL, not AI-site R2",
       "evidence": [
+        "docs/changes/2026-12-03-qq-image-retirement.md",
         "docs/changes/2026-10-23-qq-unified-menu.md",
         "docs/changes/2026-10-27-qq-controls-gallery.md",
         "docs/HANDOFF.md#当前代码和发布状态"
-      ]
+      ],
+      "status_note": "r6 起移除所有生图业务运行代码、订单和作品入口及资金处理。升级前遗留事项见对应版本交接。"
     },
     "ai-site": {
       "repository": "ai-check",
@@ -259,6 +236,22 @@
       ],
       "status_note": "Invitation events, automatic issuance and its admin panel are removed from local v0.2.21-r7. Existing welfare terms and legacy data remain available. Check HANDOFF for actual deployment.",
       "not": "Does not replace the official qq-image or qq-menu-iq bot; ordinary QQ identity is a separate namespace"
+    },
+    "qq-reply-templates": {
+      "repository": "sub2api",
+      "kind": "reply_template_publisher",
+      "source": [
+        "backend/internal/qqreply",
+        "frontend/src/components/admin/QQReplyTemplatesPanel.vue"
+      ],
+      "owns": [
+        "六类 QQ 菜单和智商查询的模板编辑、预览、发布与回滚"
+      ],
+      "deployment_unit": "Sub2 application",
+      "evidence": [
+        "docs/changes/2026-12-03-qq-image-retirement.md",
+        "docs/HANDOFF.md#当前代码和发布状态"
+      ]
     }
   },
   "sub2_environments": {
@@ -283,10 +276,9 @@
     {
       "from": "QQ platform",
       "to": [
-        "qq-menu-iq",
-        "qq-image"
+        "qq-menu-iq"
       ],
-      "meaning": "共享用户可见机器人；qq-image 接收签名 HTTP 回调，qq-menu-iq 独立维护菜单侧连接"
+      "meaning": "检测仓 qq-menu-iq 维护 QQ 菜单和智商查询连接。"
     },
     {
       "from": "qq-menu-iq",
@@ -307,11 +299,6 @@
       "from": "ai-site",
       "to": "qq-menu-iq",
       "meaning": "可选 /api/qq/webhook 转发原始QQ回调至固定Worker；当前主动WebSocket不依赖此入口"
-    },
-    {
-      "from": "qq-image",
-      "to": "configured image API",
-      "meaning": "用户授权/余额/订单控制下发起图片生成，与检测站生成Worker无关"
     },
     {
       "from": "ai-scheduler",
@@ -337,12 +324,12 @@
       ]
     },
     {
-      "request": "/生图无反应 / 余额 / 绑定验证码 / 生图订单",
+      "request": "旧 QQ 生图订单、历史图片、冻结余额或退款",
       "services": [
         "qq-image",
         "sub2-web"
       ],
-      "secondary": "若紧邻指令或归属异常，同时核对qq-menu-iq的静默分流"
+      "secondary": "r6 仅保留数据库历史，资金及图片领取只在旧版本可处理。"
     },
     {
       "request": "智商查询截图错误",
@@ -373,7 +360,7 @@
     {
       "request": "统一菜单文字 / 智商回复文字",
       "services": [
-        "qq-image",
+        "qq-reply-templates",
         "qq-menu-iq"
       ],
       "secondary": "先分清后台已发布文案编辑，还是默认文案/同步协议改动"
@@ -389,13 +376,13 @@
       "request": "Sub2镜像 / GitHub Linux构建",
       "services": [
         "sub2-web",
-        "qq-image"
+        "qq-reply-templates"
       ],
       "secondary": "不会更新Cloudflare QQ或Sites"
     }
   ],
   "ambiguous_terms": {
-    "QQ机器人": "ask or inspect whether menu/iq or binding/image; generic silence requires both services",
+    "QQ机器人": "菜单和智商查询查 qq-menu-iq，回复模板查 qq-reply-templates；历史付费生图查旧版交接与保留的数据库记录。",
     "生图/生成": "use QQ/order/balance context versus pelican/HTML/检测站 context; otherwise clarify",
     "测试站": "qq-test domain is Sub2; 检测站 means ai-check, not a staging alias",
     "后台/正式站/主项目": "resolve domain and repository from task/session before any deployment/data write",

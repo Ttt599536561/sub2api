@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -149,4 +150,40 @@ func TestAnthropicBufferedResponsesReadErrorKeepsExistingBehavior(t *testing.T) 
 	require.Nil(t, result)
 	var failoverErr *UpstreamFailoverError
 	require.NotErrorAs(t, err, &failoverErr)
+}
+
+func TestChannelMonitorV2ProbeResponsesRequiresSuccessfulTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		frame  string
+		finish string
+	}{
+		{name: "cancelled", frame: `{"type":"response.cancelled","response":{"status":"cancelled","output":[]}}`},
+		{name: "incomplete without reason", frame: `{"type":"response.incomplete","response":{"status":"incomplete","output":[]}}`},
+		{name: "unexpected incomplete reason", frame: `{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"server_error"},"output":[]}}`},
+		{name: "explicit token cap", frame: `{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}}`, finish: "length"},
+		{name: "completed", frame: `{"type":"response.completed","response":{"status":"completed","output":[]}}`, finish: "stop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := WithMonitorProbeContext(t.Context())
+			requestBody := []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":1,"stream":false}`)
+			c, rec := newMonitorProbeContext(ctx, "/v1/chat/completions", requestBody)
+			upstream := &httpUpstreamRecorder{responses: []*http.Response{{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader("data: " + tc.frame + "\n\n")),
+			}}}
+			svc := &OpenAIGatewayService{cfg: structuredInputRetryTestConfig(), httpUpstream: upstream}
+			result, err := svc.ForwardAsChatCompletions(ctx, c, structuredInputRetryTestAccount(), requestBody, "", "")
+			require.Len(t, upstream.requests, 1)
+			if tc.finish == "" {
+				require.Error(t, err)
+				require.Nil(t, result)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Equal(t, tc.finish, gjson.Get(rec.Body.String(), "choices.0.finish_reason").String())
+		})
+	}
 }

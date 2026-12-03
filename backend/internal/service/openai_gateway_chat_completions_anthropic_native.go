@@ -285,6 +285,14 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 		return nil, fmt.Errorf("upstream stream ended without response")
 	}
 
+	// The Chat conversion normalizes unrecognized stop reasons to "stop".
+	// A monitor probe must evaluate the original Anthropic terminal state.
+	if c.Request != nil && isMonitorProbeContext(c.Request.Context()) {
+		if streamStatus.upstreamErrType != "" || !completedAnthropicMonitorProbe(finalResp.Type, finalResp.Content != nil, apicompat.AnthropicStopReasonString(finalResp.StopReason)) {
+			return nil, errMonitorProbeIncompleteResponse
+		}
+	}
+
 	normalizeAnthropicEventUsageForResponses(&apicompat.AnthropicStreamEvent{Message: finalResp}, usage)
 
 	responsesResp := apicompat.AnthropicToResponsesResponse(finalResp)

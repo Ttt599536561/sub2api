@@ -53,8 +53,7 @@
  *   9. **Frontend `utils/featureFlags.ts` (this file)** → register via `defineFlag`
  *  10. Frontend `views/admin/SettingsView.vue` → Toggle UI + form defaults + save payload
  *  11. Frontend `components/layout/AppSidebar.vue` → attach via `makeSidebarFlag`
- *      only when the switch should hide the entire entry. QQ business switches
- *      pause new operations while keeping authorization and history pages reachable.
+ *      only when the switch should hide the entire entry.
  *
  * ## Usage
  *
@@ -111,16 +110,6 @@ export const FeatureFlags = {
     key: 'subscription_enabled',
     mode: 'opt-out',
     label: 'Subscription',
-  }),
-  qqBinding: defineFlag({
-    key: 'qq_binding_enabled',
-    mode: 'opt-out',
-    label: 'QQ Binding',
-  }),
-  qqImage: defineFlag({
-    key: 'qq_image_enabled',
-    mode: 'opt-out',
-    label: 'QQ Image Generation',
   }),
   modelPlaza: defineFlag({
     key: 'model_plaza_enabled',

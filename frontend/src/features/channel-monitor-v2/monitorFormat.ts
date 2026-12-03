@@ -68,6 +68,10 @@ export function formatMonitorMs(value: number | null | undefined): string {
   return value >= 1000 ? `${(value / 1000).toFixed(1)}s` : `${Math.round(value)}ms`
 }
 
+export function formatMonitorCacheRate(rate: number, locale = monitorIntlLocale()): string {
+  return new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(rate * 100) + '%'
+}
+
 export function formatMonitorSuccessRate(successRequests: number, requestCount: number): string {
   if (!requestCount) return '-'
   return formatMonitorPercent(successRequests / requestCount)

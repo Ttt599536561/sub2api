@@ -205,3 +205,13 @@ func TestGeminiForwardNative_OtherVertexTokenErrorKeepsAccountState(t *testing.T
 	require.Equal(t, http.StatusBadGateway, rec.Code)
 	require.True(t, strings.Contains(rec.Body.String(), "Invalid JWT Signature."))
 }
+
+func TestChannelMonitorV2ProbeVertexCredentialFailureDoesNotDisableAccount(t *testing.T) {
+	svc, _, repo := newVertexTokenErrorService()
+	ctx := WithMonitorProbeContext(t.Context())
+	c, _ := newGeminiNativeTestContext(t)
+	c.Request = c.Request.WithContext(ctx)
+	tokenErr := &vertexTokenRequestError{StatusCode: 400, Code: "invalid_grant", Description: "Invalid grant: account not found"}
+	svc.handleVertexServiceAccountNotFound(ctx, c, newVertexTokenTestAccount(t), tokenErr)
+	require.Zero(t, repo.setErrCalls)
+}

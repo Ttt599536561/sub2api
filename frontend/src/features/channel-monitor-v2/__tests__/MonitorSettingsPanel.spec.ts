@@ -75,6 +75,128 @@ beforeEach(() => {
 })
 
 describe('MonitorSettingsPanel platform configuration', () => {
+  it('publishes only explicitly selected active monitored groups and validates independent thresholds and ranges', async () => {
+    const groups = [
+      { id: 42, name: 'Group A', platform: 'custom-provider', status: 'active' },
+      { id: 43, name: 'Outside scope', platform: 'custom-provider', status: 'active' },
+      { id: 44, name: 'Inactive', platform: 'custom-provider', status: 'inactive' },
+      { id: 45, name: 'Provider disabled', platform: 'openai', status: 'active' },
+      { id: 46, name: 'Composite', platform: 'composite', status: 'active' },
+    ]
+    mocks.groups.mockResolvedValue(groups)
+    const wrapper = await panel({ ...config(), group_ids: [42, 44, 45, 46] })
+    await wrapper.get('[data-testid="low-traffic-toggle"]').trigger('click')
+    expect(wrapper.find('[data-publish-group="43"]').exists()).toBe(false)
+    expect(wrapper.find('[data-publish-group="44"]').exists()).toBe(false)
+    expect(wrapper.find('[data-publish-group="45"]').exists()).toBe(false)
+    expect(wrapper.find('[data-publish-group="46"]').exists()).toBe(true)
+    await wrapper.get('input[name="minimum_real_requests"]').setValue('20')
+    await wrapper.get('[data-publish-group="42"]').setValue(true)
+    await wrapper.get('input[name="probe_model"]').setValue('  probe-light  ')
+    await wrapper.get('input[name="cache_min"]').setValue('0.1')
+    await wrapper.get('input[name="cache_max"]').setValue('100.0')
+    await wrapper.get('input[name="ttft_min"]').setValue('0')
+    await wrapper.get('input[name="ttft_max"]').setValue('0')
+    await wrapper.get('input[name="probes_per_round"]').setValue('60')
+    for (const [field, bad, restored] of [
+      ['minimum_real_requests', '0', '20'], ['cache_min', '-1', '0.1'], ['cache_min', '0.11', '0.1'], ['cache_max', '0', '100'],
+      ['cache_max', '100.1', '100'], ['ttft_min', '1', '0'], ['ttft_max', '0.1', '0'],
+      ['probe_model', ' ', 'probe-light'], ['probe_model', 'probe\u0085light', 'probe-light'], ['probes_per_round', '61', '60'],
+    ]) {
+      const input = wrapper.get('input[name="' + field + '"]')
+      await input.setValue(bad)
+      expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+      await input.setValue(restored)
+    }
+    const model = wrapper.get('input[name="probe_model"]')
+    await model.setValue('𐐷'.repeat(256))
+    expect(button(wrapper, 'save').attributes('disabled')).toBeUndefined()
+    await model.setValue('𐐷'.repeat(257))
+    expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+    await model.setValue('probe-light')
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig.mock.calls[0][0]).toMatchObject({
+      health_thresholds: { minimum_sample: 70 },
+      low_traffic_display: { enabled: true, minimum_real_requests: 20, published_groups: [
+        { group_id: 42, probes_per_round: 60, probe_model: 'probe-light', cache_min_tenths: 1, cache_max_tenths: 1000, ttft_min_ms: 0, ttft_max_ms: 0 },
+      ] },
+    })
+    await wrapper.get('[data-publish-group="42"]').setValue(false)
+    await button(wrapper, 'save').trigger('click'); await flushPromises()
+    expect(mocks.updateConfig.mock.lastCall?.[0].low_traffic_display.published_groups).toEqual([])
+    wrapper.unmount()
+  })
+  it('normalizes a server policy with a null published list to an explicit empty list', async () => {
+    const original = config()
+    const wrapper = await panel({
+      ...original,
+      low_traffic_display: { enabled: true, minimum_real_requests: 50, published_groups: null },
+    } as unknown as MonitorConfig)
+    expect(mocks.showError).not.toHaveBeenCalled()
+    expect(wrapper.get('input[name="minimum_real_requests"]').element).toHaveProperty('value', '50')
+    await wrapper.get('input[name="minimum_real_requests"]').setValue('1000001')
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      low_traffic_display: { enabled: true, minimum_real_requests: 1000001, published_groups: [] },
+    }))
+    wrapper.unmount()
+  })
+
+  it('can disable the policy even when an unsaved published group is incomplete', async () => {
+    mocks.groups.mockResolvedValue([{ id: 42, name: 'Group A', platform: 'custom-provider', status: 'active' }])
+    const original = { ...config(), low_traffic_display: { enabled: true, minimum_real_requests: 20, published_groups: [] } }
+    const wrapper = await panel(original)
+    await wrapper.get('[data-publish-group="42"]').setValue(true)
+    expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-testid="low-traffic-toggle"]').trigger('click')
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      low_traffic_display: { ...original.low_traffic_display, enabled: false },
+    }))
+    wrapper.unmount()
+  })
+
+  it('preserves saved publication settings when saving a different setting', async () => {
+    mocks.groups.mockResolvedValue([{ id: 42, name: 'Dormant', platform: 'custom-provider', status: 'inactive' }])
+    const policy = { enabled: true, minimum_real_requests: 20, published_groups: [{
+      group_id: 42, probes_per_round: 3, probe_model: 'probe-light',
+      cache_min_tenths: 600, cache_max_tenths: 900, ttft_min_ms: 100, ttft_max_ms: 800,
+    }] }
+    const wrapper = await panel({ ...config(), low_traffic_display: policy })
+    expect(wrapper.find('[data-publish-group="42"]').exists()).toBe(false)
+    await wrapper.findAll('button').find((item) => item.text() === '5 min')!.trigger('click')
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig.mock.lastCall?.[0]).toHaveProperty('refresh_interval_seconds', 300)
+    expect(mocks.updateConfig.mock.lastCall?.[0]).not.toHaveProperty('low_traffic_display')
+    wrapper.unmount()
+  })
+
+  it('restores the selected publication when a draft scope change is undone', async () => {
+    mocks.groups.mockResolvedValue([
+      { id: 42, name: 'Published', platform: 'custom-provider', status: 'active' },
+      { id: 43, name: 'Other group', platform: 'custom-provider', status: 'active' },
+    ])
+    const wrapper = await panel({ ...config(), group_ids: [], low_traffic_display: {
+      enabled: true, minimum_real_requests: 20, published_groups: [{
+        group_id: 42, probes_per_round: 3, probe_model: 'probe-light',
+        cache_min_tenths: 600, cache_max_tenths: 900, ttft_min_ms: 100, ttft_max_ms: 800,
+      }],
+    } })
+    const scope = wrapper.findAll('input[type="checkbox"]').find(input =>
+      input.element.parentElement?.textContent?.includes('Other group'))!
+    await scope.setValue(true)
+    expect(wrapper.find('[data-publish-group="42"]').exists()).toBe(false)
+    await button(wrapper, 'groupsAll').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('[data-publish-group="42"]').element.checked).toBe(true)
+    expect(wrapper.get('input[name="probe_model"]').element).toHaveProperty('value', 'probe-light')
+    expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
   it('adds a missing provider and saves its models without changing existing settings', async () => {
     const original = config()
     const wrapper = await panel(original)

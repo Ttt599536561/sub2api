@@ -1,9 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { defineComponent, h, nextTick, reactive } from 'vue'
+import { defineComponent, h, reactive } from 'vue'
 import { mount } from '@vue/test-utils'
-import { useAppStore } from '@/stores/app'
-import type { PublicSettings } from '@/types'
 import AppSidebar from '../AppSidebar.vue'
 
 const auth = reactive({ isAdmin: false, isSimpleMode: false })
@@ -31,7 +29,7 @@ const RouterLinkStub = defineComponent({
   setup: (props, { slots }) => () => h('a', { href: props.to }, slots.default?.()),
 })
 
-describe('QQ history navigation while new business is paused', () => {
+describe('retired QQ navigation', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     delete window.__APP_CONFIG__
@@ -39,25 +37,14 @@ describe('QQ history navigation while new business is paused', () => {
     auth.isSimpleMode = false
   })
 
-  it.each([false, true])('keeps QQ authorization and history links reachable (admin=%s)', async (isAdmin) => {
+  it.each([false, true])('removes QQ authorization and history links (admin=%s)', async (isAdmin) => {
     auth.isAdmin = isAdmin
-    const store = useAppStore()
-    store.cachedPublicSettings = { qq_binding_enabled: true, qq_image_enabled: true } as PublicSettings
     const wrapper = mount(AppSidebar, {
       global: { stubs: { RouterLink: RouterLinkStub, VersionBadge: true }, mocks: { $t: (key: string) => key } },
     })
 
-    for (const settings of [
-      { qq_binding_enabled: false, qq_image_enabled: true },
-      { qq_binding_enabled: true, qq_image_enabled: false },
-      { qq_binding_enabled: false, qq_image_enabled: false },
-      {},
-    ]) {
-      store.cachedPublicSettings = settings as PublicSettings
-      await nextTick()
-      expect(wrapper.get('a[href="/qq/bind"]').isVisible()).toBe(true)
-      expect(wrapper.get('a[href="/qq/orders"]').isVisible()).toBe(true)
-    }
+    expect(wrapper.find('a[href="/qq/bind"]').exists()).toBe(false)
+    expect(wrapper.find('a[href="/qq/orders"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

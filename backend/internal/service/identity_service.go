@@ -178,6 +178,18 @@ func (s *IdentityService) GetOrCreateFingerprint(ctx context.Context, accountID 
 
 	// 尝试从缓存获取指纹
 	cached, err := s.cache.GetFingerprint(ctx, accountID)
+	if isMonitorProbeContext(ctx) {
+		// Use the account's existing identity read-only; a cold probe must
+		// leave the choice of persistent SDK and OS to the first real client.
+		if err == nil && cached != nil && isAcceptableFingerprintUserAgent(cached.UserAgent) {
+			fp := *cached
+			fp.UserAgent, _ = floorClaudeCLIUserAgentVersion(fp.UserAgent)
+			return &fp, nil
+		}
+		fp := s.createFingerprintFromHeaders(headers)
+		fp.ClientID = generateClientID()
+		return fp, nil
+	}
 	if err == nil && cached != nil {
 		needWrite := false
 
@@ -423,8 +435,9 @@ func (s *IdentityService) RewriteUserIDWithMasking(ctx context.Context, body []b
 		return newBody, err
 	}
 
-	// 检查是否启用会话ID伪装
-	if !account.IsSessionIDMaskingEnabled() {
+	// A probe keeps its rewritten session and never joins or extends the
+	// account-wide masked session used by real clients.
+	if isMonitorProbeContext(ctx) || !account.IsSessionIDMaskingEnabled() {
 		return newBody, nil
 	}
 

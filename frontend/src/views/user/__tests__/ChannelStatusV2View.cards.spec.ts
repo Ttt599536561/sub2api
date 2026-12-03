@@ -3,6 +3,7 @@ import { defineComponent, reactive, ref } from 'vue'
 import { flushPromises, shallowMount } from '@vue/test-utils'
 
 const mocks = vi.hoisted(() => ({
+  summaries: vi.fn(),
   snapshot: vi.fn(), matrix: vi.fn(), dimensions: vi.fn(), models: vi.fn(), errors: vi.fn(), users: vi.fn(),
   groups: vi.fn(), rates: vi.fn(), replace: vi.fn(), showError: vi.fn(),
 }))
@@ -15,6 +16,7 @@ vi.mock('vue-router', async (importOriginal) => ({ ...await importOriginal<typeo
 vi.mock('vue-i18n', async (importOriginal) => ({ ...await importOriginal<typeof import('vue-i18n')>(), useI18n: () => ({ t: (key: string) => key, te: () => false, locale: language }) }))
 vi.mock('@/utils/featureFlags', () => ({ isChannelMonitorThroughputHidden: () => true, isChannelMonitorUserRankingHidden: () => true }))
 vi.mock('@/api/channelMonitorV2', () => ({
+  getGroupSummaries: mocks.summaries,
   getSnapshot: mocks.snapshot, getMatrix: mocks.matrix, getDimensions: mocks.dimensions,
   getModels: mocks.models, getErrors: mocks.errors, getUsers: mocks.users,
 }))
@@ -44,6 +46,7 @@ beforeEach(() => {
   localStorage.setItem('auth_session_id', 'a')
   localStorage.setItem('auth_user', JSON.stringify({ id: 1, role: 'user' }))
   mocks.replace.mockResolvedValue(undefined)
+  mocks.summaries.mockResolvedValue({ mode: 'legacy', items: [] })
   mocks.snapshot.mockResolvedValue({ metrics: metric, health, coverage, config: { refresh_interval_seconds: 60 }, trend: [] })
   mocks.matrix.mockResolvedValue({ coverage, items: [row], group_by: 'platform_group' })
   mocks.dimensions.mockResolvedValue({ platforms: [], models: [], groups: [{ id: 1, name: 'Group A', platform: 'openai' }] })
@@ -53,7 +56,141 @@ beforeEach(() => {
 })
 afterEach(() => { for (const wrapper of wrappers.splice(0)) wrapper.unmount(); localStorage.clear(); vi.useRealTimers() })
 
-describe('V2 cards and detail integration', () => {
+describe('V2 user monitor cards', () => {
+  it('refreshes the published list at the configured cadence without requesting restricted details', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const summary = { mode: 'published', refresh_interval_seconds: 60, computed_at: coverage.data_through,
+      items: [{ group_id: 2, name: 'Published B', platform: 'openai',
+        metrics: { cache_rate: 0.853, availability: null, ttft_p50_ms: 240 }, health: 'no-data',
+        metric_health: { availability: 'no-data', cache: 'healthy', ttft: 'healthy' }, buckets: [] }] }
+    mocks.summaries.mockResolvedValue(summary)
+    // A stale rate mapping alone cannot disclose pricing for an inaccessible group.
+    mocks.rates.mockResolvedValue({ 1: 0, 2: 8 })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(displayedCards(wrapper)).toEqual([expect.objectContaining({ name: 'Published B', rateMultiplier: null, health: 'no-data' })])
+    expect(mocks.summaries).toHaveBeenCalledWith('90m', expect.any(AbortSignal))
+    expect(wrapper.text()).not.toContain('channelMonitorV2.cards.healthHint')
+    expect(wrapper.text()).toContain('channelMonitorV2.cards.publishedHealthHint')
+    expect(mocks.snapshot).not.toHaveBeenCalled()
+    expect(mocks.matrix).not.toHaveBeenCalled()
+    expect(mocks.dimensions).not.toHaveBeenCalled()
+    mocks.summaries.mockRejectedValueOnce(new Error('unavailable'))
+    await vi.advanceTimersByTimeAsync(60000); await flushPromises()
+    expect(mocks.showError).toHaveBeenCalledOnce()
+    expect(displayedCards(wrapper)).toHaveLength(1)
+    mocks.summaries.mockResolvedValue({ ...summary, items: [] })
+    await vi.advanceTimersByTimeAsync(60000); await flushPromises()
+    expect(displayedCards(wrapper)).toEqual([])
+    expect(mocks.snapshot).not.toHaveBeenCalled()
+    hidden.mockRestore()
+    expect(wrapper.text()).toContain('channelMonitorV2.cards.cardsView')
+    expect(wrapper.text()).not.toContain('channelMonitorV2.cards.detailView')
+    expect(mocks.matrix).not.toHaveBeenCalled()
+    expect(mocks.models).not.toHaveBeenCalled()
+  })
+  it('retains the matching range with the last published cards after a failed range change', async () => {
+    mocks.summaries.mockResolvedValue({ mode: 'published', range: '90m', refresh_interval_seconds: 60,
+      computed_at: coverage.data_through, items: [{
+        group_id: 2, name: 'Published B', platform: 'openai',
+        metrics: { cache_rate: 0.853, availability: 0.8, ttft_p50_ms: 240 }, health: 'warning',
+        metric_health: { availability: 'warning', cache: 'healthy', ttft: 'healthy' }, buckets: [],
+      }] })
+    const wrapper = mountView()
+    await flushPromises()
+    const previous = displayedCards(wrapper)
+
+    mocks.summaries.mockRejectedValueOnce(new Error('range unavailable'))
+    await wrapper.findAll('button').find(button => button.text() === 'channelMonitorV2.ranges.24h')!.trigger('click')
+    await flushPromises()
+
+    expect(displayedCards(wrapper)).toEqual(previous)
+    expect(wrapper.findAll('button').find(button => button.text() === 'channelMonitorV2.ranges.90m')!.classes()).toContain('tab-active')
+    expect(mocks.summaries.mock.calls.map(([range]) => range)).toEqual(['90m', '24h'])
+    expect(mocks.showError).toHaveBeenCalledOnce()
+  })
+
+  it('removes published cards when the server confirms legacy mode even if restricted loading fails', async () => {
+    mocks.summaries.mockResolvedValueOnce({ mode: 'published', range: '90m', refresh_interval_seconds: 60,
+      computed_at: coverage.data_through, items: [{
+        group_id: 2, name: 'Published B', platform: 'openai',
+        metrics: { cache_rate: 0.853, availability: 0.8, ttft_p50_ms: 240 }, health: 'warning',
+        metric_health: { availability: 'warning', cache: 'healthy', ttft: 'healthy' }, buckets: [],
+      }] })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(displayedCards(wrapper).map(card => card.name)).toEqual(['Published B'])
+
+    mocks.matrix.mockRejectedValueOnce(new Error('restricted data unavailable'))
+    await wrapper.get('button[title="common.refresh"]').trigger('click')
+    await flushPromises()
+    expect(mocks.showError).toHaveBeenCalledOnce()
+    expect(displayedCards(wrapper)).toEqual([])
+  })
+
+  it('keeps rendered published cards during a same-range manual refresh', async () => {
+    mocks.summaries.mockResolvedValueOnce({ mode: 'published', range: '90m', refresh_interval_seconds: 60,
+      computed_at: coverage.data_through, items: [{
+        group_id: 2, name: 'Published B', platform: 'openai',
+        metrics: { cache_rate: 0.853, availability: 0.8, ttft_p50_ms: 240 }, health: 'warning',
+        metric_health: { availability: 'warning', cache: 'healthy', ttft: 'healthy' }, buckets: [],
+      }] })
+    const wrapper = mountView()
+    await flushPromises()
+    const before = displayedCards(wrapper)
+    const next = deferred<unknown>()
+    mocks.summaries.mockReturnValueOnce(next.promise)
+
+    await wrapper.get('button[title="common.refresh"]').trigger('click')
+    expect(wrapper.find('[data-testid="cards-props"]').exists()).toBe(true)
+    expect(displayedCards(wrapper)).toEqual(before)
+    next.resolve({ mode: 'published', range: '90m', refresh_interval_seconds: 60, computed_at: coverage.data_through, items: [] })
+    await flushPromises()
+  })
+
+  it('clears published cards after the server disables monitoring', async () => {
+    mocks.summaries.mockResolvedValueOnce({ mode: 'published', range: '90m', refresh_interval_seconds: 60,
+      computed_at: coverage.data_through, items: [{
+        group_id: 2, name: 'Published B', platform: 'openai',
+        metrics: { cache_rate: 0.853, availability: 0.8, ttft_p50_ms: 240 }, health: 'warning',
+        metric_health: { availability: 'warning', cache: 'healthy', ttft: 'healthy' }, buckets: [],
+      }] })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(displayedCards(wrapper)).toHaveLength(1)
+    mocks.summaries.mockRejectedValueOnce({ status: 403, reason: 'CHANNEL_MONITOR_DISABLED' })
+    await wrapper.get('button[title="common.refresh"]').trigger('click')
+    await flushPromises()
+    expect(displayedCards(wrapper)).toEqual([])
+  })
+
+  it('retains the matching range when a legacy card range fails to load', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    const before = displayedCards(wrapper)
+    mocks.matrix.mockRejectedValueOnce(new Error('range unavailable'))
+    await wrapper.findAll('button').find(button => button.text() === 'channelMonitorV2.ranges.24h')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('button').find(button => button.text() === 'channelMonitorV2.ranges.90m')!.classes()).toContain('tab-active')
+    expect(displayedCards(wrapper)).toEqual(before)
+  })
+
+  it('handles rate cancellation while the published summary is still pending', async () => {
+    const summary = deferred<unknown>()
+    mocks.summaries.mockReturnValueOnce(summary.promise)
+    mocks.rates.mockRejectedValueOnce({ code: 'ERR_CANCELED' })
+
+    mountView()
+    await flushPromises()
+
+    const signal = mocks.summaries.mock.lastCall?.[1] as AbortSignal
+    expect(signal.aborted).toBe(true)
+    expect(mocks.showError).not.toHaveBeenCalled()
+    summary.reject({ code: 'ERR_CANCELED' })
+    await flushPromises()
+  })
+
   it('defaults to cards, loads group rates, and uses platform_group without fetching detail tabs', async () => {
     routeQuery = { group_by: 'platform_model', platform: 'grok' }
     const wrapper = mountView()
@@ -64,25 +201,50 @@ describe('V2 cards and detail integration', () => {
     expect(mocks.models).not.toHaveBeenCalled()
     expect(wrapper.get('[data-testid="cards-props"]').text()).toContain('本地化分组')
   })
-  it('switches to detail and restores its filters/grouping; switching back restores card scope', async () => {
-    routeQuery = { group_by: 'platform_model', platform: 'grok' }
+  it.each(['user', 'admin'])('shows only cards for the %s role opening a legacy detail bookmark', async (role) => {
+    auth.user.role = role
+    auth.isAdmin = role === 'admin'
+    localStorage.setItem('auth_user', JSON.stringify({ id: 1, role }))
+    routeQuery = {
+      view: 'detail', range: '7d', tab: 'errors', group_by: 'platform_model', platform: 'grok',
+      group: '42', model: 'old-model', health_mode: 'ttft', trend_view: 'line', origin: 'bookmark',
+    }
+
     const wrapper = mountView()
     await flushPromises()
-    await wrapper.get('[data-testid="monitor-view-detail"]').trigger('click')
-    await flushPromises()
-    expect(mocks.matrix).toHaveBeenLastCalledWith(expect.objectContaining({ platforms: ['grok'] }), 'platform_model', false, expect.any(AbortSignal))
-    expect(mocks.models).toHaveBeenCalled()
-    expect(mocks.replace).toHaveBeenLastCalledWith(expect.objectContaining({ query: expect.objectContaining({ view: 'detail' }) }))
-    await wrapper.get('[data-testid="monitor-view-cards"]').trigger('click')
-    await flushPromises()
-    expect(mocks.matrix).toHaveBeenLastCalledWith(expect.objectContaining({ platforms: [] }), 'platform_group', false, expect.any(AbortSignal))
+
+    expect(wrapper.find('[data-testid="monitor-cards-view"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('channelMonitorV2.cards.cardsView')
+    expect(wrapper.text()).not.toContain('channelMonitorV2.cards.detailView')
+    expect(wrapper.find('[data-testid="monitor-view-detail"]').exists()).toBe(false)
+    expect(displayedCards(wrapper).map(card => card.name)).toEqual(['本地化分组'])
+    expect(mocks.summaries).toHaveBeenCalledWith('7d', expect.any(AbortSignal))
+    const cardFilter = { range: '7d', platforms: [], groupIds: [], models: [] }
+    expect(mocks.snapshot).toHaveBeenCalledWith(cardFilter, auth.isAdmin, expect.any(AbortSignal))
+    expect(mocks.matrix).toHaveBeenCalledWith(cardFilter, 'platform_group', auth.isAdmin, expect.any(AbortSignal))
+    expect(mocks.replace.mock.lastCall?.[0].query).toEqual({ view: 'cards', range: '7d', origin: 'bookmark' })
+    expect(mocks.models).not.toHaveBeenCalled()
+    expect(mocks.errors).not.toHaveBeenCalled()
+    expect(mocks.users).not.toHaveBeenCalled()
   })
-  it('supports a detail deep link', async () => {
-    routeQuery = { view: 'detail', range: '7d' }
+  it('keeps published cards when navigating to an old detail URL with a different range', async () => {
+    routeQuery = reactive({ view: 'cards', range: '90m' })
+    mocks.summaries.mockResolvedValue({ mode: 'published', items: [], refresh_interval_seconds: 60 })
     const wrapper = mountView()
     await flushPromises()
-    expect(wrapper.find('[data-testid="monitor-cards-view"]').exists()).toBe(false)
-    expect(mocks.models).toHaveBeenCalled()
+
+    Object.assign(routeQuery, { view: 'detail', range: '24h', tab: 'models' })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="monitor-cards-view"]').exists()).toBe(true)
+    expect(wrapper.findAll('button').find(button => button.text() === 'channelMonitorV2.ranges.24h')?.classes()).toContain('tab-active')
+    expect(mocks.summaries.mock.calls.map(([range]) => range)).toEqual(['90m', '24h'])
+    expect(mocks.snapshot).not.toHaveBeenCalled()
+    expect(mocks.matrix).not.toHaveBeenCalled()
+    expect(mocks.dimensions).not.toHaveBeenCalled()
+    expect(mocks.models).not.toHaveBeenCalled()
+    expect(mocks.errors).not.toHaveBeenCalled()
+    expect(mocks.users).not.toHaveBeenCalled()
   })
   it('rejects old monitor and rate results after a login session change', async () => {
     const oldSnapshot = deferred<any>(); const oldRates = deferred<any>()
@@ -109,16 +271,6 @@ describe('V2 cards and detail integration', () => {
     expect(wrapper.find('[data-testid="monitor-rates-error"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="cards-props"]').text()).toContain('"rateMultiplier":null')
   })
-  it('ignores stale detail results when switching tabs', async () => {
-    routeQuery = { view: 'detail' }
-    const oldModels = deferred<any>()
-    mocks.models.mockReturnValueOnce(oldModels.promise)
-    const wrapper = mountView(); await flushPromises()
-    const errorTab = wrapper.findAll('button').find(b => b.text() === 'channelMonitorV2.tabs.errors')!
-    await errorTab.trigger('click'); await flushPromises()
-    oldModels.resolve({ items: [{ model: 'stale-result' }] }); await flushPromises()
-    expect(wrapper.text()).not.toContain('stale-result')
-  })
   it('reloads localized group names when language changes', async () => {
     const wrapper = mountView(); await flushPromises()
     mocks.groups.mockResolvedValue([{ id: 1, name: 'English group', rate_multiplier: 1 }])
@@ -143,17 +295,6 @@ describe('V2 cards and detail integration', () => {
     await flushPromises()
     expect(wrapper.text()).not.toContain('本地化分组')
     expect((mocks.matrix.mock.calls[0][3] as AbortSignal).aborted).toBe(true)
-  })
-  it('clears an aborted detail spinner even if the replacement refresh fails', async () => {
-    routeQuery = { view: 'detail' }
-    const oldModels = deferred<any>()
-    mocks.models.mockReturnValueOnce(oldModels.promise)
-    const wrapper = mountView(); await flushPromises()
-    expect(wrapper.text()).toContain('common.loading')
-    mocks.snapshot.mockRejectedValueOnce(new Error('network unavailable'))
-    await wrapper.get('button[title="common.refresh"]').trigger('click'); await flushPromises()
-    expect(wrapper.text()).not.toContain('common.loading')
-    oldModels.resolve({ items: [] }); await flushPromises()
   })
   it('does not show an error from a request rejected after unmount', async () => {
     let reject!: (error: Error) => void

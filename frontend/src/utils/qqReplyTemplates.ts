@@ -1,10 +1,10 @@
-import zh from '@/i18n/locales/zh/qqImage'
-import en from '@/i18n/locales/en/qqImage'
+import zh from '@/i18n/locales/zh/qqReplyTemplates'
+import en from '@/i18n/locales/en/qqReplyTemplates'
 
 type ReplyVariableInfo = { label: string; description: string }
 
 function messages(locale: string) {
-  return locale.toLowerCase().startsWith('zh') ? zh.qqImage.admin.templates : en.qqImage.admin.templates
+  return locale.toLowerCase().startsWith('zh') ? zh.qqReplyTemplates.templates : en.qqReplyTemplates.templates
 }
 
 export function replyVariableInfo(name: string, locale: string): ReplyVariableInfo {

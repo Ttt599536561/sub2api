@@ -2,6 +2,50 @@ import { apiClient } from './client'
 
 export type MonitorRange = '90m' | '24h' | '7d' | '30d'
 export type HealthState = 'unknown' | 'healthy' | 'warning' | 'critical'
+export type SummaryHealth = HealthState | 'no-data'
+
+export interface MonitorSummaryMetrics {
+  cache_rate: number | null
+  availability: number | null
+  ttft_p50_ms: number | null
+}
+
+export interface MonitorGroupSummary {
+  group_id: number
+  name: string
+  platform: string
+  metrics: MonitorSummaryMetrics
+  health: SummaryHealth
+  metric_health: { availability: SummaryHealth; cache: SummaryHealth; ttft: SummaryHealth }
+  buckets: Array<MonitorSummaryMetrics & { start: string; end: string; health: SummaryHealth }>
+}
+
+export interface MonitorGroupSummaries {
+  mode: 'legacy' | 'published'
+  range: MonitorRange
+  requested_start: string
+  requested_end: string
+  computed_at: string
+  bucket_seconds: number
+  refresh_interval_seconds: 60 | 300
+  items: MonitorGroupSummary[]
+}
+
+export interface MonitorPublishedGroup {
+  group_id: number
+  probes_per_round: number
+  cache_min_tenths: number
+  cache_max_tenths: number
+  ttft_min_ms: number
+  ttft_max_ms: number
+  probe_model: string
+}
+
+export interface MonitorLowTrafficDisplay {
+  enabled: boolean
+  minimum_real_requests: number
+  published_groups: MonitorPublishedGroup[]
+}
 /** Fine-grained score band for multi-stop green→yellow→red gradients (score0..score10). */
 export type HealthScoreBand =
   | 'unknown'
@@ -106,6 +150,7 @@ export interface MonitorConfig {
   refresh_interval_seconds: 60 | 300
   platforms: Array<{ platform: string; enabled: boolean; models: string[] }>
   group_ids: number[]
+  low_traffic_display?: MonitorLowTrafficDisplay | null
   health_thresholds: {
     minimum_sample: number
     warning_error_rate: number
@@ -238,6 +283,11 @@ const requestConfig = (filter: MonitorFilter, signal?: AbortSignal, extraParams:
 })
 
 function base(admin: boolean) { return admin ? '/admin/channel-monitor-v2' : '/channel-monitor-v2' }
+
+export async function getGroupSummaries(range: MonitorRange, signal?: AbortSignal) {
+  const { data } = await apiClient.get<MonitorGroupSummaries>('/channel-monitor-v2/group-summaries', { params: { range }, signal })
+  return data
+}
 
 export async function getDimensions(filter: MonitorFilter, admin = false, signal?: AbortSignal) {
   const { data } = await apiClient.get<MonitorDimensions>(`${base(admin)}/dimensions`, requestConfig(filter, signal))

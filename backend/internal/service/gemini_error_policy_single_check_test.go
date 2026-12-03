@@ -200,3 +200,19 @@ func TestGeminiForward_UncheckedFinalResponseIsCheckedAfterLoop(t *testing.T) {
 	require.Equal(t, 2, upstream.calls)
 	require.Equal(t, 1, repo.tempCalls, "循环内未检查的最终响应应在循环外检查")
 }
+
+func TestChannelMonitorV2ProbeGemini401LeavesAccountSchedulable(t *testing.T) {
+	svc, upstream, repo := newGeminiSingleCheckService(geminiSequenceUpstreamResponse{
+		status: http.StatusUnauthorized,
+		body:   geminiSingleCheck401Body,
+	})
+	ctx := WithMonitorProbeContext(t.Context())
+	c, _ := newGeminiNativeTestContext(t)
+	c.Request = c.Request.WithContext(ctx)
+	_, err := svc.ForwardNative(ctx, c, geminiAPIKeyAccountWithTempRule(geminiAccountScoped401Rule()),
+		"gemini-2.5-flash", "generateContent", false, []byte("{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hi\"}]}]}"))
+	require.Error(t, err)
+	require.Equal(t, 1, upstream.calls)
+	require.Zero(t, repo.tempCalls)
+	require.Zero(t, repo.setErrCalls)
+}

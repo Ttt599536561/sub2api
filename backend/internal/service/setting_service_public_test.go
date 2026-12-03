@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -333,4 +334,12 @@ func TestSettingService_GetPublicSettings_MCPEnabledFollowsExplicitPublicURL(t *
 		require.NoError(t, err)
 		require.Contains(t, string(encoded), fmt.Sprintf(`"mcp_enabled":%t`, tc.want))
 	}
+}
+
+func TestPublicSettingsInjectionPropagatesReadFailure(t *testing.T) {
+	unavailable := errors.New("settings unavailable")
+	svc := NewSettingService(&settingPublicRepoStub{err: unavailable}, &config.Config{})
+	value, err := svc.GetPublicSettingsForInjection(context.Background())
+	require.ErrorIs(t, err, unavailable)
+	require.Nil(t, value)
 }

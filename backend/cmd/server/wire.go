@@ -82,7 +82,6 @@ func providePluginHostInfo(buildInfo handler.BuildInfo) service.PluginHostInfo {
 }
 
 func provideCleanup(
-	qqImageRuntime *handler.QQImageRuntime,
 	welfareBalanceOutbox *service.WelfareBalanceOutboxWorker,
 	entClient *ent.Client,
 	rdb *redis.Client,
@@ -128,6 +127,7 @@ func provideCleanup(
 	paymentOrderExpiry *service.PaymentOrderExpiryService,
 	channelMonitorRunner *service.ChannelMonitorRunner,
 	channelMonitorV2Aggregator *service.ChannelMonitorV2Aggregator,
+	channelMonitorV2ProbeWorker *service.ChannelMonitorV2ProbeWorker,
 	quotaFlusher *service.UserPlatformQuotaUsageFlusher,
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
@@ -148,14 +148,6 @@ func provideCleanup(
 
 		// 应用层清理步骤可并行执行，基础设施资源（Redis/Ent）最后按顺序关闭。
 		parallelSteps := []cleanupStep{
-			{"QQImageRuntime", func() error {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				if qqImageRuntime != nil {
-					return qqImageRuntime.Stop(ctx)
-				}
-				return nil
-			}},
 			{"WelfareBalanceOutbox", func() error {
 				if welfareBalanceOutbox != nil {
 					welfareBalanceOutbox.Stop()
@@ -395,6 +387,12 @@ func provideCleanup(
 			{"PaymentOrderExpiryService", func() error {
 				if paymentOrderExpiry != nil {
 					paymentOrderExpiry.Stop()
+				}
+				return nil
+			}},
+			{"ChannelMonitorV2ProbeWorker", func() error {
+				if channelMonitorV2ProbeWorker != nil {
+					channelMonitorV2ProbeWorker.Stop()
 				}
 				return nil
 			}},

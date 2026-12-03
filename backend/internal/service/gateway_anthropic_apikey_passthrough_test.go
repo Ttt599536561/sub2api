@@ -2013,3 +2013,23 @@ func TestBedrockCCCompatRetryKeepsOriginalBetaHeader(t *testing.T) {
 	_, retry := svc.ApplyBedrockCCCompat(request, body, "claude-opus-4-6", direct, &fallbackGroupID)
 	require.Equal(t, []string{"context-1m-2025-08-07", "client-only-beta"}, retry.Header.Values("Anthropic-Beta"))
 }
+
+func TestChannelMonitorV2ProbeAnthropicPassthroughDoesNotRetry(t *testing.T) {
+	ctx := WithMonitorProbeContext(t.Context())
+	body := []byte(`{"model":"claude-haiku-4-5","max_tokens":1,"messages":[{"role":"user","content":"Reply with OK."}]}`)
+	c, _ := newMonitorProbeContext(ctx, "/v1/messages", body)
+	account := newAnthropicAPIKeyAccountForTest()
+	account.Credentials["custom_error_codes_enabled"] = true
+	account.Credentials["custom_error_codes"] = []any{float64(http.StatusBadRequest)}
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		{StatusCode: http.StatusServiceUnavailable, Header: make(http.Header), Body: http.NoBody},
+		{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"type":"message","content":[],"stop_reason":"max_tokens"}`))},
+	}}
+	svc := &GatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	parsed := &ParsedRequest{Body: NewRequestBodyRef(body), Model: "claude-haiku-4-5"}
+	_, err := svc.Forward(ctx, c, account, parsed)
+	require.Len(t, upstream.requests, 1)
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, err, &failover)
+	require.Equal(t, http.StatusServiceUnavailable, failover.StatusCode)
+}

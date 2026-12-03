@@ -13,41 +13,53 @@ import (
 	"github.com/lib/pq"
 )
 
-type channelMonitorV2Repository struct{ db *sql.DB }
+type channelMonitorV2Repository struct {
+	db       *sql.DB
+	snapshot *sql.Tx
+}
 
 func NewChannelMonitorV2Repository(db *sql.DB) service.ChannelMonitorV2Repository {
 	return &channelMonitorV2Repository{db: db}
 }
 
-func (r *channelMonitorV2Repository) GetConfig(ctx context.Context) (*service.ChannelMonitorV2Config, error) {
+const channelMonitorV2ConfigColumns = `version, enabled, refresh_interval_seconds, platforms, group_ids,
+    COALESCE(ignored_error_categories, '{}'), COALESCE(health_thresholds, '{}'::jsonb),
+    updated_at, updated_by, low_traffic_display`
+
+func scanChannelMonitorV2Config(row *sql.Row) (*service.ChannelMonitorV2Config, error) {
 	var cfg service.ChannelMonitorV2Config
-	var platforms, thresholds []byte
-	err := r.db.QueryRowContext(ctx, `
-		SELECT version, enabled, refresh_interval_seconds, platforms, group_ids,
-		       COALESCE(ignored_error_categories, '{}'),
-		       COALESCE(health_thresholds, '{}'::jsonb),
-		       updated_at, updated_by
-		FROM channel_monitor_v2_config WHERE id = 1`).Scan(
-		&cfg.Version, &cfg.Enabled, &cfg.RefreshIntervalSeconds, &platforms,
-		pq.Array(&cfg.GroupIDs), pq.Array(&cfg.IgnoredErrorCategories),
-		&thresholds,
-		&cfg.UpdatedAt, &cfg.UpdatedBy,
-	)
+	var platforms, thresholds, policy []byte
+	err := row.Scan(&cfg.Version, &cfg.Enabled, &cfg.RefreshIntervalSeconds, &platforms, pq.Array(&cfg.GroupIDs),
+		pq.Array(&cfg.IgnoredErrorCategories), &thresholds, &cfg.UpdatedAt, &cfg.UpdatedBy, &policy)
 	if err != nil {
-		return nil, fmt.Errorf("get channel monitor v2 config: %w", err)
+		return nil, err
 	}
-	if err := json.Unmarshal(platforms, &cfg.Platforms); err != nil {
-		return nil, fmt.Errorf("decode channel monitor v2 platforms: %w", err)
+	if err = json.Unmarshal(platforms, &cfg.Platforms); err != nil {
+		return nil, fmt.Errorf("decode monitor platforms: %w", err)
 	}
 	if cfg.IgnoredErrorCategories == nil {
 		cfg.IgnoredErrorCategories = []string{}
 	}
 	cfg.HealthThresholds = service.DefaultChannelMonitorV2HealthThresholds()
 	if len(thresholds) > 0 {
-		_ = json.Unmarshal(thresholds, &cfg.HealthThresholds)
+		if err = json.Unmarshal(thresholds, &cfg.HealthThresholds); err != nil {
+			return nil, fmt.Errorf("decode monitor thresholds: %w", err)
+		}
 	}
 	cfg.HealthThresholds = service.NormalizeChannelMonitorV2HealthThresholds(cfg.HealthThresholds)
+	if len(policy) > 0 {
+		if err = json.Unmarshal(policy, &cfg.LowTrafficDisplay); err != nil {
+			return nil, fmt.Errorf("decode monitor display policy: %w", err)
+		}
+	}
+	if err := service.NormalizeChannelMonitorV2Config(&cfg); err != nil {
+		return nil, fmt.Errorf("normalize channel monitor config: %w", err)
+	}
 	return &cfg, nil
+}
+
+func (r *channelMonitorV2Repository) GetConfig(ctx context.Context) (*service.ChannelMonitorV2Config, error) {
+	return scanChannelMonitorV2Config(r.readDB().QueryRowContext(ctx, `SELECT `+channelMonitorV2ConfigColumns+` FROM channel_monitor_v2_config WHERE id = 1`))
 }
 
 func (r *channelMonitorV2Repository) UpdateConfig(ctx context.Context, cfg service.ChannelMonitorV2Config, expectedVersion int) (*service.ChannelMonitorV2Config, error) {
@@ -58,45 +70,46 @@ func (r *channelMonitorV2Repository) UpdateConfig(ctx context.Context, cfg servi
 	if cfg.IgnoredErrorCategories == nil {
 		cfg.IgnoredErrorCategories = []string{}
 	}
-	cfg.HealthThresholds = service.NormalizeChannelMonitorV2HealthThresholds(cfg.HealthThresholds)
-	thresholds, err := json.Marshal(cfg.HealthThresholds)
+	thresholds, err := json.Marshal(service.NormalizeChannelMonitorV2HealthThresholds(cfg.HealthThresholds))
 	if err != nil {
 		return nil, err
 	}
-	var updated service.ChannelMonitorV2Config
-	var raw, rawThresholds []byte
-	err = r.db.QueryRowContext(ctx, `
-		UPDATE channel_monitor_v2_config
-		SET version = version + 1, enabled = $1, refresh_interval_seconds = $2,
-		    platforms = $3, group_ids = $4, ignored_error_categories = $5,
-		    health_thresholds = $6, updated_by = $7, updated_at = NOW()
-		WHERE id = 1 AND version = $8
-		RETURNING version, enabled, refresh_interval_seconds, platforms, group_ids,
-		          COALESCE(ignored_error_categories, '{}'),
-		          COALESCE(health_thresholds, '{}'::jsonb),
-		          updated_at, updated_by`,
-		cfg.Enabled, cfg.RefreshIntervalSeconds, platforms, pq.Array(cfg.GroupIDs),
-		pq.Array(cfg.IgnoredErrorCategories), thresholds, cfg.UpdatedBy, expectedVersion,
-	).Scan(&updated.Version, &updated.Enabled, &updated.RefreshIntervalSeconds, &raw,
-		pq.Array(&updated.GroupIDs), pq.Array(&updated.IgnoredErrorCategories),
-		&rawThresholds,
-		&updated.UpdatedAt, &updated.UpdatedBy)
+	// Older admin clients omit the new field. SQL NULL preserves the saved policy.
+	var policy any
+	if cfg.LowTrafficDisplay != nil {
+		encoded, err := json.Marshal(cfg.LowTrafficDisplay)
+		if err != nil {
+			return nil, err
+		}
+		policy = string(encoded)
+		if cfg.LowTrafficDisplay.Enabled && len(cfg.LowTrafficDisplay.PublishedGroups) > 0 {
+			ids := make([]int64, 0, len(cfg.LowTrafficDisplay.PublishedGroups))
+			for _, g := range cfg.LowTrafficDisplay.PublishedGroups {
+				ids = append(ids, g.GroupID)
+			}
+			var active int
+			if err := r.db.QueryRowContext(ctx, `SELECT count(*) FROM groups WHERE id=ANY($1) AND deleted_at IS NULL AND status='active'`, pq.Array(ids)).Scan(&active); err != nil {
+				return nil, err
+			}
+			if active != len(ids) {
+				return nil, fmt.Errorf("%w: published groups must be active", service.ErrChannelMonitorV2InvalidConfig)
+			}
+		}
+	}
+	updated, err := scanChannelMonitorV2Config(r.db.QueryRowContext(ctx, `
+        UPDATE channel_monitor_v2_config SET version=version+1, enabled=$1, refresh_interval_seconds=$2,
+          platforms=$3, group_ids=$4, ignored_error_categories=$5, health_thresholds=$6, updated_by=$7,
+          updated_at=NOW(), low_traffic_display=COALESCE($9::jsonb,low_traffic_display)
+        WHERE id=1 AND version=$8 RETURNING `+channelMonitorV2ConfigColumns,
+		cfg.Enabled, cfg.RefreshIntervalSeconds, platforms, pq.Array(cfg.GroupIDs), pq.Array(cfg.IgnoredErrorCategories),
+		thresholds, cfg.UpdatedBy, expectedVersion, policy))
 	if err == sql.ErrNoRows {
 		return nil, service.ErrChannelMonitorV2ConfigConflict
 	}
 	if err != nil {
 		return nil, fmt.Errorf("update channel monitor v2 config: %w", err)
 	}
-	if err := json.Unmarshal(raw, &updated.Platforms); err != nil {
-		return nil, err
-	}
-	if updated.IgnoredErrorCategories == nil {
-		updated.IgnoredErrorCategories = []string{}
-	}
-	updated.HealthThresholds = service.DefaultChannelMonitorV2HealthThresholds()
-	_ = json.Unmarshal(rawThresholds, &updated.HealthThresholds)
-	updated.HealthThresholds = service.NormalizeChannelMonitorV2HealthThresholds(updated.HealthThresholds)
-	return &updated, nil
+	return updated, nil
 }
 
 type channelMonitorV2Fact struct {
@@ -664,7 +677,7 @@ func (r *channelMonitorV2Repository) loadChannelMonitorV2GroupInfo(ctx context.C
 	if len(groupIDs) == 0 {
 		return out, nil
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT id, COALESCE(name, ''), lower(COALESCE(NULLIF(TRIM(platform), ''), 'unknown')) FROM groups WHERE id = ANY($1) AND deleted_at IS NULL AND status = 'active'`, pq.Array(groupIDs))
+	rows, err := r.readDB().QueryContext(ctx, `SELECT id, COALESCE(name, ''), lower(COALESCE(NULLIF(TRIM(platform), ''), 'unknown')) FROM groups WHERE id = ANY($1) AND deleted_at IS NULL AND status = 'active'`, pq.Array(groupIDs))
 	if err != nil {
 		return nil, err
 	}
@@ -747,15 +760,7 @@ func (r *channelMonitorV2Repository) loadErrorDetails(ctx context.Context, filte
 	conditions := []string{
 		"current_error.created_at >= $1",
 		"current_error.created_at < $2",
-		"NOT current_error.is_count_tokens",
-		"(COALESCE(current_error.status_code, 0) >= 400 OR current_error.error_type = 'cyber_policy')",
-		`(NULLIF(current_error.request_id, '') IS NULL OR NOT EXISTS (
-				SELECT 1 FROM ops_error_logs newer
-				WHERE newer.request_id = current_error.request_id
-				  AND NOT newer.is_count_tokens
-				  AND (COALESCE(newer.status_code, 0) >= 400 OR newer.error_type = 'cyber_policy')
-				  AND (newer.created_at, newer.id) > (current_error.created_at, current_error.id)
-		))`,
+		channelMonitorV2FinalErrorSQL,
 	}
 	args := []any{filter.Start, filter.End}
 	platforms := channelMonitorV2EnabledPlatforms(cfg)
@@ -954,7 +959,7 @@ func (r *channelMonitorV2Repository) loadFacts(ctx context.Context, filter servi
 		}
 	}
 	query := `SELECT ` + bucketExpr + `,m.platform,m.group_id,COALESCE(g.name,''),m.model,SUM(m.success_requests),SUM(m.error_requests),SUM(m.upstream_affected_requests),SUM(m.upstream_attempt_count),SUM(m.input_tokens),SUM(m.output_tokens),SUM(m.cache_creation_tokens),SUM(m.cache_read_tokens),SUM(m.ttft_sum_ms),SUM(m.ttft_count),SUM(m.duration_sum_ms),SUM(m.duration_count) FROM ` + channelMonitorV2MetricsTable(filter) + ` m LEFT JOIN groups g ON g.id=NULLIF(m.group_id,0) ` + where + ` GROUP BY ` + group
-	rows, err := r.db.QueryContext(ctx, query, args...)
+	rows, err := r.readDB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -995,7 +1000,7 @@ func (r *channelMonitorV2Repository) loadHistograms(ctx context.Context, filter 
 			group = bucketExpr + "," + group
 		}
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT `+bucketExpr+`,h.platform,h.group_id,h.model,h.user_id,h.metric,h.upper_bound_ms,SUM(h.sample_count) FROM `+channelMonitorV2HistogramTable(filter)+` h `+where+` GROUP BY `+group, args...)
+	rows, err := r.readDB().QueryContext(ctx, `SELECT `+bucketExpr+`,h.platform,h.group_id,h.model,h.user_id,h.metric,h.upper_bound_ms,SUM(h.sample_count) FROM `+channelMonitorV2HistogramTable(filter)+` h `+where+` GROUP BY `+group, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1015,7 +1020,7 @@ func (r *channelMonitorV2Repository) loadHistograms(ctx context.Context, filter 
 
 func (r *channelMonitorV2Repository) GetAggregationWatermark(ctx context.Context) (*service.ChannelMonitorV2AggregationWatermark, error) {
 	var usageStart, errorStart, dataThrough, computed, backfill sql.NullTime
-	err := r.db.QueryRowContext(ctx, `
+	err := r.readDB().QueryRowContext(ctx, `
 		SELECT usage_coverage_start, error_coverage_start, data_through, last_successful_at, backfill_cursor
 		FROM channel_monitor_v2_watermarks WHERE id = 1`).Scan(&usageStart, &errorStart, &dataThrough, &computed, &backfill)
 	if err == sql.ErrNoRows {
@@ -1553,7 +1558,7 @@ func (r *channelMonitorV2Repository) loadIgnoredErrorCountsByMatrixKey(
 		 GROUP BY %s`,
 		bucketExpr, where, catIdx, taxIdx, groupSQL,
 	)
-	rows, err := r.db.QueryContext(ctx, query, args...)
+	rows, err := r.readDB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return byDimBucket, byDim, err
 	}

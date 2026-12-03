@@ -1,3 +1,4 @@
+import { createRouter } from 'vue-router'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type NavigationGuard = (
@@ -108,13 +109,6 @@ function runGuard(meta: Record<string, unknown>, path: string) {
 }
 
 describe('feature route guard', () => {
-  it('keeps QQ history reachable independently of the welfare switch', async () => {
-    appStore.publicSettingsLoaded = true
-    appStore.cachedPublicSettings = { welfare_enabled: false }
-    const { navigation, next } = runGuard({}, '/qq/orders')
-    await navigation
-    expect(next).toHaveBeenCalledWith()
-  })
   beforeAll(async () => {
     await import('@/router')
   })
@@ -123,9 +117,38 @@ describe('feature route guard', () => {
     authStore.isAuthenticated = true
     authStore.isAdmin = false
     authStore.isSimpleMode = false
+    appStore.backendModeEnabled = false
     appStore.publicSettingsLoaded = false
     appStore.cachedPublicSettings = null
     appStore.fetchPublicSettings.mockReset()
+  })
+
+  it('retires all QQ image and order routes', async () => {
+    const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
+    const router = actual.createRouter({
+      history: actual.createMemoryHistory(),
+      routes: vi.mocked(createRouter).mock.calls[0][0].routes,
+    })
+    expect(router.resolve('/qq/bind').name).toBe('NotFound')
+    expect(router.resolve('/qq/orders').name).toBe('NotFound')
+    expect(router.resolve('/archive/qq-images/one').name).toBe('NotFound')
+    expect(router.resolve('/qq/orders/one').name).toBe('NotFound')
+  })
+
+  it.each([false, true])('discards the query on an anonymous missing route before authentication (backend mode %s)', async (backendMode) => {
+    authStore.isAuthenticated = false
+    appStore.backendModeEnabled = backendMode
+    const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
+    const router = actual.createRouter({
+      history: actual.createMemoryHistory(),
+      routes: vi.mocked(createRouter).mock.calls[0][0].routes,
+    })
+    const next = vi.fn()
+    await routerHarness.guard!(router.resolve('/qq/bind?request=retired-test#old'), {}, next)
+    expect(next).toHaveBeenCalledWith({ path: '/qq/bind', replace: true })
+    next.mockClear()
+    await routerHarness.guard!(router.resolve('/qq/bind'), {}, next)
+    expect(next).toHaveBeenCalledWith()
   })
 
   it('waits for the first public-settings request before deciding payment access', async () => {

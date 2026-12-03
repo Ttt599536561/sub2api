@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import type { GroupPlatform } from '@/types'
-import { formatMonitorMs, formatMonitorPercent, formatMonitorSuccessRateFromError } from '../monitorFormat'
+import { formatMonitorCacheRate, formatMonitorMs, formatMonitorPercent } from '../monitorFormat'
 import MonitorBars from './MonitorBars.vue'
 import type { CardHealth, MonitorCardData } from './monitorCards'
 
@@ -14,11 +14,11 @@ const name = computed(() => props.card.name || t('channelMonitorV2.cards.groupFa
 const countdown = computed(() => Number.isFinite(props.countdownSeconds) ? Math.max(0, Math.ceil(props.countdownSeconds)) : 0)
 const rate = computed(() => props.card.rateMultiplier == null ? '' : Intl.NumberFormat(locale.value, { maximumFractionDigits: 4 }).format(props.card.rateMultiplier))
 const metricValues = computed(() => {
-  const metrics = props.card.hasTraffic ? props.card.metrics : null
+  const metrics = props.card.metrics
   return {
-    cache: metrics ? formatMonitorPercent(metrics.cache_rate, locale.value) : '—',
-    availability: metrics ? formatMonitorSuccessRateFromError(metrics.error_rate) : '—',
-    ttft: metrics?.ttft.p50_ms != null ? formatMonitorMs(metrics.ttft.p50_ms) : '—',
+    cache: metrics?.cache_rate == null ? '—' : formatMonitorCacheRate(metrics.cache_rate, locale.value),
+    availability: metrics?.availability == null ? '—' : formatMonitorPercent(metrics.availability, locale.value),
+    ttft: metrics?.ttft_p50_ms == null ? '—' : formatMonitorMs(metrics.ttft_p50_ms),
   }
 })
 function statusLabel(health: CardHealth) {
@@ -53,7 +53,7 @@ function statusLabel(health: CardHealth) {
       </div>
       <div data-metric="ttft" :data-health="card.metricHealth.ttft">
         <dt>{{ t('channelMonitorV2.cards.ttft') }}</dt>
-        <dd :aria-label="metricValues.ttft + ', ' + statusLabel(card.metricHealth.ttft)" :title="card.hasTraffic && metricValues.ttft === '—' ? t('channelMonitorV2.cards.ttftUnavailable') : undefined">{{ metricValues.ttft }}</dd>
+        <dd :aria-label="metricValues.ttft + ', ' + statusLabel(card.metricHealth.ttft)" :title="card.metrics && metricValues.ttft === '—' ? t('channelMonitorV2.cards.ttftUnavailable') : undefined">{{ metricValues.ttft }}</dd>
       </div>
     </dl>
 

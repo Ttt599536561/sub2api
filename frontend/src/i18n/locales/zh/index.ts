@@ -8,8 +8,7 @@ import batchImage from './batchImage'
 import admin from './admin'
 import misc from './misc'
 import welfare from './welfare'
-import qqImage from './qqImage'
-import qqGallery from './qqGallery'
+import qqReplyTemplates from './qqReplyTemplates'
 import welfareRedeem from './welfareRedeem'
 
 export default {
@@ -24,6 +23,5 @@ export default {
   admin,
   ...misc,
   ...welfare,
-  ...qqImage,
-  ...qqGallery,
+  ...qqReplyTemplates,
 }

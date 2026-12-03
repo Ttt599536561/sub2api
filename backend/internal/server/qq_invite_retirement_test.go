@@ -16,11 +16,11 @@ func TestQQInvitationRoutesRetired(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	handlers := &handler.Handlers{
-		Admin:    &handler.AdminHandlers{},
-		QQImage:  &handler.QQImageHandler{},
-		Welfare:  &handler.WelfareHandler{},
-		MCPOAuth: &handler.MCPOAuthHandler{},
-		Redeem:   &handler.RedeemHandler{},
+		Admin:            &handler.AdminHandlers{},
+		QQReplyTemplates: &handler.QQReplyTemplateHandler{},
+		Welfare:          &handler.WelfareHandler{},
+		MCPOAuth:         &handler.MCPOAuthHandler{},
+		Redeem:           &handler.RedeemHandler{},
 	}
 	pass := func(c *gin.Context) { c.Next() }
 
@@ -33,8 +33,10 @@ func TestQQInvitationRoutesRetired(t *testing.T) {
 			strings.HasPrefix(route.Path, "/api/v1/admin/qq-invite/"), route.Method+" "+route.Path)
 		registered[route.Method+" "+route.Path] = true
 	}
-	require.True(t, registered["POST /api/v1/qq-image/events"])
-	require.True(t, registered["GET /api/v1/admin/qq-image/config"])
+	require.False(t, registered["POST /api/v1/qq-image/events"])
+	require.False(t, registered["GET /api/v1/admin/qq-image/orders"])
+	require.False(t, registered["POST /api/v1/admin/qq-image/orders/:id/refund"])
+	require.True(t, registered["GET /api/v1/qq-image/reply-templates/published"])
 	require.True(t, registered["GET /api/v1/admin/welfare/settings"])
 	require.True(t, registered["POST /api/v1/redeem"])
 	require.True(t, registered["GET /api/v1/redeem/history"])

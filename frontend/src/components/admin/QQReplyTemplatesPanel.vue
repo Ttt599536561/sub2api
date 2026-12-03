@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { adminQQImageAPI, type QQReplyTemplate, type QQReplyTemplates, type QQReplyPreview, type QQReplyRevision, type QQReplyRevisionDetail } from '@/api/qqImage'
+import { adminQQReplyTemplatesAPI, type QQReplyTemplate, type QQReplyTemplates, type QQReplyPreview, type QQReplyRevision, type QQReplyRevisionDetail } from '@/api/qqReplyTemplates'
 import { useQQSession } from '@/composables/useQQSession'
 import { replyVariableInfo, toDisplayReplyText, toStoredReplyText } from '@/utils/qqReplyTemplates'
 
 const { t, locale } = useI18n()
 const emit = defineEmits<{ busy: [value: boolean] }>()
-const prefix = 'qqImage.admin.templates.'
+const prefix = 'qqReplyTemplates.templates.'
 const configuration = ref<QQReplyTemplates | null>(null)
 const drafts = ref<Record<string, string>>({}), selectedKey = ref(''), category = ref('all')
 const loading = ref(false), busy = ref(false), error = ref(''), notice = ref(''), reloadConfirmation = ref(false)
@@ -45,7 +45,7 @@ function token(variable: string) { return `{{${variable}}}` }
 function variableInfo(variable: string) { return replyVariableInfo(variable, locale.value) }
 function label(template: QQReplyTemplate) { return locale.value.startsWith('en') && template.label_en ? template.label_en : template.label }
 function categoryLabel(value: string) {
-  return ['common', 'iq', 'image', 'binding', 'order', 'error'].includes(value) ? t(`${prefix}categories.${value}`) : value
+  return ['common', 'iq'].includes(value) ? t(`${prefix}categories.${value}`) : value
 }
 function effectiveText(template: QQReplyTemplate) { return drafts.value[template.key] ?? template.default_text }
 function worstLength(template: QQReplyTemplate, text: string) {
@@ -88,7 +88,7 @@ async function load() {
   const ticket = ++sequence
   loading.value = true; error.value = ''; notice.value = ''; reloadConfirmation.value = false; clearPreview(); clearHistory()
   try {
-    const value = await adminQQImageAPI.replyTemplates(session.signal)
+    const value = await adminQQReplyTemplatesAPI.replyTemplates(session.signal)
     if (session.current() && ticket === sequence) accept(value)
   } catch {
     if (session.current() && ticket === sequence) error.value = 'loadFailed'
@@ -123,7 +123,7 @@ async function showPreview() {
   previewController = controller; session.signal.addEventListener('abort', abort, { once: true }); previewBusy.value = true
   const current = () => session.current() && ticket === previewSequence
   try {
-    const value = await adminQQImageAPI.previewReplyTemplate({ key: selected.value.key, text: currentText.value }, controller.signal)
+    const value = await adminQQReplyTemplatesAPI.previewReplyTemplate({ key: selected.value.key, text: currentText.value }, controller.signal)
     if (current()) preview.value = value
   } catch { if (current()) previewFailed.value = true }
   finally {
@@ -149,7 +149,7 @@ async function save() {
   for (const template of catalog.value) if (overrides[template.key] === template.default_text) delete overrides[template.key]
   busy.value = true; error.value = ''; notice.value = ''; clearPreview()
   try {
-    const value = await adminQQImageAPI.saveReplyTemplates({ expected_revision: configuration.value.revision, overrides }, session.signal)
+    const value = await adminQQReplyTemplatesAPI.saveReplyTemplates({ expected_revision: configuration.value.revision, overrides }, session.signal)
     if (session.current() && ticket === sequence) { accept(value); notice.value = 'saved' }
   } catch (failure) { if (session.current() && ticket === sequence) error.value = mutationError(failure) }
   finally { if (session.current() && ticket === sequence) { busy.value = false; schedulePreview() } }
@@ -160,7 +160,7 @@ async function showHistory() {
   const ticket = ++historySequence
   historyOpen.value = true; historyBusy.value = true; historyFailed.value = false; revisionDetail.value = null; rollbackConfirmation.value = false
   try {
-    const value = await adminQQImageAPI.replyTemplateRevisions(session.signal)
+    const value = await adminQQReplyTemplatesAPI.replyTemplateRevisions(session.signal)
     if (session.current() && ticket === historySequence) history.value = value.slice(0, 50)
   } catch { if (session.current() && ticket === historySequence) historyFailed.value = true }
   finally { if (session.current() && ticket === historySequence) historyBusy.value = false }
@@ -170,7 +170,7 @@ async function showRevision(revision: number) {
   const ticket = ++historySequence
   revisionDetail.value = null; rollbackConfirmation.value = false; historyBusy.value = true; historyFailed.value = false
   try {
-    const value = await adminQQImageAPI.replyTemplateRevision(revision, session.signal)
+    const value = await adminQQReplyTemplatesAPI.replyTemplateRevision(revision, session.signal)
     if (session.current() && ticket === historySequence) revisionDetail.value = value
   } catch { if (session.current() && ticket === historySequence) historyFailed.value = true }
   finally { if (session.current() && ticket === historySequence) historyBusy.value = false }
@@ -180,7 +180,7 @@ async function rollback() {
   const ticket = ++sequence
   busy.value = true; error.value = ''; notice.value = ''; clearPreview()
   try {
-    const value = await adminQQImageAPI.rollbackReplyTemplates({ expected_revision: configuration.value.revision, revision: revisionDetail.value.revision }, session.signal)
+    const value = await adminQQReplyTemplatesAPI.rollbackReplyTemplates({ expected_revision: configuration.value.revision, revision: revisionDetail.value.revision }, session.signal)
     if (session.current() && ticket === sequence) { accept(value); notice.value = 'rolledBack' }
   } catch (failure) { if (session.current() && ticket === sequence) { error.value = mutationError(failure); rollbackConfirmation.value = false } }
   finally { if (session.current() && ticket === sequence) { busy.value = false; schedulePreview() } }
@@ -199,7 +199,7 @@ onMounted(load)
       <div><h3 id="qq-reply-templates-title" class="text-base font-semibold">{{ t(`${prefix}title`) }}</h3><p class="qq-muted mt-1">{{ t(`${prefix}hint`) }}</p></div>
       <button v-if="!session.invalidated.value" data-test="reload-templates" type="button" class="btn btn-secondary" :disabled="blocked" @click="reload">{{ t(`${prefix}reload`) }}</button>
     </div>
-    <p v-if="session.invalidated.value" class="qq-notice" role="alert">{{ t('qqImage.sessionChanged') }}</p>
+    <p v-if="session.invalidated.value" class="qq-notice" role="alert">{{ t('qqReplyTemplates.sessionChanged') }}</p>
     <template v-else>
       <p class="qq-notice">{{ t(`${prefix}syncHint`) }}</p>
       <p v-if="loading" role="status" class="qq-muted">{{ t('common.loading') }}</p>
@@ -255,7 +255,7 @@ onMounted(load)
         <div class="qq-heading"><button data-test="history-templates" type="button" class="btn btn-secondary" :disabled="blocked || historyBusy" @click="showHistory">{{ t(`${prefix}history`) }}</button><button data-test="save-templates" type="button" class="btn btn-primary" :disabled="blocked || composing || !dirty || tooLong" @click="save">{{ busy ? t('common.loading') : t(`${prefix}save`) }}</button></div>
         <section v-if="historyOpen" class="qq-panel space-y-4" :aria-label="t(`${prefix}history`)">
           <h4 class="font-semibold">{{ t(`${prefix}history`) }}</h4><p class="qq-muted">{{ t(`${prefix}historyHint`) }}</p><p v-if="historyBusy" role="status">{{ t('common.loading') }}</p><p v-if="historyFailed" class="qq-error" role="alert">{{ t(`${prefix}historyFailed`) }}</p><p v-if="!historyBusy && !historyFailed && !history.length" class="qq-muted">{{ t(`${prefix}emptyHistory`) }}</p>
-          <ol class="space-y-2"><li v-for="item in history" :key="item.revision" class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 p-3 dark:border-dark-600"><div class="space-y-1 text-sm"><strong>{{ t(`${prefix}currentRevision`, { revision: item.revision }) }}</strong><p class="qq-muted">{{ displayTime(item.created_at) }} · {{ t('qqImage.admin.actor') }} {{ item.actor_id }}</p><p v-if="item.restored_from_revision !== undefined" class="qq-muted">{{ t(`${prefix}restoredFrom`, { revision: item.restored_from_revision }) }}</p></div><button :data-test="`revision-${item.revision}`" class="btn btn-secondary" :disabled="blocked || historyBusy" @click="showRevision(item.revision)">{{ t(`${prefix}viewRevision`) }}</button></li></ol>
+          <ol class="space-y-2"><li v-for="item in history" :key="item.revision" class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 p-3 dark:border-dark-600"><div class="space-y-1 text-sm"><strong>{{ t(`${prefix}currentRevision`, { revision: item.revision }) }}</strong><p class="qq-muted">{{ displayTime(item.created_at) }} · {{ t('qqReplyTemplates.actor') }} {{ item.actor_id }}</p><p v-if="item.restored_from_revision !== undefined" class="qq-muted">{{ t(`${prefix}restoredFrom`, { revision: item.restored_from_revision }) }}</p></div><button :data-test="`revision-${item.revision}`" class="btn btn-secondary" :disabled="blocked || historyBusy" @click="showRevision(item.revision)">{{ t(`${prefix}viewRevision`) }}</button></li></ol>
           <div v-if="revisionDetail" class="space-y-3"><h5 class="font-semibold">{{ t(`${prefix}revisionDetails`, { revision: revisionDetail.revision }) }}</h5><p class="qq-muted">{{ t(`${prefix}revisionDefaults`) }}</p><p v-if="!Object.keys(revisionDetail.overrides).length" class="qq-muted">{{ t(`${prefix}allDefault`) }}</p><article v-for="(text, key) in revisionDetail.overrides" :key="key" class="space-y-1"><h6 class="text-sm font-semibold">{{ catalog.find(item => item.key === key) ? label(catalog.find(item => item.key === key)!) : key }}</h6><pre class="whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 text-sm dark:bg-dark-800">{{ revisionText(key, text) }}</pre></article><button data-test="rollback-template" class="btn btn-secondary" :disabled="blocked || revisionDetail.revision === configuration.revision" @click="rollbackConfirmation = true">{{ t(`${prefix}rollback`) }}</button></div>
           <div v-if="rollbackConfirmation && revisionDetail" role="alertdialog" :aria-label="t(`${prefix}rollback`)" class="qq-notice space-y-3"><p>{{ t(`${prefix}rollbackConfirm`, { revision: revisionDetail.revision }) }}</p><div class="qq-actions"><button data-test="confirm-rollback" class="btn btn-primary" :disabled="blocked" @click="rollback">{{ t(`${prefix}confirmRollback`) }}</button><button class="btn btn-secondary" :disabled="blocked" @click="rollbackConfirmation = false">{{ t('common.cancel') }}</button></div></div>
         </section>
@@ -263,3 +263,14 @@ onMounted(load)
     </template>
   </section>
 </template>
+
+<style scoped>
+.qq-heading { @apply flex flex-wrap items-start justify-between gap-3; }
+.qq-muted { @apply text-sm leading-6 text-gray-500 dark:text-dark-400; }
+.qq-panel { @apply rounded-2xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800 sm:p-6; }
+.qq-notice { @apply rounded-xl border border-primary-200 bg-primary-50 p-4 text-sm leading-6 text-primary-800 dark:border-primary-800 dark:bg-primary-900/20 dark:text-primary-200; }
+.qq-error { @apply rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900 dark:bg-red-900/20 dark:text-red-300; }
+.qq-actions { @apply flex flex-wrap items-center gap-3; }
+.qq-label { @apply block space-y-2 text-sm font-medium; }
+.qq-input { @apply w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:border-primary-500 focus:ring-primary-500 disabled:opacity-50 dark:border-dark-600 dark:bg-dark-900 dark:text-white; }
+</style>

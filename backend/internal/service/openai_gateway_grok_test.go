@@ -3864,3 +3864,16 @@ func TestBuildGrokSchedulerExtraUpdates_NilWhenNoQuotaWindows(t *testing.T) {
 	require.Nil(t, buildGrokSchedulerExtraUpdates(&xai.QuotaSnapshot{}))
 	require.Nil(t, buildGrokSchedulerExtraUpdates(nil))
 }
+
+func TestChannelMonitorV2ProbeGrokDoesNotClearAccountCooldown(t *testing.T) {
+	now := time.Now().UTC()
+	limitedAt := now.Add(-grokRateLimitRepeatCooldown)
+	resetAt := now.Add(-time.Second)
+	account := &Account{ID: 662, Platform: PlatformGrok, Type: AccountTypeOAuth,
+		RateLimitedAt: &limitedAt, RateLimitResetAt: &resetAt}
+	repo := &grokQuotaAccountRepo{recoveryClearResult: true}
+	svc := &OpenAIGatewayService{accountRepo: repo}
+	svc.updateGrokUsageFromResponse(WithMonitorProbeContext(t.Context()), account, nil, http.StatusOK)
+	require.Zero(t, repo.recoveryClearCalls)
+	require.Zero(t, repo.updateCalls)
+}

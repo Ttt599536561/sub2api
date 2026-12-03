@@ -29,9 +29,9 @@ describe('WelfareSettingsView', () => {
     fetchPublicSettings.mockResolvedValue({ welfare_enabled: true })
   })
   afterEach(() => { localStorage.clear() })
-  it('keeps the welfare and QQ image tabs after retiring invitation rewards', async () => {
+  it('keeps the welfare and QQ reply template tabs after retiring invitation rewards', async () => {
     const wrapper = mount(WelfareSettingsView, {
-      global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, WelfareStatisticsPanel: true, QQImagePanel: true } }
+      global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, WelfareStatisticsPanel: true, QQReplyTemplatesPanel: true } }
     })
     await flushPromises()
     expect(wrapper.findAll('[role="tab"]').map(tab => tab.attributes('data-test')))

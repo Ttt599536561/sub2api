@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { formatMonitorMs, formatMonitorPercent, formatMonitorSuccessRateFromError } from '../monitorFormat'
+import { formatMonitorCacheRate, formatMonitorMs, formatMonitorPercent } from '../monitorFormat'
 import type { CardHealth, MonitorBarData } from './monitorCards'
 
 const props = defineProps<{ bars: MonitorBarData[] }>()
@@ -30,9 +30,9 @@ const tooltipLines = computed(() => {
   const lines = [interval(bar), statusLabel(bar.health)]
   if (bar.metrics) {
     lines.push(
-      t('channelMonitorV2.cards.availability') + ': ' + formatMonitorSuccessRateFromError(bar.metrics.error_rate),
-      t('channelMonitorV2.cards.cacheRate') + ': ' + formatMonitorPercent(bar.metrics.cache_rate, locale.value),
-      t('channelMonitorV2.cards.ttft') + ': ' + (bar.metrics.ttft.p50_ms == null ? t('channelMonitorV2.cards.ttftUnavailable') : formatMonitorMs(bar.metrics.ttft.p50_ms)),
+      t('channelMonitorV2.cards.availability') + ': ' + (bar.metrics.availability == null ? '—' : formatMonitorPercent(bar.metrics.availability, locale.value)),
+      t('channelMonitorV2.cards.cacheRate') + ': ' + (bar.metrics.cache_rate == null ? '—' : formatMonitorCacheRate(bar.metrics.cache_rate, locale.value)),
+      t('channelMonitorV2.cards.ttft') + ': ' + (bar.metrics.ttft_p50_ms == null ? t('channelMonitorV2.cards.ttftUnavailable') : formatMonitorMs(bar.metrics.ttft_p50_ms)),
     )
   }
   return lines

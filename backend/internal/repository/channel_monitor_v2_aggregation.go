@@ -11,6 +11,40 @@ import (
 const channelMonitorV2PlatformSQL = `lower(` + usageLogEffectivePlatformExpr + `)`
 const channelMonitorV2ModelSQL = `COALESCE(NULLIF(TRIM(ul.requested_model), ''), NULLIF(TRIM(ul.model), ''), 'unknown')`
 
+// Monitoring includes real requests whose price or multiplier is zero. Live
+// sessions have their own request type, and older logs may only record their
+// unmultiplied cost or metered usage. A zero-usage failure placeholder with only
+// a duration is not evidence of a successful request.
+const channelMonitorV2RecordedUsageSQL = `(ul.actual_cost > 0 OR (
+  COALESCE(ul.request_type, 0) NOT IN (4, 6)
+  AND (
+    ul.request_type = 5 OR ul.total_cost > 0 OR
+    (NULLIF(ul.billing_mode, '') IS NOT NULL AND ul.duration_ms IS NOT NULL) OR
+    ul.input_tokens > 0 OR ul.output_tokens > 0 OR
+    ul.cache_creation_tokens > 0 OR ul.cache_read_tokens > 0 OR
+    ul.image_input_tokens > 0 OR ul.image_output_tokens > 0 OR ul.image_count > 0 OR ul.video_count > 0
+  )
+))`
+
+// A terminal HTTP error and its separately metered usage describe one
+// request. Keep token and latency observations, counting only the error in the
+// denominator. Gateway HTTP routes use client:<server-generated correlation ID>.
+// The equality probes idx_ops_error_logs_client_request_id across bucket edges;
+// caller-controlled X-Request-ID and WS connection IDs cannot identify a turn.
+const channelMonitorV2SuccessfulUsageSQL = `COALESCE(ul.request_type, 0) NOT IN (4, 6) AND ` + channelMonitorV2RecordedUsageSQL + `
+  AND NOT (
+    (ul.request_type IN (1, 2) OR (COALESCE(ul.request_type, 0) = 0 AND NOT ul.openai_ws_mode))
+    AND starts_with(COALESCE(ul.request_id, ''), 'client:')
+    AND EXISTS (
+      SELECT 1 FROM ops_error_logs e
+      WHERE e.client_request_id = NULLIF(substring(ul.request_id FROM 8), '')
+        AND e.api_key_id = ul.api_key_id AND e.group_id IS NOT DISTINCT FROM ul.group_id
+        AND COALESCE(e.request_type, 0) IN (0, 1, 2)
+        AND e.stream = CASE ul.request_type WHEN 1 THEN FALSE WHEN 2 THEN TRUE ELSE ul.stream END
+        AND NOT e.is_count_tokens AND (e.status_code >= 400 OR e.error_type = 'cyber_policy')
+    )
+  )`
+
 // Tiered retention balances UI windows against storage:
 //
 //	1m facts  → short (late writes + rebuild rollups)
@@ -108,7 +142,9 @@ func (r *channelMonitorV2Repository) RecomputeRange(ctx context.Context, start, 
 	if !start.Before(end) {
 		return nil
 	}
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	// Usage and Ops are asynchronous writers. All fact tables in a rebuild must
+	// see the same terminal errors, even if a writer commits between statements.
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return err
 	}
@@ -163,6 +199,8 @@ func (r *channelMonitorV2Repository) RecomputeRange(ctx context.Context, start, 
 	return nil
 }
 
+// usage_logs is unique by (request_id, api_key_id). Two API keys may record
+// the same request ID, and legacy rows without an ID are individual samples.
 const channelMonitorV2UsageMetricsSQL = `
 INSERT INTO channel_monitor_v2_metrics_1m (
   bucket_start, platform, group_id, model, success_requests,
@@ -170,16 +208,15 @@ INSERT INTO channel_monitor_v2_metrics_1m (
   ttft_sum_ms, ttft_count, duration_sum_ms, duration_count, computed_at
 )
 SELECT date_trunc('minute', ul.created_at), %s, COALESCE(ul.group_id, 0), %s,
-       COUNT(DISTINCT COALESCE(NULLIF(ul.request_id, ''), 'usage:' || ul.id::text))
-         FILTER (WHERE COALESCE(ul.request_type, 0) NOT IN (4, 6) AND ` + usageLogSuccessFilterUL + `),
-       COALESCE(SUM(ul.input_tokens) FILTER (WHERE ` + usageLogSuccessFilterUL + `), 0),
-       COALESCE(SUM(ul.output_tokens) FILTER (WHERE ` + usageLogSuccessFilterUL + `), 0),
-       COALESCE(SUM(ul.cache_creation_tokens) FILTER (WHERE ` + usageLogSuccessFilterUL + `), 0),
-       COALESCE(SUM(ul.cache_read_tokens) FILTER (WHERE ` + usageLogSuccessFilterUL + `), 0),
-       COALESCE(SUM(ul.first_token_ms) FILTER (WHERE ul.first_token_ms IS NOT NULL AND ` + usageLogSuccessFilterUL + `), 0),
-       COUNT(ul.first_token_ms) FILTER (WHERE ` + usageLogSuccessFilterUL + `),
-       COALESCE(SUM(ul.duration_ms) FILTER (WHERE ul.duration_ms IS NOT NULL AND ` + usageLogSuccessFilterUL + `), 0),
-       COUNT(ul.duration_ms) FILTER (WHERE ` + usageLogSuccessFilterUL + `), NOW()
+       COUNT(*) FILTER (WHERE ` + channelMonitorV2SuccessfulUsageSQL + `),
+       COALESCE(SUM(ul.input_tokens) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), 0),
+       COALESCE(SUM(ul.output_tokens) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), 0),
+       COALESCE(SUM(ul.cache_creation_tokens) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), 0),
+       COALESCE(SUM(ul.cache_read_tokens) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), 0),
+       COALESCE(SUM(ul.first_token_ms) FILTER (WHERE ul.first_token_ms IS NOT NULL AND ` + channelMonitorV2RecordedUsageSQL + `), 0),
+       COUNT(ul.first_token_ms) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `),
+       COALESCE(SUM(ul.duration_ms) FILTER (WHERE ul.duration_ms IS NOT NULL AND ` + channelMonitorV2RecordedUsageSQL + `), 0),
+       COUNT(ul.duration_ms) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), NOW()
 FROM usage_logs ul
 LEFT JOIN groups g ON g.id = ul.group_id
 LEFT JOIN accounts a ON a.id = ul.account_id
@@ -193,16 +230,15 @@ INSERT INTO channel_monitor_v2_user_metrics_1m (
   ttft_sum_ms, ttft_count, duration_sum_ms, duration_count, computed_at
 )
 SELECT date_trunc('minute', ul.created_at), %s, COALESCE(ul.group_id, 0), %s, ul.user_id,
-       COUNT(DISTINCT COALESCE(NULLIF(ul.request_id, ''), 'usage:' || ul.id::text))
-         FILTER (WHERE COALESCE(ul.request_type, 0) NOT IN (4, 6) AND ` + usageLogSuccessFilterUL + `),
-       COALESCE(SUM(ul.input_tokens) FILTER (WHERE ` + usageLogSuccessFilterUL + `), 0),
-       COALESCE(SUM(ul.output_tokens) FILTER (WHERE ` + usageLogSuccessFilterUL + `), 0),
-       COALESCE(SUM(ul.cache_creation_tokens) FILTER (WHERE ` + usageLogSuccessFilterUL + `), 0),
-       COALESCE(SUM(ul.cache_read_tokens) FILTER (WHERE ` + usageLogSuccessFilterUL + `), 0),
-       COALESCE(SUM(ul.first_token_ms) FILTER (WHERE ul.first_token_ms IS NOT NULL AND ` + usageLogSuccessFilterUL + `), 0),
-       COUNT(ul.first_token_ms) FILTER (WHERE ` + usageLogSuccessFilterUL + `),
-       COALESCE(SUM(ul.duration_ms) FILTER (WHERE ul.duration_ms IS NOT NULL AND ` + usageLogSuccessFilterUL + `), 0),
-       COUNT(ul.duration_ms) FILTER (WHERE ` + usageLogSuccessFilterUL + `), NOW()
+       COUNT(*) FILTER (WHERE ` + channelMonitorV2SuccessfulUsageSQL + `),
+       COALESCE(SUM(ul.input_tokens) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), 0),
+       COALESCE(SUM(ul.output_tokens) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), 0),
+       COALESCE(SUM(ul.cache_creation_tokens) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), 0),
+       COALESCE(SUM(ul.cache_read_tokens) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), 0),
+       COALESCE(SUM(ul.first_token_ms) FILTER (WHERE ul.first_token_ms IS NOT NULL AND ` + channelMonitorV2RecordedUsageSQL + `), 0),
+       COUNT(ul.first_token_ms) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `),
+       COALESCE(SUM(ul.duration_ms) FILTER (WHERE ul.duration_ms IS NOT NULL AND ` + channelMonitorV2RecordedUsageSQL + `), 0),
+       COUNT(ul.duration_ms) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), NOW()
 FROM usage_logs ul
 LEFT JOIN groups g ON g.id = ul.group_id
 LEFT JOIN accounts a ON a.id = ul.account_id
@@ -222,7 +258,7 @@ CROSS JOIN LATERAL (VALUES (0::bigint), (ul.user_id)) audience(user_id)
 CROSS JOIN LATERAL (VALUES ('ttft'::text, ul.first_token_ms), ('duration'::text, ul.duration_ms)) latency(metric, value_ms)
 WHERE ul.created_at >= $1 AND ul.created_at < $2
   AND audience.user_id IS NOT NULL AND latency.value_ms IS NOT NULL AND latency.value_ms >= 0
-  AND ` + usageLogSuccessFilterUL + `
+  AND ` + channelMonitorV2RecordedUsageSQL + `
 GROUP BY 1, 2, 3, 4, 5, 6, 7`
 
 func channelMonitorV2HistogramBoundSQL(column string) string {
@@ -238,16 +274,33 @@ WHEN ` + column + ` <= 300000 THEN 300000 WHEN ` + column + ` <= 600000 THEN 600
 ELSE 2147483647 END`
 }
 
-// Error dedup lookback: request_id branch is bounded by chunk start minus 90
-// minutes so candidate_ids never forces a full-history scan of ops_error_logs.
+// All reads of terminal failures use the same request identity. The gateway
+// generates client_request_id per HTTP request. request_id may come from the
+// caller; only use it for legacy Ops-to-Ops deduplication within its scope.
+const channelMonitorV2FinalErrorSQL = `
+    NOT current_error.is_count_tokens
+    AND (current_error.status_code >= 400 OR current_error.error_type = 'cyber_policy')
+    AND NOT EXISTS (
+      SELECT 1 FROM ops_error_logs newer
+      -- WS identifiers describe the connection, even when both are present.
+      WHERE current_error.request_type IS DISTINCT FROM 3 AND newer.request_type IS DISTINCT FROM 3
+        AND (newer.created_at, newer.id) > (current_error.created_at, current_error.id)
+        AND newer.created_at <= current_error.created_at + INTERVAL '90 minutes'
+        AND newer.api_key_id IS NOT DISTINCT FROM current_error.api_key_id
+        AND newer.group_id IS NOT DISTINCT FROM current_error.group_id
+        AND (
+          (NULLIF(current_error.client_request_id, '') IS NOT NULL
+            AND newer.client_request_id = current_error.client_request_id)
+          -- Keep the legacy index probe empty when this request has a trusted ID.
+          OR (NULLIF(newer.client_request_id, '') IS NULL AND newer.request_id = CASE
+            WHEN NULLIF(current_error.client_request_id, '') IS NULL THEN NULLIF(current_error.request_id, '') END)
+        )
+        AND NOT newer.is_count_tokens AND (newer.status_code >= 400 OR newer.error_type = 'cyber_policy')
+    )`
+
 const channelMonitorV2ErrorAggregationSQL = `
 WITH dedup AS (
-  WITH candidate_ids AS MATERIALIZED (
-    SELECT DISTINCT request_id
-    FROM ops_error_logs
-    WHERE created_at >= $1 AND created_at < $2 AND NULLIF(request_id, '') IS NOT NULL
-  )
-  SELECT DISTINCT ON (COALESCE(NULLIF(current_error.request_id, ''), 'error:' || current_error.id::text))
+  SELECT
     date_trunc('minute', current_error.created_at) AS bucket_start,
     -- Composite groups are a routing layer: resolve the concrete account
     -- platform (mirrors usageLogEffectivePlatformExpr on the usage side) so
@@ -269,17 +322,8 @@ WITH dedup AS (
   FROM ops_error_logs current_error
   LEFT JOIN groups g ON g.id = current_error.group_id
   LEFT JOIN accounts a ON a.id = current_error.account_id
-  WHERE (
-      (NULLIF(current_error.request_id, '') IS NULL AND current_error.created_at >= $1 AND current_error.created_at < $2)
-      OR (
-        current_error.request_id IN (SELECT request_id FROM candidate_ids)
-        AND current_error.created_at >= $1 - INTERVAL '90 minutes'
-        AND current_error.created_at < $2
-      )
-    )
-    AND NOT current_error.is_count_tokens
-    AND (COALESCE(current_error.status_code, 0) >= 400 OR current_error.error_type = 'cyber_policy')
-  ORDER BY COALESCE(NULLIF(current_error.request_id, ''), 'error:' || current_error.id::text), current_error.created_at DESC, current_error.id DESC
+  WHERE current_error.created_at >= $1 AND current_error.created_at < $2
+    AND ` + channelMonitorV2FinalErrorSQL + `
 ), classified AS (
   SELECT *, CASE
     -- Keep in lockstep with service.ClassifyChannelMonitorV2Error needles.

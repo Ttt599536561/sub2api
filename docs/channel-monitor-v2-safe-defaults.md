@@ -20,6 +20,12 @@
 | Backfill | Unified hard gates + adaptive soft gates (same rules, different observed load). |
 | Optional profile knob | **Not in this change** (YAGNI). |
 
+## Optional low-traffic monitoring (2026-12-03 local acceptance)
+
+The V2 low-traffic policy starts disabled, with an empty publication list. Enabling it lets signed-in users view summaries for the active groups an administrator publishes. The user-facing V2 page shows only cards. Bookmarks to the former detail view open cards for the selected time range. Error details and model rankings keep their existing viewer permissions. The separate V2 probe worker checks real traffic per group, and shares a budget of 100 model dispatches per Asia/Shanghai calendar day across replicas.
+
+To try this policy locally, follow the [acceptance steps](../tasks/prd-channel-monitor-v2-low-traffic.md#本机验收). The [project handoff](HANDOFF.md#2026-12-03-渠道监控-v2-复审入口) records the build and how to sign in.
+
 ## Mode defaults
 
 - Migration `195_channel_monitor_mode.sql`: insert `'v1'` when key missing.
@@ -45,10 +51,11 @@
 - Failure/timeout: halve chunk; exponential backoff on wait (cap 10m).
 - Progressive UI: show whatever is covered; bootstrap banner vs 30d product window.
 
-### Error dedup
+### Error deduplication
 
-- Bound the `request_id IN candidate_ids` branch with  
-  `created_at >= $1 - INTERVAL '90 minutes' AND created_at < $2`.
+The aggregation scans terminal errors in the requested time range. For each error it checks for a later terminal record for the same request, API key and group within 90 minutes. HTTP requests use the gateway-generated correlation ID. Each recorded WebSocket turn failure counts separately because its correlation fields identify the connection. Legacy records without a gateway correlation ID use their scoped request ID when present.
+
+For synchronous and streaming HTTP requests, a terminal error matched by gateway correlation ID, API key, group and request mode contributes one failed request in its own minute. The corresponding usage still contributes observed tokens and latency, including requests priced at zero. Historical rows without a reliable cross-table identity retain their existing attribution. Recomputed buckets use these rules.
 
 ## Out of scope
 

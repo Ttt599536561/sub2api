@@ -1,23 +1,25 @@
 import type {
-  HealthState,
+  SummaryHealth,
   MonitorCoverage,
   MonitorDimensions,
+  MonitorGroupSummary,
   MonitorMatrixBucket,
   MonitorMatrixRow,
   MonitorMetric,
   MonitorRange,
+  MonitorSummaryMetrics,
 } from '@/api/channelMonitorV2'
 import type { Group } from '@/types'
 import { isTtftUnavailable } from '../monitorFormat'
 
-export type CardHealth = HealthState | 'no-data'
+export type CardHealth = SummaryHealth
 
 export interface MonitorBarData {
   id: string
   start: string
   end: string
   health: CardHealth
-  metrics: MonitorMetric | null
+  metrics: MonitorSummaryMetrics | null
 }
 
 export interface MonitorCardData {
@@ -28,10 +30,9 @@ export interface MonitorCardData {
   provider: string
   providerLabel: string
   rateMultiplier: number | null
-  hasTraffic: boolean
   health: CardHealth
   metricHealth: { availability: CardHealth; cache: CardHealth; ttft: CardHealth }
-  metrics: MonitorMetric | null
+  metrics: MonitorSummaryMetrics | null
   bars: MonitorBarData[]
 }
 
@@ -78,6 +79,10 @@ function validBuckets(row: MonitorMatrixRow | undefined, window: CoverageWindow 
   })
 }
 
+function cardMetrics(metric: MonitorMetric): MonitorSummaryMetrics {
+  return { cache_rate: metric.cache_rate, availability: 1 - metric.error_rate, ttft_p50_ms: metric.ttft.p50_ms }
+}
+
 function buildBars(buckets: MonitorMatrixBucket[], window: CoverageWindow | null, range: MonitorRange): MonitorBarData[] {
   if (!window) return []
   const { start, end, step } = window
@@ -95,7 +100,7 @@ function buildBars(buckets: MonitorMatrixBucket[], window: CoverageWindow | null
       start: slotStart,
       end: new Date(Math.min(end, (index + 1) * step)).toISOString(),
       health: bucket ? bucket.health.overall : 'no-data',
-      metrics: bucket?.metrics ?? null,
+      metrics: bucket ? cardMetrics(bucket.metrics) : null,
     })
   }
   return bars
@@ -127,6 +132,32 @@ function compareCard(a: MonitorCardData, b: MonitorCardData): number {
     a.id.localeCompare(b.id)
 }
 
+function displayRate(rate: number | undefined, available: boolean) {
+  return available && typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 ? rate : null
+}
+
+export function buildPublishedCards(items: MonitorGroupSummary[], pricing: Pick<BuildCardsInput, 'groups' | 'userRates' | 'ratesAvailable'>): MonitorCardData[] {
+  const groups = new Map(pricing.groups.map(group => [group.id, group]))
+  return items.map(item => {
+    const group = groups.get(item.group_id)
+    const platform = item.platform.trim().toLowerCase()
+    const provider = ALIASES[platform] ?? platform
+    return {
+      id: String(item.group_id),
+      groupId: item.group_id,
+      name: group?.name?.trim() || item.name,
+      providerLabel: PROVIDERS[provider] ?? item.platform,
+      platform,
+      provider,
+      rateMultiplier: group ? displayRate(pricing.userRates[group.id] ?? group.rate_multiplier, pricing.ratesAvailable) : null,
+      metrics: item.metrics,
+      health: item.health,
+      metricHealth: item.metric_health,
+      bars: item.buckets.map(({ start, end, health, ...metrics }) => ({ id: start, start, end, health, metrics })),
+    }
+  })
+}
+
 export function buildCards(input: BuildCardsInput): MonitorCardData[] {
   const groups = new Map(input.groups.map(group => [group.id, group]))
   const dimensions = new Map(input.dimensionGroups.map(group => [group.id, group]))
@@ -151,7 +182,6 @@ export function buildCards(input: BuildCardsInput): MonitorCardData[] {
     const buckets = validBuckets(row, window)
     const hasTraffic = buckets.length > 0 || hasMetricFlow(row?.metrics)
     const rate = groupId == null ? undefined : input.userRates[groupId] ?? group?.rate_multiplier
-    const rateMultiplier = input.ratesAvailable && typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 ? rate : null
     return {
       id: [rawPlatform.trim(), groupId ?? '', row?.model ?? ''].join(':'),
       groupId,
@@ -159,15 +189,14 @@ export function buildCards(input: BuildCardsInput): MonitorCardData[] {
       platform,
       provider,
       providerLabel: PROVIDERS[provider] ?? rawPlatform.trim(),
-      rateMultiplier,
-      hasTraffic,
+      rateMultiplier: displayRate(rate, input.ratesAvailable),
       health: hasTraffic && row ? row.health.overall : 'no-data',
       metricHealth: {
         availability: hasTraffic && row ? row.health.error_rate : 'no-data',
         cache: hasTraffic && row ? row.health.cache ?? 'unknown' : 'no-data',
         ttft: hasTraffic && row ? (isTtftUnavailable(row.metrics.ttft) ? 'unknown' : row.health.ttft) : 'no-data',
       },
-      metrics: row?.metrics ?? null,
+      metrics: hasTraffic && row ? cardMetrics(row.metrics) : null,
       bars: buildBars(buckets, window, input.range),
     } satisfies MonitorCardData
   }).sort(compareCard)

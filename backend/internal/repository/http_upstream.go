@@ -218,15 +218,24 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	// 执行请求
 	client := s.httpClientForUpstreamRequest(entry.client, req)
 	client = httpClientWithGrokAccessDeniedFallback(client)
+	if err := service.MarkMonitorProbeDispatched(req.Context()); err != nil {
+		atomic.AddInt64(&entry.inFlight, -1)
+		return nil, err
+	}
 	resp, err := doUpstreamRequest(client, req, s.upstreamDrainTimeout())
+	isProbe := service.MonitorProbeWasDispatched(req.Context())
 	if err != nil {
-		s.recordOpenAIHTTP2Failure(profile, entry.protocolMode, entry.proxyKey, err)
+		if !isProbe {
+			s.recordOpenAIHTTP2Failure(profile, entry.protocolMode, entry.proxyKey, err)
+		}
 		// 请求失败，立即减少计数
 		atomic.AddInt64(&entry.inFlight, -1)
 		atomic.StoreInt64(&entry.lastUsed, time.Now().UnixNano())
 		return nil, err
 	}
-	s.recordOpenAIHTTP2Success(profile, entry.protocolMode, entry.proxyKey)
+	if !isProbe {
+		s.recordOpenAIHTTP2Success(profile, entry.protocolMode, entry.proxyKey)
+	}
 
 	// 包装响应体，在关闭时自动减少计数并更新时间戳
 	// 这确保了流式响应（如 SSE）在完全读取前不会被淘汰
@@ -279,6 +288,10 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 
 	client := s.httpClientForUpstreamRequest(entry.client, req)
 	client = httpClientWithGrokAccessDeniedFallback(client)
+	if err := service.MarkMonitorProbeDispatched(req.Context()); err != nil {
+		atomic.AddInt64(&entry.inFlight, -1)
+		return nil, err
+	}
 	resp, err := doUpstreamRequest(client, req, s.upstreamDrainTimeout())
 	if err != nil {
 		atomic.AddInt64(&entry.inFlight, -1)
@@ -310,10 +323,24 @@ func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeouts ...
 		drainTimeout = drainTimeouts[0]
 	}
 	ctx, cancel := pkghttputil.NewUpstreamAttemptContext(req.Context(), drainTimeout)
-	resp, err := servertiming.Do(client, req.WithContext(ctx))
+	req = req.WithContext(ctx)
+	isProbe := service.MonitorProbeWasDispatched(ctx)
+	if isProbe {
+		// A request with GetBody can be retried inside net/http, including
+		// after an HTTP/2 REFUSED_STREAM. Each probe has one upstream attempt.
+		req.GetBody = nil
+	}
+	resp, err := servertiming.Do(client, req)
 	if err != nil {
 		cancel()
 		return resp, err
+	}
+	if isProbe && resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
+		// Some adapters buffer the body and write their own success status.
+		// Stop at the real status so a redirect cannot be reported as success.
+		cancel()
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("monitor probe upstream returned redirect status %d", resp.StatusCode)
 	}
 	decompressResponseBody(resp)
 	resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
@@ -404,7 +431,7 @@ func httpClientWithGrokAccessDeniedFallback(client *http.Client) *http.Client {
 
 func (t *grokAccessDeniedFallbackTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.base.RoundTrip(req)
-	if err != nil || !isGrokCLIAccessDeniedFallbackCandidate(req, resp) {
+	if err != nil || service.MonitorProbeWasDispatched(req.Context()) || !isGrokCLIAccessDeniedFallbackCandidate(req, resp) {
 		return resp, err
 	}
 

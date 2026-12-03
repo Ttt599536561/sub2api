@@ -17,7 +17,7 @@
       <button
         type="button"
         class="btn btn-primary"
-        :disabled="saving || !dirty"
+        :disabled="saving || !dirty || !lowTrafficValid"
         @click="save"
       >
         <Icon name="check" size="sm" />
@@ -177,6 +177,95 @@
 
       <div class="card overflow-hidden !rounded-3xl !border-0 shadow-sm ring-1 ring-gray-900/5 dark:!bg-dark-800 dark:ring-dark-700">
         <div class="card-header !py-3">
+          <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('channelMonitorV2.settings.lowTrafficTitle') }}</h3>
+          <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">{{ t('channelMonitorV2.settings.lowTrafficHint') }}</p>
+        </div>
+        <div class="space-y-4 px-5 py-4">
+          <div class="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <strong class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('channelMonitorV2.settings.lowTrafficEnabled') }}</strong>
+              <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">{{ t('channelMonitorV2.settings.lowTrafficEnabledHint') }}</p>
+            </div>
+            <Toggle
+              :model-value="Boolean(draft.low_traffic_display?.enabled)"
+              data-testid="low-traffic-toggle"
+              :disabled="saving"
+              @update:model-value="setLowTrafficEnabled"
+            />
+          </div>
+          <template v-if="draft.low_traffic_display?.enabled">
+            <label class="block max-w-sm">
+              <span class="input-label">{{ t('channelMonitorV2.settings.minimumRealRequests') }}</span>
+              <input
+                name="minimum_real_requests"
+                class="input"
+                type="number"
+                min="1"
+                step="1"
+                :value="draft.low_traffic_display.minimum_real_requests"
+                :disabled="saving"
+                @input="setMinimumRealRequests"
+              />
+            </label>
+            <p class="rounded-xl bg-blue-50 px-3 py-2 text-xs text-blue-800 dark:bg-blue-900/20 dark:text-blue-200">
+              {{ t('channelMonitorV2.settings.probeBudgetHint') }}
+            </p>
+            <div>
+              <h4 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('channelMonitorV2.settings.publishedGroups') }}</h4>
+              <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">{{ t('channelMonitorV2.settings.publishedGroupsHint') }}</p>
+              <div class="mt-3 space-y-3">
+                <div
+                  v-for="group in publishableGroups"
+                  :key="group.id"
+                  class="rounded-2xl border border-gray-200 p-3 dark:border-dark-600"
+                >
+                  <label class="flex cursor-pointer items-center gap-3 text-sm">
+                    <input
+                      :data-publish-group="group.id"
+                      type="checkbox"
+                      class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500/40"
+                      :checked="Boolean(publishedGroup(group.id))"
+                      :disabled="saving"
+                      @change="togglePublishedGroup(group.id, $event)"
+                    />
+                    <span class="min-w-0 flex-1 font-medium text-gray-800 dark:text-gray-100">{{ group.name }}</span>
+                    <small class="shrink-0 text-xs text-gray-400">{{ platformLabel(group.platform) }} · #{{ group.id }}</small>
+                  </label>
+                  <div v-if="publishedGroup(group.id)" class="mt-3 grid grid-cols-1 gap-3 border-t border-gray-100 pt-3 dark:border-dark-700 sm:grid-cols-2 lg:grid-cols-3">
+                    <label class="block">
+                      <span class="input-label">{{ t('channelMonitorV2.settings.probesPerRound') }}</span>
+                      <input name="probes_per_round" class="input" type="number" min="1" max="60" step="1" :value="publishedGroup(group.id)?.probes_per_round" :disabled="saving" @input="setPublishedInteger(group.id, 'probes_per_round', $event)" />
+                    </label>
+                    <label class="block">
+                      <span class="input-label">{{ t('channelMonitorV2.settings.cacheMin') }}</span>
+                      <input name="cache_min" class="input" type="number" min="0" max="100" step="0.1" :value="(publishedGroup(group.id)?.cache_min_tenths ?? 0) / 10" :disabled="saving" @input="setCacheRange(group.id, 'cache_min_tenths', $event)" />
+                    </label>
+                    <label class="block">
+                      <span class="input-label">{{ t('channelMonitorV2.settings.cacheMax') }}</span>
+                      <input name="cache_max" class="input" type="number" min="0" max="100" step="0.1" :value="(publishedGroup(group.id)?.cache_max_tenths ?? 0) / 10" :disabled="saving" @input="setCacheRange(group.id, 'cache_max_tenths', $event)" />
+                    </label>
+                    <label class="block">
+                      <span class="input-label">{{ t('channelMonitorV2.settings.ttftMin') }}</span>
+                      <input name="ttft_min" class="input" type="number" min="0" max="2147483647" step="1" :value="publishedGroup(group.id)?.ttft_min_ms" :disabled="saving" @input="setPublishedInteger(group.id, 'ttft_min_ms', $event)" />
+                    </label>
+                    <label class="block">
+                      <span class="input-label">{{ t('channelMonitorV2.settings.ttftMax') }}</span>
+                      <input name="ttft_max" class="input" type="number" min="0" max="2147483647" step="1" :value="publishedGroup(group.id)?.ttft_max_ms" :disabled="saving" @input="setPublishedInteger(group.id, 'ttft_max_ms', $event)" />
+                    </label>
+                    <label class="block sm:col-span-2 lg:col-span-1">
+                      <span class="input-label">{{ t('channelMonitorV2.settings.probeModel') }}</span>
+                      <input name="probe_model" class="input" type="text" :value="publishedGroup(group.id)?.probe_model" :disabled="saving" @input="setProbeModel(group.id, $event)" />
+                    </label>
+                  </div>
+                </div>
+                <p v-if="publishableGroups.length === 0" class="empty-state py-6 text-sm text-gray-400">{{ t('channelMonitorV2.settings.publishableGroupsEmpty') }}</p>
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
+      <div class="card overflow-hidden !rounded-3xl !border-0 shadow-sm ring-1 ring-gray-900/5 dark:!bg-dark-800 dark:ring-dark-700">
+        <div class="card-header !py-3">
           <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('channelMonitorV2.settings.errorsTitle') }}</h3>
           <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">
             {{ t('channelMonitorV2.settings.errorsHint') }}
@@ -293,6 +382,7 @@ import {
   updateConfig,
   MONITOR_ERROR_CATEGORIES,
   type MonitorConfig,
+  type MonitorPublishedGroup,
 } from '@/api/channelMonitorV2'
 import { adminAPI } from '@/api/admin'
 import type { AdminGroup } from '@/types'
@@ -302,8 +392,49 @@ const appStore = useAppStore()
 const loading = ref(true)
 const saving = ref(false)
 const draft = ref<MonitorConfig | null>(null)
-const original = ref('')
+const original = ref<MonitorConfig | null>(null)
 const groups = ref<AdminGroup[]>([])
+const monitoredGroups = computed(() => {
+  const scope = draft.value?.group_ids
+  if (!scope) return []
+  return groups.value.filter((group) => group.status === 'active' && (scope.length === 0 || scope.includes(group.id)))
+})
+const publishableGroups = computed(() => {
+  if (!draft.value) return []
+  const platforms = new Set(draft.value.platforms.filter((platform) => platform.enabled).map((platform) => platform.platform))
+  // Keep existing entries editable if their provider has since been disabled.
+  const published = new Set(draft.value.low_traffic_display?.published_groups.map((group) => group.group_id))
+  return monitoredGroups.value.filter((group) => published.has(group.id) ||
+    platforms.has(group.platform) || (group.platform === 'composite' && platforms.size > 0))
+})
+const policyToSave = computed(() => {
+  const config = draft.value
+  const policy = config?.low_traffic_display
+  // Omitting an unchanged policy keeps saved selections outside the current directory or scope.
+  if (!config || !policy || JSON.stringify(policy) === JSON.stringify(original.value?.low_traffic_display)) return undefined
+  const scope = config.group_ids
+  const allowed = new Set(groups.value.filter((group) =>
+    (!policy.enabled || group.status === 'active') && (scope.length === 0 || scope.includes(group.id))
+  ).map((group) => group.id))
+  return {
+    ...policy,
+    published_groups: policy.published_groups.filter((group) => allowed.has(group.group_id)),
+  }
+})
+const lowTrafficValid = computed(() => {
+  const policy = policyToSave.value
+  if (!policy) return true
+  if (!Number.isSafeInteger(policy.minimum_real_requests) || policy.minimum_real_requests < 1) return false
+  return policy.published_groups.every((group) => {
+    const model = group.probe_model.trim()
+    return Number.isSafeInteger(group.probes_per_round) && group.probes_per_round >= 1 && group.probes_per_round <= 60 &&
+      Number.isSafeInteger(group.cache_min_tenths) && Number.isSafeInteger(group.cache_max_tenths) &&
+      group.cache_min_tenths >= 0 && group.cache_max_tenths <= 1000 && group.cache_min_tenths <= group.cache_max_tenths &&
+      Number.isSafeInteger(group.ttft_min_ms) && Number.isSafeInteger(group.ttft_max_ms) &&
+      group.ttft_min_ms >= 0 && group.ttft_max_ms <= 2147483647 && group.ttft_min_ms <= group.ttft_max_ms &&
+      model.length > 0 && [...model].length <= 256 && !/\p{Cc}/u.test(model)
+  })
+})
 const selectedPlatform = ref('')
 const availablePlatforms = computed(() =>
   CONCRETE_PLATFORM_OPTIONS.filter(
@@ -317,7 +448,7 @@ function addPlatform() {
   selectedPlatform.value = ''
 }
 
-const dirty = computed(() => (draft.value ? JSON.stringify(draft.value) !== original.value : false))
+const dirty = computed(() => (draft.value ? JSON.stringify(draft.value) !== JSON.stringify(original.value) : false))
 const namedModelCount = computed(
   () => draft.value?.platforms.filter((p) => p.enabled).reduce((sum, p) => sum + p.models.length, 0) || 0
 )
@@ -428,11 +559,98 @@ function platformLabel(value: string) {
   )[value] || value
 }
 
+function setLowTrafficEnabled(enabled: boolean) {
+  if (!draft.value) return
+  if (!draft.value.low_traffic_display) {
+    draft.value.low_traffic_display = {
+      enabled,
+      minimum_real_requests: draft.value.health_thresholds.minimum_sample,
+      published_groups: [],
+    }
+    return
+  }
+  const policy = draft.value.low_traffic_display
+  if (!enabled && !lowTrafficValid.value) {
+    const saved = original.value?.low_traffic_display
+    policy.minimum_real_requests = saved?.minimum_real_requests ?? draft.value.health_thresholds.minimum_sample
+    policy.published_groups = saved?.published_groups.map((group) => ({ ...group })) ?? []
+  }
+  policy.enabled = enabled
+}
+
+function publishedGroup(groupID: number): MonitorPublishedGroup | undefined {
+  return draft.value?.low_traffic_display?.published_groups.find((group) => group.group_id === groupID)
+}
+
+function togglePublishedGroup(groupID: number, event: Event) {
+  if (!draft.value) return
+  const checked = (event.target as HTMLInputElement).checked
+  if (!draft.value.low_traffic_display) setLowTrafficEnabled(true)
+  const policy = draft.value.low_traffic_display!
+  if (checked && !publishedGroup(groupID)) {
+    policy.published_groups.push({
+      group_id: groupID,
+      probes_per_round: 1,
+      cache_min_tenths: 800,
+      cache_max_tenths: 900,
+      ttft_min_ms: 200,
+      ttft_max_ms: 800,
+      probe_model: '',
+    })
+  } else if (!checked) {
+    policy.published_groups = policy.published_groups.filter((group) => group.group_id !== groupID)
+  }
+}
+
+function numericInput(event: Event): number {
+  const raw = (event.target as HTMLInputElement).value.trim()
+  return raw === '' ? Number.NaN : Number(raw)
+}
+
+function setMinimumRealRequests(event: Event) {
+  if (draft.value?.low_traffic_display) draft.value.low_traffic_display.minimum_real_requests = numericInput(event)
+}
+
+function setPublishedInteger(groupID: number, key: 'probes_per_round' | 'ttft_min_ms' | 'ttft_max_ms', event: Event) {
+  const group = publishedGroup(groupID)
+  if (!group) return
+  const value = numericInput(event)
+  group[key] = Number.isSafeInteger(value) ? value : Number.NaN
+}
+
+function setCacheRange(groupID: number, key: 'cache_min_tenths' | 'cache_max_tenths', event: Event) {
+  const group = publishedGroup(groupID)
+  if (!group) return
+  const scaled = numericInput(event) * 10
+  group[key] = Number.isFinite(scaled) && Math.abs(Math.round(scaled) - scaled) < 1e-8 ? Math.round(scaled) : Number.NaN
+}
+
+function setProbeModel(groupID: number, event: Event) {
+  const group = publishedGroup(groupID)
+  if (group) group.probe_model = (event.target as HTMLInputElement).value
+}
 function normalizeConfig(value: MonitorConfig): MonitorConfig {
   const ignored = value.ignored_error_categories
+  const healthThresholds = { ...defaultThresholds, ...(value.health_thresholds || {}) }
+  const lowTraffic = value.low_traffic_display
+    ? {
+        ...value.low_traffic_display,
+        minimum_real_requests: value.low_traffic_display.minimum_real_requests || healthThresholds.minimum_sample,
+        published_groups: (value.low_traffic_display.published_groups ?? []).map((group) => ({
+          ...group,
+          probes_per_round: group.probes_per_round || 1,
+          cache_min_tenths: group.cache_min_tenths ?? 800,
+          cache_max_tenths: group.cache_max_tenths ?? 900,
+          ttft_min_ms: group.ttft_min_ms ?? 200,
+          ttft_max_ms: group.ttft_max_ms ?? 800,
+          probe_model: group.probe_model ?? '',
+        })),
+      }
+    : value.low_traffic_display
   return {
     ...value,
-    health_thresholds: { ...defaultThresholds, ...(value.health_thresholds || {}) },
+    health_thresholds: healthThresholds,
+    ...(lowTraffic === undefined ? {} : { low_traffic_display: lowTraffic }),
     // Preserve explicit empty arrays from the server (operator cleared all).
     ignored_error_categories: [
       ...(ignored == null ? [...defaultIgnoredErrorCategories] : ignored),
@@ -444,10 +662,10 @@ async function load() {
   loading.value = true
   try {
     const [value, groupRows] = await Promise.all([getConfig(), adminAPI.groups.getAllIncludingInactive()])
+    groups.value = groupRows
     const normalized = normalizeConfig(value)
     draft.value = structuredClone(normalized)
-    groups.value = groupRows
-    original.value = JSON.stringify(normalized)
+    original.value = normalized
   } catch (error) {
     appStore.showError(extractApiErrorMessage(error, t('channelMonitorV2.settings.loadFailed')))
   } finally {
@@ -456,14 +674,17 @@ async function load() {
 }
 
 async function save() {
-  if (!draft.value) return
+  if (!draft.value || saving.value || !lowTrafficValid.value) return
   saving.value = true
   try {
     const payload = normalizeConfig(draft.value)
+    const policy = policyToSave.value
+    if (policy) payload.low_traffic_display = policy
+    else delete payload.low_traffic_display
     const value = await updateConfig(payload)
     const normalized = normalizeConfig(value)
     draft.value = structuredClone(normalized)
-    original.value = JSON.stringify(normalized)
+    original.value = normalized
     appStore.showSuccess(t('channelMonitorV2.settings.saveSuccess'))
   } catch (error) {
     appStore.showError(extractApiErrorMessage(error, t('channelMonitorV2.settings.saveFailed')))
