@@ -487,6 +487,12 @@ func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter servi
 				continue
 			}
 			bucketMetrics := acc.buckets[bucketKey].metric(filter.Bucket.Minutes(), admin)
+			// Aggregation can leave an empty fact for a usage-log placeholder.
+			// Only observed requests or measurements belong on the timeline.
+			if bucketMetrics.RequestCount == 0 && bucketMetrics.TokenCount == 0 &&
+				bucketMetrics.TTFT.SampleCount == 0 && bucketMetrics.Duration.SampleCount == 0 {
+				continue
+			}
 			applyIgnoredErrors(&bucketMetrics, ignoredByDimBucket[key][bucketKey])
 			row.Buckets = append(row.Buckets, service.ChannelMonitorV2TrendPoint{BucketStart: bucketStart, Metrics: bucketMetrics, Health: service.ChannelMonitorV2HealthForWithThresholds(bucketMetrics, cfg.HealthThresholds)})
 		}
@@ -1359,6 +1365,7 @@ func (a *metricAccumulator) metric(minutes float64, admin bool) service.ChannelM
 	}
 	if denom > 0 {
 		m.CacheRate = float64(a.cacheRead) / float64(denom)
+		m.CacheRateAvailable = true
 	}
 	if admin {
 		affected, attempts := a.upstreamAffected, a.upstreamAttempts

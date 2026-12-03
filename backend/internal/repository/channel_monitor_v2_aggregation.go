@@ -26,6 +26,10 @@ const channelMonitorV2RecordedUsageSQL = `(ul.actual_cost > 0 OR (
   )
 ))`
 
+// A policy rejection (type 4) can carry upstream token counts even at zero
+// price. Include those counters without counting a success or a latency sample.
+const channelMonitorV2MeteredTokensSQL = `(ul.request_type = 4 OR ` + channelMonitorV2RecordedUsageSQL + `)`
+
 // A terminal HTTP error and its separately metered usage describe one
 // request. Keep token and latency observations, counting only the error in the
 // denominator. Gateway HTTP routes use client:<server-generated correlation ID>.
@@ -209,10 +213,10 @@ INSERT INTO channel_monitor_v2_metrics_1m (
 )
 SELECT date_trunc('minute', ul.created_at), %s, COALESCE(ul.group_id, 0), %s,
        COUNT(*) FILTER (WHERE ` + channelMonitorV2SuccessfulUsageSQL + `),
-       COALESCE(SUM(ul.input_tokens) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), 0),
-       COALESCE(SUM(ul.output_tokens) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), 0),
-       COALESCE(SUM(ul.cache_creation_tokens) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), 0),
-       COALESCE(SUM(ul.cache_read_tokens) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), 0),
+       COALESCE(SUM(ul.input_tokens) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
+       COALESCE(SUM(ul.output_tokens) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
+       COALESCE(SUM(ul.cache_creation_tokens) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
+       COALESCE(SUM(ul.cache_read_tokens) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
        COALESCE(SUM(ul.first_token_ms) FILTER (WHERE ul.first_token_ms IS NOT NULL AND ` + channelMonitorV2RecordedUsageSQL + `), 0),
        COUNT(ul.first_token_ms) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `),
        COALESCE(SUM(ul.duration_ms) FILTER (WHERE ul.duration_ms IS NOT NULL AND ` + channelMonitorV2RecordedUsageSQL + `), 0),
@@ -231,10 +235,10 @@ INSERT INTO channel_monitor_v2_user_metrics_1m (
 )
 SELECT date_trunc('minute', ul.created_at), %s, COALESCE(ul.group_id, 0), %s, ul.user_id,
        COUNT(*) FILTER (WHERE ` + channelMonitorV2SuccessfulUsageSQL + `),
-       COALESCE(SUM(ul.input_tokens) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), 0),
-       COALESCE(SUM(ul.output_tokens) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), 0),
-       COALESCE(SUM(ul.cache_creation_tokens) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), 0),
-       COALESCE(SUM(ul.cache_read_tokens) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `), 0),
+       COALESCE(SUM(ul.input_tokens) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
+       COALESCE(SUM(ul.output_tokens) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
+       COALESCE(SUM(ul.cache_creation_tokens) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
+       COALESCE(SUM(ul.cache_read_tokens) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
        COALESCE(SUM(ul.first_token_ms) FILTER (WHERE ul.first_token_ms IS NOT NULL AND ` + channelMonitorV2RecordedUsageSQL + `), 0),
        COUNT(ul.first_token_ms) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `),
        COALESCE(SUM(ul.duration_ms) FILTER (WHERE ul.duration_ms IS NOT NULL AND ` + channelMonitorV2RecordedUsageSQL + `), 0),

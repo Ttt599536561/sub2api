@@ -265,7 +265,7 @@ VALUES
 WHERE group_id=$1 AND user_id=$2 AND bucket_start=$3`, groupID, userID, start).Scan(&userSuccess))
 	require.EqualValues(t, 3, userSuccess)
 	metrics, _, _ := summary.total.result(service.DefaultChannelMonitorV2HealthThresholds(), 3)
-	require.InDelta(t, 0.5, *metrics.CacheRate, 1e-10)
+	require.InDelta(t, 30.0/70.0, *metrics.CacheRate, 1e-10)
 	require.EqualValues(t, 500, *metrics.TTFTP50Ms)
 	require.EqualValues(t, 1, *metrics.Availability)
 }

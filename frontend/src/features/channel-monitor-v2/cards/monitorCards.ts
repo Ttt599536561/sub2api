@@ -79,7 +79,16 @@ function validBuckets(row: MonitorMatrixRow | undefined, window: CoverageWindow 
   })
 }
 
-function cardMetrics(metric: MonitorMetric, cacheRate: number | null = metric.cache_rate): MonitorSummaryMetrics {
+function bucketCacheRate(bucket?: MonitorMatrixBucket): number | null {
+  if (!bucket) return null
+  const metric = bucket.metrics
+  // Older servers redact token counts but keep a cache score when the rate was measured.
+  const available = metric.cache_rate_available ??
+    (metric.cache_rate_denominator > 0 || metric.cache_rate > 0 || bucket.health.cache_score != null)
+  return available ? metric.cache_rate : null
+}
+
+function cardMetrics(metric: MonitorMetric, cacheRate: number | null): MonitorSummaryMetrics {
   return { cache_rate: cacheRate, availability: 1 - metric.error_rate, ttft_p50_ms: metric.ttft.p50_ms }
 }
 
@@ -102,7 +111,7 @@ function buildBars(buckets: MonitorMatrixBucket[], window: CoverageWindow | null
       start: slotStart,
       end: new Date(Math.min(end, (index + 1) * step)).toISOString(),
       health: bucket ? bucket.health.overall : 'no-data',
-      metrics: bucket ? cardMetrics(bucket.metrics) : null,
+      metrics: bucket ? cardMetrics(bucket.metrics, bucketCacheRate(bucket)) : null,
     })
   }
   return { bars, latestBucket }
@@ -199,7 +208,7 @@ export function buildCards(input: BuildCardsInput): MonitorCardData[] {
         cache: latestBucket ? latestBucket.health.cache ?? 'unknown' : 'no-data',
         ttft: hasTraffic && row ? (isTtftUnavailable(row.metrics.ttft) ? 'unknown' : row.health.ttft) : 'no-data',
       },
-      metrics: hasTraffic && row ? cardMetrics(row.metrics, latestBucket?.metrics.cache_rate ?? null) : null,
+      metrics: hasTraffic && row ? cardMetrics(row.metrics, bucketCacheRate(latestBucket)) : null,
       bars,
     } satisfies MonitorCardData
   }).sort(compareCard)

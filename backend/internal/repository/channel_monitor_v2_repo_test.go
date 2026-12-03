@@ -73,6 +73,29 @@ func TestChannelMonitorV2HistogramPercentilesAreMergedFromCounts(t *testing.T) {
 	require.Equal(t, int64(1000), *lat.P95Ms)
 }
 
+func TestChannelMonitorV2CacheRateAvailability(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		usage     metricAccumulator
+		available bool
+		rate      float64
+	}{
+		{"no requests", metricAccumulator{}, false, 0},
+		{"failure without usage", metricAccumulator{errors: 1}, false, 0},
+		{"output only", metricAccumulator{output: 10}, false, 0},
+		{"uncached input", metricAccumulator{input: 10}, true, 0},
+		{"cache creation only", metricAccumulator{cacheCreation: 10}, true, 0},
+		{"cache read only", metricAccumulator{cacheRead: 10}, true, 1},
+		{"metered input with error", metricAccumulator{errors: 1, input: 1, cacheRead: 9}, true, .9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := tc.usage.metric(1, false)
+			require.Equal(t, tc.available, m.CacheRateAvailable)
+			require.Equal(t, tc.rate, m.CacheRate)
+		})
+	}
+}
+
 func TestChannelMonitorV2MetricIncludesSuccessRate(t *testing.T) {
 	acc := newMetricAccumulator()
 	acc.success, acc.errors = 80, 20

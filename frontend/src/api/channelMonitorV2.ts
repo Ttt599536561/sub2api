@@ -88,6 +88,8 @@ export interface MonitorMetric {
   /** True success ratio; error_rate can exclude configured ignored errors. */
   success_rate?: number
   cache_rate: number
+  /** Computed before input token counts are redacted. Absent on older servers. */
+  cache_rate_available?: boolean
   cache_rate_numerator: number
   cache_rate_denominator: number
   ttft: LatencyMetric

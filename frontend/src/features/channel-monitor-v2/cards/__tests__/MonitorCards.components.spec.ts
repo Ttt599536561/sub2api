@@ -129,11 +129,21 @@ describe('MonitorCards', () => {
     expect(await hoveredRate(latest)).toBe('Cache rate: ' + header.text())
   }
 
-  it.each([[0.9, '90.0%'], [0, '0.0%']] as const)('shows the latest real bucket cache rate %s in the header and on mouse hover', async (rate, expected) => {
+  it.each([
+    { case: 'measured cache hit', latest: { cache_rate_available: true, cache_rate: 0.9 }, expected: '90.0%' },
+    { case: '502 without input tokens', latest: { cache_rate_available: false, error_rate: 1 }, expected: '—' },
+    { case: 'ignored error without input tokens', latest: { cache_rate_available: false, error_rate: 0 }, expected: '—' },
+    { case: 'failed request with measured input and no hits', latest: { cache_rate_available: true, error_rate: 1 }, expected: '0.0%' },
+    { case: 'older server with a redacted zero', latest: {}, expected: '—' },
+    { case: 'older server with a scored zero hit rate', latest: {}, score: 0, expected: '0.0%' },
+    { case: 'explicitly unavailable rate with a score', latest: { cache_rate_available: false }, score: 0, expected: '—' },
+    { case: 'older server with a visible input count', latest: { cache_rate_denominator: 100 }, expected: '0.0%' },
+    { case: 'older server with a positive cache rate', latest: { cache_rate: 0.9 }, expected: '90.0%' },
+  ])('shows $expected on the card and on hover for a $case', async ({ latest, score, expected }) => {
     const items = buildCards({
       range: '90m', coverage, dimensionGroups: [], groups: [], userRates: {}, ratesAvailable: false,
       rows: [row({ buckets: [
-        { bucket_start: '2026-10-23T01:20:00Z', health, metrics: { ...metrics, cache_rate: rate } },
+        { bucket_start: '2026-10-23T01:20:00Z', health: { ...health, cache_score: score }, metrics: { ...zeroMetrics, ...latest } },
         { bucket_start: '2026-10-23T01:15:00Z', health, metrics: { ...metrics, cache_rate: 0.25 } },
       ] })],
     })
