@@ -80,10 +80,11 @@ func (e *summaryEvidence) accumulator() *metricAccumulator {
 }
 
 type summaryGroup struct {
-	info             channelMonitorV2GroupInfo
-	total            summaryEvidence
-	buckets          []summaryEvidence
-	latestRoundStart time.Time
+	info              channelMonitorV2GroupInfo
+	total             summaryEvidence
+	buckets           []summaryEvidence
+	latestRoundStart  time.Time
+	latestProbeStatus string
 }
 type summaryGroups map[int64]*summaryGroup
 
@@ -148,14 +149,27 @@ func (r *channelMonitorV2Repository) populateGroupSummaries(ctx context.Context,
 	if err := r.readSummaryProbes(ctx, f, asOf, activeIDs, groups); err != nil {
 		return err
 	}
+	if err := r.readLatestSummaryProbes(ctx, asOf, activeIDs, groups); err != nil {
+		return err
+	}
 	for _, id := range activeIDs {
 		g := groups[id]
 		m, h, signals := g.total.result(cfg.HealthThresholds, cfg.LowTrafficDisplay.MinimumRealRequests)
+		if g.total.input.Real.RequestCount == 0 {
+			switch g.latestProbeStatus {
+			case "success":
+				h = "healthy"
+			case "failure":
+				h = "critical"
+			default:
+				h = "no-data"
+			}
+		}
 		row := service.ChannelMonitorV2GroupSummary{GroupID: id, Name: g.info.name, Platform: g.info.platform, Metrics: m, Health: h, MetricHealth: signals, Buckets: make([]service.ChannelMonitorV2SummaryBucket, len(g.buckets))}
 		for i := range g.buckets {
 			at := f.Start.Add(time.Duration(i) * f.Bucket)
 			m, h, _ := g.buckets[i].result(cfg.HealthThresholds, cfg.LowTrafficDisplay.MinimumRealRequests)
-			row.Buckets[i] = service.ChannelMonitorV2SummaryBucket{Start: at, End: at.Add(f.Bucket), Health: h, ChannelMonitorV2SummaryMetrics: m}
+			row.Buckets[i] = service.ChannelMonitorV2SummaryBucket{Start: at, End: at.Add(f.Bucket), Health: g.buckets[i].input.BucketHealth(h), ChannelMonitorV2SummaryMetrics: m}
 		}
 		result.Items = append(result.Items, row)
 	}
@@ -281,7 +295,7 @@ func (r *channelMonitorV2Repository) readSummaryRounds(ctx context.Context, f se
 func (r *channelMonitorV2Repository) readSummaryProbes(ctx context.Context, f service.ChannelMonitorV2Filter, asOf time.Time, ids []int64, groups summaryGroups) error {
 	rows, err := r.readDB().QueryContext(ctx, `
  SELECT group_id,`+channelMonitorV2DateBinExpr("started_at")+`,COUNT(*) FILTER (WHERE status='success'),COUNT(*) FILTER (WHERE status='failure')
- FROM channel_monitor_v2_probe_attempts WHERE group_id=ANY($2) AND started_at >= $3 AND started_at < $4
+ FROM channel_monitor_v2_all_probe_attempts WHERE group_id=ANY($2) AND started_at >= $3 AND started_at < $4
  AND finished_at <= $5 AND status IN ('success','failure') GROUP BY 1,2`, fmt.Sprintf("%d seconds", int(f.Bucket.Seconds())), pq.Array(ids), f.Start, f.End, asOf)
 	if err != nil {
 		return err
@@ -294,6 +308,33 @@ func (r *channelMonitorV2Repository) readSummaryProbes(ctx context.Context, f se
 			return err
 		}
 		groups.forPeriod(id, at, f, func(p *summaryEvidence) { p.input.ProbeSuccess += success; p.input.ProbeFailure += failure })
+	}
+	return rows.Err()
+}
+
+// Snapshot visibility follows completion time. The latest observation is
+// ordered by start time so a slow earlier probe cannot override a newer one.
+func (r *channelMonitorV2Repository) readLatestSummaryProbes(ctx context.Context, asOf time.Time, ids []int64, groups summaryGroups) error {
+	const currentProbeLifetime = 90 * time.Minute
+	rows, err := r.readDB().QueryContext(ctx, `
+ SELECT g.id, latest.status FROM unnest($1::bigint[]) AS g(id)
+ CROSS JOIN LATERAL (
+   SELECT status FROM channel_monitor_v2_all_probe_attempts
+   WHERE group_id=g.id AND status IN ('success','failure') AND finished_at <= $2
+     AND started_at >= $3 AND started_at <= $2
+   ORDER BY started_at DESC, round_start DESC, ordinal DESC, source DESC LIMIT 1
+ ) latest`, pq.Array(ids), asOf, asOf.Add(-currentProbeLifetime))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id int64
+		var status string
+		if err := rows.Scan(&id, &status); err != nil {
+			return err
+		}
+		groups[id].latestProbeStatus = status
 	}
 	return rows.Err()
 }

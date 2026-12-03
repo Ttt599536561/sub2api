@@ -57,6 +57,10 @@ func TestChannelMonitorV2ProbeBudgetIsAtomicAcrossConcurrentClaims(t *testing.T)
 
 	_, err = db.ExecContext(ctx, string(migration))
 	require.NoError(t, err)
+	manualMigration, err := os.ReadFile("../../migrations/268_channel_monitor_v2_manual_probes.sql")
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, string(manualMigration))
+	require.NoError(t, err)
 
 	now := time.Date(2026, 12, 2, 10, 2, 0, 0, time.UTC)
 	period := 5 * time.Minute
@@ -395,5 +399,9 @@ SELECT 43,$1,slot,$1,$1,'abandoned','not_dispatched' FROM generate_series(1,60) 
 		require.NoError(t, err)
 		require.Error(t, worker.authorizeDispatch(accountCtx, job, PlatformOpenAI))
 	})
+
+	t.Run("manual claims target a single group with independent pacing", func(t *testing.T) { testManualProbeClaim(t, db, *cfg) })
+
+	t.Run("manual clicks share one validated upstream dispatch", func(t *testing.T) { testManualProbeExecution(t, db, *cfg) })
 
 }

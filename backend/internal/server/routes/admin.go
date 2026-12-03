@@ -873,6 +873,7 @@ func registerChannelMonitorV2Routes(admin *gin.RouterGroup, h *handler.Handlers,
 			config.GET("/config", h.ChannelMonitorV2.GetConfig)
 			config.PUT("/config", h.ChannelMonitorV2.UpdateConfig)
 		}
+		monitor.POST("/groups/:id/probe", modeV2Guard, h.ChannelMonitorV2.RunManualProbe)
 		reads := monitor.Group("")
 		reads.Use(modeV2Guard)
 		{

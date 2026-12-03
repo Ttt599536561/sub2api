@@ -149,6 +149,21 @@ export default {
       ttftMin: '备用首 Token 下限 ms',
       ttftMax: '备用首 Token 上限 ms',
       probeModel: '探测模型',
+      probeNow: '立即探测',
+      probeSaveFirst: '请先保存配置，再探测分组。',
+      probeResult: {
+        success: '分组探测成功。',
+        failure: '分组探测失败。',
+        abandoned: '本次探测没有取得可计入的结果。',
+        running: '分组探测正在进行，可稍后再次点击查看结果。',
+      },
+      probeError: '无法获取分组探测结果，请重试。',
+      probeErrors: {
+        CHANNEL_MONITOR_CONFIG_CONFLICT: '配置已更新，请刷新页面后重试。',
+        CHANNEL_MONITOR_PROBE_BUSY: '分组探测繁忙，请稍后重试。',
+        CHANNEL_MONITOR_PROBE_INELIGIBLE: '该分组当前不可探测，请检查监控配置。',
+        CHANNEL_MONITOR_PROBE_BUDGET_EXHAUSTED: '今日探测额度已用尽。',
+      },
       errorsTitle: '错误分类与忽略',
       errorsHint:
         '勾选「忽略」的类别不计入错误率与健康分，仍在错误原因列表中以灰色显示并标记忽略。未匹配的错误归入「其他」。',

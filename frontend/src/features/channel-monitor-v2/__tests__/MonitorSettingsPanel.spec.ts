@@ -6,6 +6,7 @@ import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import type { MonitorConfig } from '@/api/channelMonitorV2'
 
 const mocks = vi.hoisted(() => ({
+  probeGroup: vi.fn(),
   getConfig: vi.fn(),
   updateConfig: vi.fn(),
   groups: vi.fn(),
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   showSuccess: vi.fn(),
 }))
 vi.mock('@/api/channelMonitorV2', () => ({
+  probeGroup: mocks.probeGroup,
   getConfig: mocks.getConfig,
   updateConfig: mocks.updateConfig,
   MONITOR_ERROR_CATEGORIES: ['authentication', 'network'],
@@ -21,6 +23,7 @@ vi.mock('@/api/admin', () => ({ adminAPI: { groups: { getAllIncludingInactive: m
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({
   cachedPublicSettings: { channel_monitor_enabled: true },
   showError: mocks.showError,
+  showInfo: vi.fn(),
   showSuccess: mocks.showSuccess,
 }) }))
 vi.mock('@/utils/featureFlags', () => ({
@@ -28,7 +31,7 @@ vi.mock('@/utils/featureFlags', () => ({
   isChannelMonitorV2Mode: () => true,
 }))
 vi.mock('vue-i18n', () => ({
-  useI18n: () => ({ t: (key: string) => key, te: () => false }),
+  useI18n: () => ({ t: (key: string) => key, te: (key: string) => key.startsWith('channelMonitorV2.settings.probeErrors.CHANNEL_MONITOR_') }),
 }))
 
 function config(): MonitorConfig {
@@ -75,6 +78,72 @@ beforeEach(() => {
 })
 
 describe('MonitorSettingsPanel platform configuration', () => {
+  it('probes only the saved group and preserves the operation across duplicate clicks and uncertain results', async () => {
+    mocks.groups.mockResolvedValue([{ id: 42, name: 'Group A', platform: 'custom-provider', status: 'active' }])
+    localStorage.setItem('auth_session_id', 'probe-admin')
+    const saved = { ...config(), low_traffic_display: {
+      enabled: true, minimum_real_requests: 20, published_groups: [{
+        group_id: 42, probes_per_round: 1, probe_model: 'model-a',
+        cache_min_tenths: 800, cache_max_tenths: 900, ttft_min_ms: 200, ttft_max_ms: 800,
+      }],
+    } }
+    let wrapper = await panel(saved)
+    let probe = wrapper.get('[data-probe-group="42"]')
+    await wrapper.get('input[name="probe_model"]').setValue('new-model')
+    expect(probe.attributes('disabled')).toBeDefined()
+    await wrapper.get('input[name="probe_model"]').setValue('model-a')
+    let reject!: (error: Error) => void
+    mocks.probeGroup.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+    const button = probe.element as HTMLButtonElement
+    button.click()
+    button.click()
+    expect(mocks.probeGroup).toHaveBeenCalledTimes(1)
+    const key = mocks.probeGroup.mock.calls[0][2]
+    expect(key).toMatch(/^[0-9a-f-]{36}$/i)
+    expect(mocks.probeGroup).toHaveBeenCalledWith(42, 2, key)
+    reject(new Error('timeout'))
+    await flushPromises()
+    wrapper.unmount()
+    wrapper = await panel(saved)
+    probe = wrapper.get('[data-probe-group="42"]')
+    // A retry routed to an older replica might see HTTP 404 after an earlier dispatch.
+    mocks.probeGroup.mockRejectedValueOnce({ status: 404 })
+    await probe.trigger('click')
+    await flushPromises()
+    for (const unexpected of ['proxy login page', { group_id: 43, status: 'success' }, { group_id: 42, status: 'unknown' }]) {
+      mocks.probeGroup.mockResolvedValueOnce(unexpected)
+      await probe.trigger('click')
+      await flushPromises()
+      expect(mocks.probeGroup).toHaveBeenLastCalledWith(42, 2, key)
+      expect(mocks.showError).toHaveBeenLastCalledWith('channelMonitorV2.settings.probeError')
+    }
+    for (const status of ['running', 'success']) {
+      mocks.probeGroup.mockResolvedValueOnce({ group_id: 42, status })
+      await probe.trigger('click')
+      await flushPromises()
+      expect(mocks.probeGroup).toHaveBeenLastCalledWith(42, 2, key)
+    }
+    mocks.probeGroup.mockResolvedValueOnce({ group_id: 42, status: 'failure' })
+    await probe.trigger('click')
+    await flushPromises()
+    expect(mocks.probeGroup.mock.lastCall?.[2]).not.toBe(key)
+    expect(mocks.showError).toHaveBeenLastCalledWith('channelMonitorV2.settings.probeResult.failure')
+    mocks.probeGroup.mockResolvedValueOnce({ group_id: 42, status: 'abandoned' })
+    await probe.trigger('click')
+    await flushPromises()
+    expect(mocks.showError).toHaveBeenLastCalledWith('channelMonitorV2.settings.probeResult.abandoned')
+    mocks.probeGroup.mockRejectedValueOnce({ status: 409, reason: 'CHANNEL_MONITOR_CONFIG_CONFLICT' })
+    await probe.trigger('click')
+    await flushPromises()
+    expect(mocks.showError).toHaveBeenLastCalledWith('channelMonitorV2.settings.probeErrors.CHANNEL_MONITOR_CONFIG_CONFLICT')
+    expect(mocks.updateConfig).not.toHaveBeenCalled()
+    localStorage.removeItem('auth_session_id')
+    wrapper.unmount()
+    wrapper = await panel({ ...saved, platforms: saved.platforms.map(p => ({ ...p, enabled: false })) })
+    expect(wrapper.find('[data-probe-group="42"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('publishes only explicitly selected active monitored groups and validates independent thresholds and ranges', async () => {
     const groups = [
       { id: 42, name: 'Group A', platform: 'custom-provider', status: 'active' },
@@ -92,6 +161,7 @@ describe('MonitorSettingsPanel platform configuration', () => {
     expect(wrapper.find('[data-publish-group="46"]').exists()).toBe(true)
     await wrapper.get('input[name="minimum_real_requests"]').setValue('20')
     await wrapper.get('[data-publish-group="42"]').setValue(true)
+    expect(wrapper.find('[data-probe-group="42"]').exists()).toBe(false)
     await wrapper.get('input[name="probe_model"]').setValue('  probe-light  ')
     await wrapper.get('input[name="cache_min"]').setValue('0.1')
     await wrapper.get('input[name="cache_max"]').setValue('100.0')

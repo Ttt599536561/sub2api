@@ -116,7 +116,7 @@ func claimMonitorProbes(ctx context.Context, tx *sql.Tx, cfg *ChannelMonitorV2Co
 		return nil, nil
 	}
 	var running int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM channel_monitor_v2_probe_attempts WHERE status='running'`).Scan(&running); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM channel_monitor_v2_all_probe_attempts WHERE status='running'`).Scan(&running); err != nil {
 		return nil, err
 	}
 	if running >= monitorProbeConcurrency {
@@ -147,7 +147,7 @@ func claimMonitorProbes(ctx context.Context, tx *sql.Tx, cfg *ChannelMonitorV2Co
    WHERE r.group_id=ANY($2) AND r.round_start<=$1 AND r.round_end>$1
      AND r.config_version=$5
      AND (g.platform=ANY($4) OR g.platform=$8)
-     AND NOT EXISTS (SELECT 1 FROM channel_monitor_v2_probe_attempts running
+     AND NOT EXISTS (SELECT 1 FROM channel_monitor_v2_all_probe_attempts running
        WHERE running.group_id=r.group_id AND running.status='running')
      AND NOT EXISTS (SELECT 1 FROM channel_monitor_v2_probe_attempts preflight
        WHERE preflight.group_id=r.group_id AND preflight.round_start=r.round_start

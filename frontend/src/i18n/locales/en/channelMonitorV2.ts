@@ -151,6 +151,21 @@ export default {
       ttftMin: 'Fallback first-token minimum ms',
       ttftMax: 'Fallback first-token maximum ms',
       probeModel: 'Probe model',
+      probeNow: 'Probe now',
+      probeSaveFirst: 'Save the configuration before probing this group.',
+      probeResult: {
+        success: 'Group probe succeeded.',
+        failure: 'Group probe failed.',
+        abandoned: 'The probe ended without a countable result.',
+        running: 'Group probe in progress. Click again later to check the result.',
+      },
+      probeError: 'Could not get the group probe result. Please retry.',
+      probeErrors: {
+        CHANNEL_MONITOR_CONFIG_CONFLICT: 'The configuration has changed. Refresh the page and try again.',
+        CHANNEL_MONITOR_PROBE_BUSY: 'Group probing is busy. Try again shortly.',
+        CHANNEL_MONITOR_PROBE_INELIGIBLE: 'This group cannot be probed. Check its monitoring configuration.',
+        CHANNEL_MONITOR_PROBE_BUDGET_EXHAUSTED: 'The daily probe budget has been used.',
+      },
       errorsTitle: 'Error categories and ignores',
       errorsHint:
         'Checked “ignore” categories are excluded from error rate and health score, but still appear greyed in the error breakdown. Unmatched errors roll into “Other”.',

@@ -1,10 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '../client'
-import { getGroupSummaries, getMatrix, repeatedArrayParamsSerializer } from '../channelMonitorV2'
+import { probeGroup, getGroupSummaries, getMatrix, repeatedArrayParamsSerializer } from '../channelMonitorV2'
 
 afterEach(() => vi.restoreAllMocks())
 
 describe('channel monitor V2 query serialization', () => {
+  it('posts the saved version and operation key to the admin group endpoint', async () => {
+    const result = { group_id: 42, status: 'success' }
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue({ data: result })
+    const key = '11111111-1111-4111-8111-111111111111'
+    expect(await probeGroup(42, 7, key)).toEqual(result)
+    expect(post).toHaveBeenCalledWith('/admin/channel-monitor-v2/groups/42/probe',
+      { config_version: 7 }, { headers: { 'Idempotency-Key': key } })
+  })
+
   it('gets published summaries using only the range and the user session', async () => {
     const get = vi.spyOn(apiClient, 'get').mockResolvedValue({ data: { mode: 'published', items: [] } })
     const signal = new AbortController().signal

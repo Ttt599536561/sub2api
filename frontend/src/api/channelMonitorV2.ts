@@ -313,6 +313,17 @@ export async function getUsers(filter: MonitorFilter, admin = false, signal?: Ab
   const { data } = await apiClient.get<{ coverage: MonitorCoverage; items: MonitorUserRow[] }>(`${base(admin)}/users`, requestConfig(filter, signal))
   return data
 }
+type GroupProbeStatus = 'success' | 'failure' | 'abandoned' | 'running'
+
+export async function probeGroup(groupID: number, configVersion: number, key: string) {
+  const { data } = await apiClient.post<{ group_id: number; status: GroupProbeStatus }>(
+    `/admin/channel-monitor-v2/groups/${groupID}/probe`,
+    { config_version: configVersion },
+    { headers: { 'Idempotency-Key': key } },
+  )
+  return data
+}
+
 export async function getConfig() {
   const { data } = await apiClient.get<MonitorConfig>('/admin/channel-monitor-v2/config')
   return data

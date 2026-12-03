@@ -4,7 +4,8 @@ import { nextTick } from 'vue'
 import MonitorCard from '../MonitorCard.vue'
 import MonitorCards from '../MonitorCards.vue'
 import MonitorBars from '../MonitorBars.vue'
-import { buildCards, groupByProvider } from '../monitorCards'
+import type { SummaryHealth } from '@/api/channelMonitorV2'
+import { buildCards, buildPublishedCards, groupByProvider } from '../monitorCards'
 import { coverage, group, health, row, zeroMetrics } from './fixtures'
 
 vi.mock('vue-i18n', async (importOriginal) => ({
@@ -35,6 +36,28 @@ afterEach(() => {
 })
 
 describe('MonitorCard', () => {
+  it.each<{
+    current: SummaryHealth; history: [SummaryHealth, SummaryHealth]; availability: number | null
+  }>([
+    { current: 'healthy', history: ['warning', 'no-data'], availability: 0.5 },
+    { current: 'critical', history: ['warning', 'no-data'], availability: 0.5 },
+    { current: 'healthy', history: ['critical', 'healthy'], availability: 0.5 },
+    { current: 'no-data', history: ['no-data', 'no-data'], availability: null },
+  ])('renders published current $current and fixed history $history independently', ({ current, history, availability }) => {
+    const metrics = { cache_rate: 0.85, ttft_p50_ms: 250, availability }
+    const edges = ['20:00', '20:05', '20:10'].map(time => `2026-12-03T${time}:00Z`)
+    const [card] = buildPublishedCards([{
+      group_id: 42, platform: 'openai', name: 'Example', health: current, metrics,
+      metric_health: { availability: current, cache: 'healthy', ttft: 'healthy' },
+      buckets: history.map((health, i) => ({ ...metrics, start: edges[i], end: edges[i + 1], health })),
+    }], { groups: [], userRates: {}, ratesAvailable: false })
+    const wrapper = mount(MonitorCard, { props: { card, countdownSeconds: 60 } })
+    mounted.push(wrapper)
+    expect(wrapper.get('[data-testid="card-health"]').attributes('data-health')).toBe(current)
+    expect(wrapper.findAll('.monitor-bar').map(bar => bar.attributes('data-health'))).toEqual(history)
+    expect(wrapper.get('[data-metric="availability"] dd').text()).toBe(availability == null ? '—' : '50.0%')
+  })
+
   it('renders independent nullable metrics and fixed-decimal cache rates on cards and buckets', async () => {
     const values = { cache_rate: 0.001, availability: null, ttft_p50_ms: 0 }
     const card = { ...cards()[0], metrics: values, health: 'no-data' as const,

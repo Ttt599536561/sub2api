@@ -31,6 +31,7 @@ func monitorProbeDispatchDeadline(ctx context.Context) time.Time {
 }
 
 type monitorProbeJob struct {
+	manual        bool
 	groupID       int64
 	round         time.Time
 	roundEnd      time.Time
@@ -52,12 +53,15 @@ type ChannelMonitorV2ProbeWorker struct {
 	executor *monitorProbeExecutor
 	wg       sync.WaitGroup
 	cancel   context.CancelFunc
+	runCtx   context.Context
+	manualMu sync.Mutex
+	stopped  bool
 }
 
 func ProvideChannelMonitorV2ProbeWorker(db *sql.DB, repo ChannelMonitorV2Repository, settings *SettingService, groups GroupRepository, gateway *GatewayService, openai *OpenAIGatewayService, gemini *GeminiMessagesCompatService, antigravity *AntigravityGatewayService, resolver *CompositeRouteResolver, concurrency *ConcurrencyService) *ChannelMonitorV2ProbeWorker {
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &ChannelMonitorV2ProbeWorker{
-		db: db, repo: repo, settings: settings, cancel: cancel,
+		db: db, repo: repo, settings: settings, cancel: cancel, runCtx: ctx,
 		executor: &monitorProbeExecutor{
 			groups: groups, resolver: resolver,
 			sender: &monitorProbeGatewaySender{gateway: gateway, openai: openai, gemini: gemini, antigravity: antigravity, concurrency: concurrency},
@@ -69,7 +73,10 @@ func ProvideChannelMonitorV2ProbeWorker(db *sql.DB, repo ChannelMonitorV2Reposit
 }
 
 func (w *ChannelMonitorV2ProbeWorker) Stop() {
+	w.manualMu.Lock()
+	w.stopped = true
 	w.cancel()
+	w.manualMu.Unlock()
 	w.wg.Wait()
 }
 
@@ -110,6 +117,12 @@ func (w *ChannelMonitorV2ProbeWorker) loop(ctx context.Context) {
 
 func (w *ChannelMonitorV2ProbeWorker) execute(parent context.Context, job monitorProbeJob) {
 	defer w.wg.Done()
+	if err := w.executeProbe(parent, job); err != nil {
+		slog.Warn("monitor probe result unavailable", "group_id", job.groupID, "error", err)
+	}
+}
+
+func (w *ChannelMonitorV2ProbeWorker) executeProbe(parent context.Context, job monitorProbeJob) error {
 	ctx, cancel := context.WithTimeout(parent, monitorProbeTimeout)
 	defer cancel()
 	result := monitorProbeOutcome{status: "abandoned", reason: "not_dispatched"}
@@ -132,9 +145,7 @@ func (w *ChannelMonitorV2ProbeWorker) execute(parent context.Context, job monito
 	}
 	saveCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
 	defer done()
-	if err := w.finishProbe(saveCtx, job, result); err != nil {
-		slog.Warn("monitor probe result unavailable", "group_id", job.groupID, "error", err)
-	}
+	return w.finishProbe(saveCtx, job, result)
 }
 
 // A configuration save or group change may occur while account selection and
@@ -178,8 +189,12 @@ func (w *ChannelMonitorV2ProbeWorker) finishProbe(ctx context.Context, job monit
 	defer func() { _ = tx.Rollback() }()
 
 	var startedAt time.Time
+	table := "channel_monitor_v2_probe_attempts"
+	if job.manual {
+		table = "channel_monitor_v2_manual_probe_attempts"
+	}
 	err = tx.QueryRowContext(ctx, `
-UPDATE channel_monitor_v2_probe_attempts
+UPDATE `+table+`
 SET status=$4,reason=$5,account_id=NULLIF($6,0),finished_at=NOW()
 WHERE group_id=$1 AND round_start=$2 AND ordinal=$3 AND status='running'
 RETURNING started_at`, job.groupID, job.round, job.ordinal, result.status, result.reason, result.accountID).Scan(&startedAt)
@@ -194,6 +209,12 @@ RETURNING started_at`, job.groupID, job.round, job.ordinal, result.status, resul
 		var locked bool
 		if err := tx.QueryRowContext(ctx, `SELECT TRUE FROM channel_monitor_v2_probe_budget_days WHERE budget_date=$1::date FOR UPDATE`, day).Scan(&locked); err != nil {
 			return err
+		}
+		if job.manual {
+			if _, err := tx.ExecContext(ctx, `UPDATE channel_monitor_v2_probe_budget_days SET used_attempts=used_attempts-1,updated_at=NOW() WHERE budget_date=$1::date`, day); err != nil {
+				return err
+			}
+			return tx.Commit()
 		}
 		var lastDispatched sql.NullTime
 		if err := tx.QueryRowContext(ctx, `
@@ -240,7 +261,7 @@ func (w *ChannelMonitorV2ProbeWorker) schedule(ctx context.Context, cfg *Channel
 	if _, err = tx.ExecContext(ctx, `DELETE FROM channel_monitor_v2_probe_budget_days WHERE budget_date < $1::date - 90`, day); err != nil {
 		return nil, err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE channel_monitor_v2_probe_attempts SET status='abandoned',reason='lost' WHERE status='running' AND started_at < $1::timestamptz - interval '45 seconds'`, now); err != nil {
+	if err = reapLostMonitorProbeAttempts(ctx, tx, now); err != nil {
 		return nil, err
 	}
 	period := time.Duration(cfg.RefreshIntervalSeconds) * time.Second
@@ -264,3 +285,14 @@ func (w *ChannelMonitorV2ProbeWorker) schedule(ctx context.Context, cfg *Channel
 }
 
 func monitorRangeDraw(low, high int) int { return low + rand.IntN(high-low+1) }
+
+// Shared by automatic and manual claim transactions under the same scheduler lock.
+func reapLostMonitorProbeAttempts(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	for _, table := range []string{"channel_monitor_v2_probe_attempts", "channel_monitor_v2_manual_probe_attempts"} {
+		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET status='abandoned',reason='lost'
+WHERE status='running' AND started_at < $1::timestamptz - interval '45 seconds'`, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}

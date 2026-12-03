@@ -74,6 +74,7 @@ func TestScopedAdminKeysCannotInheritCustomAdminRoutes(t *testing.T) {
 			require.Positive(t, count, "custom routes must actually be registered")
 		})
 	}
+	require.True(t, deniedRoutes["POST /api/v1/admin/channel-monitor-v2/groups/:id/probe"])
 	require.True(t, deniedRoutes["PUT /api/v1/admin/qq-image/reply-templates"])
 	require.True(t, deniedRoutes["POST /api/v1/admin/qq-image/reply-templates/rollback"])
 }

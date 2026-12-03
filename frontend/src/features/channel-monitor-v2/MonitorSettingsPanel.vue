@@ -256,6 +256,16 @@
                       <span class="input-label">{{ t('channelMonitorV2.settings.probeModel') }}</span>
                       <input name="probe_model" class="input" type="text" :value="publishedGroup(group.id)?.probe_model" :disabled="saving" @input="setProbeModel(group.id, $event)" />
                     </label>
+                    <div v-if="systemModeV2 && savedProbeGroup(group.id)" class="sm:col-span-2 lg:col-span-3">
+                      <button
+                        type="button"
+                        class="btn btn-secondary btn-sm"
+                        :data-probe-group="group.id"
+                        :disabled="dirty || saving || probingGroups.has(group.id)"
+                        @click="probeSavedGroup(group.id)"
+                      >{{ t('channelMonitorV2.settings.probeNow') }}</button>
+                      <span v-if="dirty" class="ml-2 text-xs text-gray-500">{{ t('channelMonitorV2.settings.probeSaveFirst') }}</span>
+                    </div>
                   </div>
                 </div>
                 <p v-if="publishableGroups.length === 0" class="empty-state py-6 text-sm text-gray-400">{{ t('channelMonitorV2.settings.publishableGroupsEmpty') }}</p>
@@ -375,15 +385,17 @@ import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import Toggle from '@/components/common/Toggle.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores/app'
-import { extractApiErrorMessage } from '@/utils/apiError'
+import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import { getChannelMonitorMode, isChannelMonitorV2Mode } from '@/utils/featureFlags'
 import {
   getConfig,
+  probeGroup,
   updateConfig,
   MONITOR_ERROR_CATEGORIES,
   type MonitorConfig,
   type MonitorPublishedGroup,
 } from '@/api/channelMonitorV2'
+import { getAuthSessionID } from '@/api/authSession'
 import { adminAPI } from '@/api/admin'
 import type { AdminGroup } from '@/types'
 
@@ -670,6 +682,80 @@ async function load() {
     appStore.showError(extractApiErrorMessage(error, t('channelMonitorV2.settings.loadFailed')))
   } finally {
     loading.value = false
+  }
+}
+
+// The same operation can be retried after an interrupted response, including
+// when the original dispatch is still running.
+const probeKeys = new Map<string, string>()
+const probingGroups = ref(new Set<number>())
+
+function savedProbeGroup(groupID: number) {
+  const config = original.value
+  const group = groups.value.find(item => item.id === groupID)
+  return group?.status === 'active' && config?.enabled && config.low_traffic_display?.enabled &&
+    config.platforms.some(item => item.enabled && (item.platform === group.platform || group.platform === 'composite')) &&
+    config.low_traffic_display.published_groups.some(item => item.group_id === groupID)
+}
+
+function newProbeKey(): string {
+  if (globalThis.crypto.randomUUID) return globalThis.crypto.randomUUID()
+  // randomUUID requires HTTPS; getRandomValues also works on a local HTTP installation.
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+}
+
+async function probeSavedGroup(groupID: number) {
+  if (!original.value || !systemModeV2.value || !savedProbeGroup(groupID) ||
+      dirty.value || saving.value || probingGroups.value.has(groupID)) return
+  const version = original.value.version
+  const session = getAuthSessionID()
+  const scope = `sub2:group-probe:${session}:${groupID}:${version}`
+  let key = probeKeys.get(scope) ?? null
+  if (session && !key) {
+    try { key = sessionStorage.getItem(scope) } catch { /* storage unavailable */ }
+  }
+  key ??= newProbeKey()
+  probeKeys.set(scope, key)
+  if (session) {
+    try { sessionStorage.setItem(scope, key) } catch { /* retry from component memory */ }
+  }
+  const finish = () => {
+    probeKeys.delete(scope)
+    if (session) {
+      try {
+        if (sessionStorage.getItem(scope) === key) sessionStorage.removeItem(scope)
+      } catch { /* storage unavailable */ }
+    }
+  }
+  probingGroups.value.add(groupID)
+  try {
+    const result = await probeGroup(groupID, version, key)
+    if (result?.group_id !== groupID || !['success', 'failure', 'abandoned', 'running'].includes(result.status)) {
+      appStore.showError(t('channelMonitorV2.settings.probeError'))
+      return
+    }
+    const { status } = result
+    const message = t('channelMonitorV2.settings.probeResult.' + status)
+    if (status === 'running') {
+      appStore.showInfo(message)
+      return
+    }
+    finish()
+    if (status === 'success') appStore.showSuccess(message)
+    else appStore.showError(message)
+  } catch (error) {
+    // A 4xx can come from a different replica after a previous response was lost.
+    // Keep this operation's key until its durable terminal result is known.
+    const reason = extractApiErrorCode(error)
+    const errorKey = 'channelMonitorV2.settings.probeErrors.' + reason
+    appStore.showError(reason && te(errorKey) ? t(errorKey) :
+      extractApiErrorMessage(error, t('channelMonitorV2.settings.probeError')))
+  } finally {
+    probingGroups.value.delete(groupID)
   }
 }
 

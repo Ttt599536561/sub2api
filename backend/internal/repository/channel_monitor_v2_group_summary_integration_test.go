@@ -441,3 +441,111 @@ SUM(input_tokens),SUM(duration_sum_ms),SUM(duration_count) FROM `+table+` WHERE 
 	require.NotNil(t, metrics.CacheRate)
 	require.InDelta(t, 0.853, *metrics.CacheRate, 1e-10)
 }
+
+func TestChannelMonitorV2GroupSummaryLatestProbeAndMixedHistory(t *testing.T) {
+	ctx := t.Context()
+	tx := testTx(t)
+	repo := &channelMonitorV2Repository{snapshot: tx}
+	start := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	period := 5 * time.Minute
+	var group int64
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO groups(name,platform) VALUES ('summary-current-probe','openai') RETURNING id").Scan(&group))
+	cfg := service.ChannelMonitorV2Config{
+		Enabled: true, Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}},
+		GroupIDs: []int64{group}, LowTrafficDisplay: &service.ChannelMonitorV2LowTrafficConfig{Enabled: true, MinimumRealRequests: 20, PublishedGroups: []service.ChannelMonitorV2PublishedGroup{{GroupID: group}}},
+	}
+	filter := service.ChannelMonitorV2Filter{Start: start, End: start.Add(2 * period), Bucket: period}
+	_, err := tx.ExecContext(ctx, "INSERT INTO channel_monitor_v2_display_rounds(group_id,round_start,round_end,config_version,minimum_real_requests,probes_per_round,cache_tenths,ttft_ms,probe_model) VALUES ($1,$2,$3,1,20,5,853,400,'probe')", group, start, filter.End)
+	require.NoError(t, err)
+	add := func(ordinal int, began, finished time.Duration, status string) {
+		t.Helper()
+		var done any
+		if finished != 0 {
+			done = start.Add(finished)
+		}
+		_, err := tx.ExecContext(ctx, "INSERT INTO channel_monitor_v2_probe_attempts(group_id,round_start,ordinal,planned_at,started_at,finished_at,status) VALUES ($1,$2,$3,$4,$4,$5,$6)", group, start, ordinal, start.Add(began), done, status)
+		require.NoError(t, err)
+	}
+	read := func(at time.Duration) service.ChannelMonitorV2GroupSummary {
+		t.Helper()
+		var result service.ChannelMonitorV2GroupSummaries
+		require.NoError(t, repo.populateGroupSummaries(ctx, filter, cfg, start.Add(at), &result))
+		require.Len(t, result.Items, 1)
+		return result.Items[0]
+	}
+	// The badge looks back from asOf independently of the displayed history.
+	// This successful probe is just outside a narrow window's left edge.
+	previousRound := start.Add(-period)
+	previous := start.Add(-time.Minute)
+	_, err = tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_display_rounds(group_id,round_start,round_end,config_version,minimum_real_requests,probes_per_round,cache_tenths,ttft_ms,probe_model)
+VALUES ($1,$2,$3,1,20,5,853,400,'probe')`, group, previousRound, start)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_probe_attempts(group_id,round_start,ordinal,planned_at,started_at,finished_at,status)
+VALUES ($1,$2,1,$3,$3,$4,'success')`, group, previousRound, previous, previous.Add(time.Second))
+	require.NoError(t, err)
+	narrow := read(0)
+	require.Equal(t, "healthy", narrow.Health)
+	require.Nil(t, narrow.Metrics.Availability)
+	require.Equal(t, "no-data", narrow.Buckets[0].Health)
+	filter.Start = previousRound
+	wide := read(0)
+	require.Equal(t, narrow.Health, wide.Health)
+	require.Equal(t, 1.0, *wide.Metrics.Availability)
+	filter.Start = start
+	require.Equal(t, "healthy", read(89*time.Minute).Health)
+	require.Equal(t, "no-data", read(89*time.Minute+time.Microsecond).Health)
+	// The earlier-starting failed request finishes last. Before it finishes,
+	// only the newer-starting success belongs to the first bucket.
+	add(1, time.Minute, 5*time.Minute+2*time.Second, "failure")
+	// A manual attempt can share the auto ordinal; both results belong in the history.
+	_, err = tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_manual_probe_attempts
+(group_id,round_start,ordinal,planned_at,started_at,finished_at,status,manual_actor,manual_key_hash,manual_config_version)
+VALUES ($1,$2,1,$3,$3,$4,'success','admin:1',repeat('a',64),1)`,
+		group, start, start.Add(3*time.Minute), start.Add(3*time.Minute+time.Second))
+	require.NoError(t, err)
+	add(3, 4*time.Minute, 0, "running")
+	add(4, 4*time.Minute, 4*time.Minute+time.Second, "abandoned")
+	before := read(5 * time.Minute)
+	require.Equal(t, "healthy", before.Health)
+	require.Equal(t, 1.0, *before.Metrics.Availability)
+	card := read(5*time.Minute + 3*time.Second)
+	require.Equal(t, "healthy", card.Health)
+	require.Equal(t, .5, *card.Metrics.Availability)
+	require.Equal(t, "warning", card.Buckets[0].Health)
+	require.Equal(t, "no-data", card.Buckets[1].Health)
+	// An attempt on the boundary is shown only in the second bucket.
+	add(5, 5*time.Minute, 5*time.Minute+4*time.Second, "failure")
+	card = read(6 * time.Minute)
+	require.Equal(t, "critical", card.Health)
+	require.Equal(t, "warning", card.Buckets[0].Health)
+	require.Equal(t, "critical", card.Buckets[1].Health)
+	require.InDelta(t, 1.0/3, *card.Metrics.Availability, 1e-12)
+	// A later ordinal breaks an identical start time deterministically.
+	add(6, 5*time.Minute, 5*time.Minute+5*time.Second, "success")
+	card = read(6 * time.Minute)
+	require.Equal(t, "healthy", card.Health)
+	require.Equal(t, "warning", card.Buckets[1].Health)
+	require.Equal(t, .5, *card.Metrics.Availability)
+	// The current badge expires while the selected historical window remains intact.
+	card = read(96 * time.Minute)
+	require.Equal(t, "no-data", card.Health)
+	require.Equal(t, "warning", card.Buckets[0].Health)
+	require.Equal(t, .5, *card.Metrics.Availability)
+	// Real requests retain the original health and scoring rules. The same
+	// latest successful probe must not turn this group's real failures green.
+	_, err = tx.ExecContext(ctx, `UPDATE channel_monitor_v2_watermarks SET usage_coverage_start=$1, error_coverage_start=$1, data_through=$2, last_successful_at=$2 WHERE id=1`, start, filter.End)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_metrics_1m(bucket_start, platform, group_id, model, error_requests) VALUES ($1, 'openai', $2, 'probe', 2)`, start, group)
+	require.NoError(t, err)
+	require.NoError(t, repo.recomputeFixedRollups(ctx, tx, start, filter.End))
+	card = read(10 * time.Minute)
+	require.Equal(t, "critical", card.Health)
+	require.Equal(t, "critical", card.Buckets[0].Health)
+	require.InDelta(t, 2.0/6, *card.Metrics.Availability, 1e-12)
+	cfg.LowTrafficDisplay.MinimumRealRequests = 2
+	cfg.HealthThresholds = service.DefaultChannelMonitorV2HealthThresholds()
+	cfg.HealthThresholds.MinimumSample = 2
+	card = read(10 * time.Minute)
+	require.Equal(t, "critical", card.Health)
+	require.Zero(t, *card.Metrics.Availability)
+}

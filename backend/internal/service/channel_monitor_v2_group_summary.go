@@ -52,6 +52,24 @@ type ChannelMonitorV2SummaryInput struct {
 	ProbeSuccess, ProbeFailure int64
 }
 
+// BucketHealth describes the mix of completed probes in a history bucket.
+// A bucket with real requests keeps the health computed from its metrics.
+func (in ChannelMonitorV2SummaryInput) BucketHealth(metricHealth string) string {
+	if in.Real.RequestCount > 0 {
+		return metricHealth
+	}
+	switch {
+	case in.ProbeSuccess > 0 && in.ProbeFailure > 0:
+		return "warning"
+	case in.ProbeSuccess > 0:
+		return "healthy"
+	case in.ProbeFailure > 0:
+		return "critical"
+	default:
+		return "no-data"
+	}
+}
+
 func ChannelMonitorV2SummaryValues(in ChannelMonitorV2SummaryInput, th ChannelMonitorV2HealthThresholds) (ChannelMonitorV2SummaryMetrics, string, ChannelMonitorV2SummaryHealth) {
 	th = NormalizeChannelMonitorV2HealthThresholds(th)
 	minimumRealRequests := in.MinimumRealRequests
