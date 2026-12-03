@@ -22,9 +22,9 @@
 
 ## Optional low-traffic monitoring (2026-12-03 local acceptance)
 
-The V2 low-traffic policy starts disabled, with an empty publication list. Enabling it lets signed-in users view summaries for the active groups an administrator publishes. The user-facing V2 page shows only cards. Bookmarks to the former detail view open cards for the selected time range. Error details and model rankings keep their existing viewer permissions. The separate V2 probe worker checks real traffic per group, and shares a budget of 100 model dispatches per Asia/Shanghai calendar day across replicas.
+The V2 low-traffic policy starts disabled, with an empty publication list. Enabling it lets signed-in users view summaries for the active groups an administrator publishes. The user-facing V2 page shows only cards. Bookmarks to the former detail view open cards for the selected time range. Error details and model rankings keep their existing viewer permissions. The separate V2 probe worker checks real traffic per group. ~~Share a budget of 100 model dispatches per Asia/Shanghai calendar day across replicas.~~ Shipped in r7/r8; superseded in local `main` at `c774f1713`. Eligible groups use their configured targets in a shared one- or five-minute round. The durable queue and dispatch fixes are in `ccaf07dc4`. [Current scheduling and verification](changes/2026-12-04-channel-monitor-v2-probe-reliability.md)
 
-To try this policy locally, follow the [acceptance steps](../tasks/prd-channel-monitor-v2-low-traffic.md#本机验收). The [project handoff](HANDOFF.md#2026-12-03-渠道监控-v2-复审入口) records the build and how to sign in.
+To try this policy locally, follow the [acceptance steps](../tasks/prd-channel-monitor-v2-low-traffic.md#本机验收). The [r7 acceptance handoff](HANDOFF.md#2026-12-03-渠道监控-v2-复审入口) records that build and how to sign in. Check the [current handoff](HANDOFF.md#当前代码和发布状态) for delivery status.
 
 ## Mode defaults
 

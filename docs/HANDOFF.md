@@ -2,6 +2,17 @@
 
 ## 当前代码和发布状态
 
+**渠道监控交付状态（2026-12-04）**　需求与开发计划用删除线保留已结项的原文。标为“已实现”的条目仍是有效行为；标为“已替代”或“未采用”的条目只用于追溯。
+
+| 阶段 | 需求 | 已核实的交付位置 |
+| --- | --- | --- |
+| r7 | ~~低流量分组配置、真实请求统计及卡片展示~~ | 已发布。[r7 镜像记录](../deploy/CUSTOM_IMAGE_0.2.24-r7.md) |
+| r8 | ~~按分组立即探测、同格混合结果显示黄色~~ | 已发布。[r8 镜像记录](../deploy/CUSTOM_IMAGE_0.2.24-r8.md) |
+| 后续本地开发 | ~~取消全站预算与探测名额，所有低流量组在共同轮次内错峰派发~~ | 已合入本地 `main`，提交 `c774f1713`，迁移 269。 |
+| 本轮修复 | ~~恢复待发任务、保护真实出站、兼容旧版退款、优化长窗口摘要~~ | 已合入本地 `main`，提交 `ccaf07dc4`，迁移 270–272。[复审结项与验证](changes/2026-12-04-channel-monitor-v2-probe-reliability.md#复审整改结项) |
+
+**尚未发布**　`c774f1713`、`ccaf07dc4` 尚未推送到 GitHub。包含这两笔改动的镜像构建、发布和生产部署仍待后续安排。
+
 ### 本地开发：分组探测可靠性修复
 
 已在共同轮次调度基础上修复审查发现的队列、出站、混部和长窗口读取问题。新迁移为 270–272。当前公开 r8 镜像对应较早的代码。[修复、升级与验证记录](changes/2026-12-04-channel-monitor-v2-probe-reliability.md)
@@ -53,13 +64,13 @@
 ## 2026-12-03 凌晨开发记录（历史）
 
 - 独立工作树：`E:\sub2二次开发项目\.worktrees\v2-low-traffic-20261202`，分支 `feature/v2-low-traffic-monitor`，基线 `9fa1166b9`。截至此记录，未提交、未推送、未部署；请勿重置该树。
-- 本地二开 PRD：`tasks/prd-channel-monitor-v2-low-traffic.md`；实施计划：`docs/superpowers/plans/2026-12-02-channel-monitor-v2-low-traffic.md`。每轮探测数是上限，全球 100 次/北京时间自然日预算优先，可能实际派发更少。
+- 本地二开 PRD：`tasks/prd-channel-monitor-v2-low-traffic.md`；实施计划：`docs/superpowers/plans/2026-12-02-channel-monitor-v2-low-traffic.md`。~~每轮探测数是上限，全球 100 次/北京时间自然日预算优先，可能实际派发更少。~~ 这项预算规则已在 r7/r8 实施，后续本地提交 `c774f1713` 已将其替代。
 - 数据库验证仅用隔离 PostgreSQL 容器；Docker 数据盘核实在 E 盘。测试只使用模拟 HTTP 响应，不连接真实渠道。
 - 当前验证结果：完整 `go test -count=1 ./internal/service` 通过（153.316s）；后端四包监控专项通过；隔离 PostgreSQL 集成通过历史阈值/最新轮次回退、`abandoned` 排除、双实例预算原子性、未派发退款与节流后同轮再领及 100 次上限；前端渠道监控+i18n 8 文件 88 项、`vue-tsc --noEmit`、i18n 3 项及 Vite 生产构建通过。完整四包测试其余仅 3 个既有 `backup_pg_dumper` 测试因 Windows PATH 缺少 `sh` 失败。
 - 该工作树的全局 pnpm 为 12.9.1，与仓库 `pnpm.overrides` 写法不兼容；未安装依赖或修改锁文件。前端测试与构建通过本地 `.bin` 可执行文件直接运行。
 - Vite 验证输出保留在 `frontend/.cache/channel-monitor-v2-verify`；构建成功，清理该目录的命令被策略拒绝，未尝试绕过。该缓存不参与源码或发布。
-- 独立代码复审已检查主要风险并指出两项，均已修复且有回归测试：Antigravity credits overages 不再由探测触发重试或改变账号 5 小时额度封锁；账号/复合路由预检在真实 HTTP 派发前失败时记 `abandoned`，由汇总 SQL 排除。复审问题修复后的二次确认尚未完成。
-- 尚未人工浏览器验收、提交或发布。公开发布状态仍以上方 0.2.24-r2 历史交接为准。
+- 独立代码复审已检查主要风险并指出两项，均已修复且有回归测试：Antigravity credits overages 不再由探测触发重试或改变账号 5 小时额度封锁；账号/复合路由预检在真实 HTTP 派发前失败时记 `abandoned`，由汇总 SQL 排除。~~复审问题修复后的二次确认尚未完成。~~ 后续独立复核见 [r7 修复与验证](changes/2026-12-03-channel-monitor-v2-low-traffic-audit.md#r7-修复与验证)。
+- 当时记录为“尚未人工浏览器验收、提交或发布”。此后 r7 已通过 Chromium 登录验收、合入并发布。见[本地验收记录](#r7-本地合入交接)和[r7 发布记录](../deploy/CUSTOM_IMAGE_0.2.24-r7.md)。
 
 
 2026-11-24 13:57（北京时间），**0.2.24-r2 Linux 镜像已公开发布**。应用源码 `279c4ede3` 与发布工作流 `a62744062` 均已推送 GitHub main。amd64 和 arm64 镜像均已通过容器启动和匿名拉取验证。数据库迁移历史共 329 项。原使用 QQ WebSocket 的实例需在腾讯开放平台配置签名 HTTP 回调。[镜像、摘要及升级说明](../deploy/CUSTOM_IMAGE_0.2.24-r2.md)

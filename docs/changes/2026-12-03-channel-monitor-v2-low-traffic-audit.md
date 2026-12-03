@@ -18,16 +18,16 @@
 
 ## r6 独立复审发现
 
-以下六项 P2 属于此前的渠道监控 V2 改动。QQ 生图退役没有变更这些路径。
+以下六项 P2 均已在 r7 修复。划线保留修复前的影响，验证结果见[本页修复记录](#r7-修复与验证)。
 
 | 条件 | 对用户的影响 | 代码位置 |
 |---|---|---|
-| 零倍率 Gemini 非流式请求返回带用量的空候选，Ops 另记终态 502 | 用量被计为一次成功，错误再计一次失败。若没有忽略该错误，单个失败请求可显示 50% 可用率并提前达到样本门槛。 | [V2 统计](../../backend/internal/repository/channel_monitor_v2_aggregation.go) |
-| 给 TypeSafe 分组设置 `jev-latest` 探测 | 平台需要 `/v1/systemone`，探测发往 `/v1/messages`，结果解析也缺少 TypeSafe 分支，无法得到正确的探测成功结果。 | [探测执行器](../../backend/internal/service/channel_monitor_v2_probe_executor.go) |
-| 同一个原生 Anthropic 应答以 `stop_reason=refusal` 结束 | 原生探测记失败，经过 Chat Completions 适配器后映射为 `stop`，探测记成功。同一上游的可用率会因所选协议而异。 | [响应转换](../../backend/internal/service/openai_gateway_chat_completions_anthropic_native.go) |
-| OpenAI Agent Identity 账号缺少 `task_id` | 准备探测请求会注册任务、持久化共享凭证、触发关联 WebSocket 连接失效，即使模型请求尚未派发。 | [任务注册](../../backend/internal/service/openai_agent_identity.go) |
-| Claude OAuth 账号尚未缓存客户端指纹，探测先于真实请求到达 | 探测用默认 SDK 和操作系统信息建立共享指纹。随后同版本真实客户端可能继续沿用该指纹。 | [指纹缓存](../../backend/internal/service/identity_service.go) |
-| Anthropic OAuth 启用会话 ID 伪装，账号有 UUID 且关闭 metadata 透传 | 探测刷新普通用户共享会话的 15 分钟有效期，可延续本应到期的会话。 | [会话续期](../../backend/internal/service/identity_service.go) |
+| 零倍率 Gemini 非流式请求返回带用量的空候选，Ops 另记终态 502 | ~~用量被计为一次成功，错误再计一次失败。若没有忽略该错误，单个失败请求可显示 50% 可用率并提前达到样本门槛。~~ | [V2 统计](../../backend/internal/repository/channel_monitor_v2_aggregation.go) |
+| 给 TypeSafe 分组设置 `jev-latest` 探测 | ~~平台需要 `/v1/systemone`，探测发往 `/v1/messages`，结果解析也缺少 TypeSafe 分支，无法得到正确的探测成功结果。~~ | [探测执行器](../../backend/internal/service/channel_monitor_v2_probe_executor.go) |
+| 同一个原生 Anthropic 应答以 `stop_reason=refusal` 结束 | ~~原生探测记失败，经过 Chat Completions 适配器后映射为 `stop`，探测记成功。同一上游的可用率会因所选协议而异。~~ | [响应转换](../../backend/internal/service/openai_gateway_chat_completions_anthropic_native.go) |
+| OpenAI Agent Identity 账号缺少 `task_id` | ~~准备探测请求会注册任务、持久化共享凭证、触发关联 WebSocket 连接失效，即使模型请求尚未派发。~~ | [任务注册](../../backend/internal/service/openai_agent_identity.go) |
+| Claude OAuth 账号尚未缓存客户端指纹，探测先于真实请求到达 | ~~探测用默认 SDK 和操作系统信息建立共享指纹。随后同版本真实客户端可能继续沿用该指纹。~~ | [指纹缓存](../../backend/internal/service/identity_service.go) |
+| Anthropic OAuth 启用会话 ID 伪装，账号有 UUID 且关闭 metadata 透传 | ~~探测刷新普通用户共享会话的 15 分钟有效期，可延续本应到期的会话。~~ | [会话续期](../../backend/internal/service/identity_service.go) |
 
 在独立 PostgreSQL 中写入一笔非流式 502 及其零费用、3 个输入 Token 的匹配用量，实际汇总得到 1 成功、1 失败。Agent Identity 注册、协议拒绝转换、冷缓存指纹三项已用本地模拟调用复现。TypeSafe 及会话续期依据实现调用链确认。复审未访问真实模型渠道。
 
@@ -85,12 +85,12 @@ Windows amd64 验收程序版本为 `0.2.24-r3`，使用 Go 1.27.4 构建并嵌�
 
 ## 产品口径
 
-需求文档 Q4 确认真实请求门槛和原健康评分最小样本数分别保存。新建低流量策略时使用原最小样本数预填。每组每轮的探测次数受全服务北京时间每天 100 次上限约束。本轮验证使用本地模拟 HTTP、浏览器和隔离 PostgreSQL。
+需求文档 Q4 确认真实请求门槛和原健康评分最小样本数分别保存。新建低流量策略时使用原最小样本数预填。~~每组每轮的探测次数受全服务北京时间每天 100 次上限约束。~~ 此规则已随 r7 发布，后被本地[同轮错峰调度](2026-12-04-channel-monitor-v2-probe-cadence.md)替代。本轮验证使用本地模拟 HTTP、浏览器和隔离 PostgreSQL。
 
 
 ## 独立复审范围
 
-以当前工作树为准，逐条对照 FR-01 至 FR-08。旧计划中的中断状态及早期测试结果只用于追溯。
+~~以当前工作树为准，逐条对照 FR-01 至 FR-08。~~ r7 独立复审已完成；以下保留当时的核查范围和命令。旧计划中的中断状态及早期测试结果只用于追溯。
 
 ```powershell
 . 'E:\sub2二次开发项目\tools\project-env.ps1'
@@ -117,8 +117,8 @@ git ls-files --others --exclude-standard
 | PostgreSQL 18 | 跨实例额度、退款、停用和换组闭锁、到期检查、轮次切换和公平性通过。三个摘要集成用例验证旧客户端、部分汇总桶、历史门槛和窗口内最新抽值。 |
 | 前端 | Vitest 12 个文件、110 项通过。变更文件 ESLint、Vue 类型检查和 Vite 生产构建通过。 |
 | Chromium | 以最终生产构建和模拟 API 验证管理员配置、普通用户能看发布摘要、缓存率精度、首 Token、空态和色块、时间窗口回退、撤下分组及不暴露倍率。 |
-| Git | 采用独立工作树。此次改动尚未提交、合入、推送或部署。 |
+| Git | 采用独立工作树。~~此次改动尚未提交、合入、推送或部署。~~ 此句记录当时状态；随后已[本地合入](../HANDOFF.md#r7-本地合入交接)并[发布 r7 镜像](../../deploy/CUSTOM_IMAGE_0.2.24-r7.md)。 |
 
-本机原始 Go 和数据库日志位于 [E 盘审查缓存](../../../../.cache/channel-monitor-v2-audit-20261203)。复测 Go 全包时，Windows 会话的 PATH 包含已有的 Git `sh`，前端复用工作树现有依赖。
+本机原始 Go 和数据库日志位于 [E 盘审查缓存](../../.cache/channel-monitor-v2-audit-20261203)。复测 Go 全包时，Windows 会话的 PATH 包含已有的 Git `sh`，前端复用工作树现有依赖。
 
 历史边界使用实际保留的分钟数据。超过七天且分钟事实已过期的旧覆盖边缘，只统计可确认完整落在覆盖范围内的固定汇总桶。OAuth 插件通道按既有协议的 `request_sent` 判断是否派发，第三方插件的内部传输未接入验证。浏览器与生产构建的临时目录仍在项目 E 盘缓存，自动审批拒绝了对此目录的清理。
