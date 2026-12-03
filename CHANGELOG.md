@@ -4,7 +4,9 @@
 
 最新公开镜像为 **`0.2.24-r2`**，应用源码为 `279c4ede3`。[镜像与升级说明](deploy/CUSTOM_IMAGE_0.2.24-r2.md)
 
-## 2026-12-03（本地）
+## 2026-12-03
+
+- **0.2.24-r7 Linux 镜像构建**。发行版本与已在本地主目录复测的 r7 对齐，目标平台为 linux/amd64 和 linux/arm64。[合入与验证记录](docs/HANDOFF.md#r7-本地合入交接)
 
 - **渠道监控探测、样本统计与 QQ 退役边界修复**。非流式 HTTP 终态失败按一笔请求计。TypeSafe 探测使用 System One，Anthropic 拒绝在两条协议路径下均记失败。探测只读账号身份并隔离用户会话。退役页面返回私密 404；菜单和智商模板使用紧凑 UTF-8 JSON。见[监控验证](docs/changes/2026-12-03-channel-monitor-v2-low-traffic-audit.md#r7-修复与验证)和[退役链接及模板验证](docs/changes/2026-12-03-qq-image-retirement.md#r7-链接与模板修复)。
 
