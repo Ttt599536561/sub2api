@@ -6,6 +6,8 @@
 
 ## 2026-12-04
 
+- **准备 0.2.24-r11 Linux 镜像**。发布工作流从 `7308545ee` 构建 linux/amd64 和 linux/arm64，包含账号缓存率修复 `b5cfd7f54` 及 DOMPurify 3.5.0。
+
 - **更新前端 DOMPurify 安全依赖**。发布前的 GitHub 安全扫描发现旧版受 GHSA-hrxw-jjj6-2g2j 影响；直接依赖与传递依赖统一锁定到 3.5.0，已通过生产依赖审计。[上游安全公告](https://github.com/advisories/GHSA-hrxw-jjj6-2g2j)
 
 - **修正账号缓存率统计与交互（本地）**。补计仅有 5 分钟和 1 小时明细的缓存写入；筛选、翻页与手动刷新采用对应请求的结果。跨标签切换身份时卸载旧管理员列表并重新鉴权。缓存率按一位小数格式化，悬浮提示支持 Esc 关闭。[取值与日志边界](tasks/prd-admin-account-cache-rate.md#统计口径)
