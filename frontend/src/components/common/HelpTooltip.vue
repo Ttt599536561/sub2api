@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, useTemplateRef, nextTick } from 'vue'
+import { onBeforeUnmount, onMounted, ref, useTemplateRef, nextTick, useId } from 'vue'
 
 const props = withDefaults(defineProps<{
   content?: string
@@ -11,6 +11,7 @@ const props = withDefaults(defineProps<{
 })
 
 const show = ref(false)
+const tooltipId = useId()
 const triggerRef = useTemplateRef<HTMLElement>('trigger')
 const tooltipRef = useTemplateRef<HTMLElement>('tooltip')
 const tooltipStyle = ref({ top: '0px', left: '0px' })
@@ -24,8 +25,12 @@ function closeTooltip() {
   show.value = false
 }
 
+let hovered = false
+let focused = false
+
 function onEnter() {
   if (props.trigger !== 'hover') return
+  hovered = true
   openTooltip()
 }
 
@@ -36,14 +41,21 @@ function isInside(container: HTMLElement | null, target: EventTarget | null): bo
 // 悬停模式下指针在触发图标与提示框之间往返时保持打开，便于选中提示里的文字。
 function onLeave(event: MouseEvent) {
   if (props.trigger !== 'hover') return
-  if (isInside(tooltipRef.value, event.relatedTarget)) return
-  closeTooltip()
+  if (isInside(tooltipRef.value, event.relatedTarget) || isInside(triggerRef.value, event.relatedTarget)) return
+  hovered = false
+  if (!focused) closeTooltip()
 }
 
-function onTooltipLeave(event: MouseEvent) {
+function onFocusIn() {
   if (props.trigger !== 'hover') return
-  if (isInside(triggerRef.value, event.relatedTarget)) return
-  closeTooltip()
+  focused = true
+  openTooltip()
+}
+
+function onFocusOut(event: FocusEvent) {
+  if (props.trigger !== 'hover' || isInside(triggerRef.value, event.relatedTarget)) return
+  focused = false
+  if (!hovered) closeTooltip()
 }
 
 function onClick(event: MouseEvent) {
@@ -105,12 +117,15 @@ onBeforeUnmount(() => {
   <div
     ref="trigger"
     class="group relative ml-1 inline-flex items-center align-middle"
+    @focusin="onFocusIn"
+    @focusout="onFocusOut"
+    @keydown.esc="closeTooltip"
     @mouseenter="onEnter"
     @mouseleave="onLeave"
     @click="onClick"
   >
     <!-- Trigger Icon -->
-    <slot name="trigger">
+    <slot name="trigger" :tooltip-id="tooltipId">
       <svg
         class="h-4 w-4 cursor-help text-gray-400 transition-colors hover:text-primary-600 dark:text-gray-500 dark:hover:text-primary-400"
         fill="none"
@@ -132,13 +147,14 @@ onBeforeUnmount(() => {
       <div
         ref="tooltip"
         v-show="show"
+        :id="tooltipId"
         role="tooltip"
         :class="[
           'fixed z-[99999] -translate-x-1/2 -translate-y-full rounded-lg bg-gray-900 p-3 text-xs leading-relaxed text-white shadow-xl ring-1 ring-white/10 selection:bg-primary-200 selection:text-gray-900 before:absolute before:inset-x-0 before:top-full before:h-3 dark:bg-gray-800 dark:selection:bg-primary-200 dark:selection:text-gray-900',
           props.widthClass,
         ]"
         :style="{ top: `calc(${tooltipStyle.top} - 8px)`, left: tooltipStyle.left }"
-        @mouseleave="onTooltipLeave"
+        @mouseleave="onLeave"
       >
         <button
           v-if="props.trigger === 'click'"

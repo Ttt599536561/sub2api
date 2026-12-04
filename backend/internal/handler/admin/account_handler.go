@@ -2741,6 +2741,26 @@ func (h *AccountHandler) GetBatchTodayStats(c *gin.Context) {
 	response.Success(c, payload)
 }
 
+// GetBatchCacheRate24h returns one rolling window for the current page of accounts.
+func (h *AccountHandler) GetBatchCacheRate24h(c *gin.Context) {
+	var req struct {
+		AccountIDs []int64 `json:"account_ids" binding:"required,max=1000,dive,gt=0"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid account_ids: expected at most 1000 positive account IDs")
+		return
+	}
+	if len(req.AccountIDs) == 0 {
+		response.Success(c, gin.H{"stats": gin.H{}})
+		return
+	}
+	stats, err := h.accountUsageService.GetBatchCacheRate24h(c.Request.Context(), normalizeInt64IDList(req.AccountIDs))
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	response.Success(c, gin.H{"stats": stats})
+}
+
 // GetBatchUsage 批量获取多个账号的 current usage。
 // POST /api/v1/admin/accounts/usage/batch
 func (h *AccountHandler) GetBatchUsage(c *gin.Context) {

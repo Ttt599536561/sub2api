@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import axios, { type InternalAxiosRequestConfig } from 'axios'
 import { apiClient } from '@/api/client'
 import { getPlatformQuotas, resetPlatformQuotaWindow, updatePlatformQuotas } from '@/api/admin/users'
-import { syncUpstreamModels, syncUpstreamModelsPreview } from '@/api/admin/accounts'
+import { getBatchCacheRate24h, syncUpstreamModels, syncUpstreamModelsPreview } from '@/api/admin/accounts'
 
 vi.mock('@/i18n', () => ({ getLocale: () => 'en' }))
 const originalAdapter = apiClient.defaults.adapter
@@ -10,6 +10,7 @@ const quotaPayload = [{ platform: 'openai', daily_limit_usd: 70, weekly_limit_us
 const previewPayload = { platform: 'openai', type: 'apikey', api_key: 'upstream-key', base_url: 'https://upstream.example/v1' }
 const result = { models: ['model-A'], platform_quotas: quotaPayload }
 const flows = [
+  { name: 'account cache rate read', start: () => getBatchCacheRate24h([7]), url: '/admin/accounts/cache-rate-24h/batch', method: 'post', body: { account_ids: [7] } },
   { name: 'quota read', start: () => getPlatformQuotas(7), url: '/admin/users/7/platform-quotas', method: 'get', body: undefined },
   { name: 'quota save', start: () => updatePlatformQuotas(7, quotaPayload), url: '/admin/users/7/platform-quotas', method: 'put', body: { quotas: quotaPayload } },
   { name: 'quota reset', start: () => resetPlatformQuotaWindow(7, 'openai', 'daily'), url: '/admin/users/7/platform-quotas/reset', method: 'post', body: { platform: 'openai', window: 'daily' } },

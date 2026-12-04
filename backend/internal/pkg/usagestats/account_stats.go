@@ -12,3 +12,9 @@ type AccountStats struct {
 	StandardCost float64 `json:"standard_cost"`
 	UserCost     float64 `json:"user_cost"`
 }
+
+// AccountCacheRate is based on user requests with measured input tokens.
+type AccountCacheRate struct {
+	CacheRate   *float64 `json:"cache_rate"`
+	SampleCount int64    `json:"sample_count"`
+}

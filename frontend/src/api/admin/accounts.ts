@@ -571,6 +571,22 @@ export async function getTodayStats(id: number): Promise<WindowStats> {
   return data
 }
 
+export interface AccountCacheRate {
+  cache_rate: number | null
+  sample_count: number
+}
+
+export async function getBatchCacheRate24h(accountIds: number[], signal?: AbortSignal) {
+  const owner = ownedAuthRequestConfig()
+  const { data } = await apiClient.post<{ stats: Record<string, AccountCacheRate> }>(
+    '/admin/accounts/cache-rate-24h/batch',
+    { account_ids: accountIds },
+    { ...owner, signal }
+  )
+  assertAuthSessionCurrent(owner.authIdentity.sessionID)
+  return data
+}
+
 export interface BatchTodayStatsResponse {
   stats: Record<string, WindowStats>
 }
@@ -1162,6 +1178,7 @@ export const accountsAPI = {
   getBatchUsage,
   getTodayStats,
   getBatchTodayStats,
+  getBatchCacheRate24h,
   clearRateLimit,
   recoverState,
   resetAccountQuota,

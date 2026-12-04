@@ -118,12 +118,18 @@ export default {
         schedulable: '调度',
         todayStats: '今日统计',
         groups: '分组',
+        cacheRate24h: '缓存率（近 24 小时）',
         usageWindows: '用量窗口',
         proxy: '代理',
         lastUsed: '最近使用',
         createdAt: '创建时间',
         expiresAt: '过期时间',
         actions: '操作'
+      },
+      cacheRate24h: {
+        sampleCount: '近 24 小时 · {count} 笔有输入计量的请求',
+        loadFailed: '加载失败',
+        unavailable: '统计不可用'
       },
       schedulerScore: {
         baseShort: '普通',

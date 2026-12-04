@@ -326,6 +326,9 @@
               @usage-loaded="handleAccountUsageLoaded(row, $event)"
             />
           </template>
+          <template #cell-cache_rate_24h="{ row }">
+            <AccountCacheRateCell :stats="cacheRatesByAccountId[row.id]" :status="cacheRatesStatus" />
+          </template>
           <template #cell-proxy="{ row }">
             <div class="flex flex-col gap-1">
               <div v-if="row.proxy" class="flex items-center gap-2">
@@ -523,6 +526,8 @@ import type { SelectOption } from '@/components/common/Select.vue'
 import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.vue'
 import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
 import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vue'
+import AccountCacheRateCell from '@/components/account/AccountCacheRateCell.vue'
+import type { AccountCacheRate } from '@/api/admin/accounts'
 import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
 import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
@@ -1140,6 +1145,43 @@ const {
   }
 })
 
+const cacheRatesByAccountId = ref<Record<string, AccountCacheRate>>({})
+const cacheRatesStatus = ref<'loading' | 'ready' | 'error'>('loading')
+const cacheRatesRefresh = ref(0)
+
+// Ignore unrelated row metadata updates. Page and login changes invalidate older batches.
+const cacheRatePage = computed(() => hiddenColumns.has('cache_rate_24h') || !accounts.value.length
+  ? ''
+  : [pagination.page, pagination.page_size, ...accounts.value.map(account => account.id)].join(','))
+let cacheRateRequest: AbortController | null = null
+
+watch([cacheRatePage, () => authStore.sessionRevision, loading, cacheRatesRefresh], async (
+  [page, session, listLoading], [previousPage, previousSession]
+) => {
+  if (page !== previousPage || session !== previousSession) {
+    cacheRateRequest?.abort()
+    cacheRateRequest = null
+    cacheRatesByAccountId.value = {}
+    cacheRatesStatus.value = 'loading'
+  }
+  // A slow statistics request can span multiple automatic refresh intervals.
+  if (!page || listLoading || cacheRateRequest) return
+
+  const controller = new AbortController()
+  cacheRateRequest = controller
+  try {
+    const ids = accounts.value.map(account => account.id)
+    const { stats } = await adminAPI.accounts.getBatchCacheRate24h(ids, controller.signal)
+    if (controller.signal.aborted) return
+    cacheRatesByAccountId.value = stats
+    cacheRatesStatus.value = 'ready'
+  } catch {
+    if (!controller.signal.aborted) cacheRatesStatus.value = 'error'
+  } finally {
+    if (cacheRateRequest === controller) cacheRateRequest = null
+  }
+})
+
 const {
   selectedSet,
   selectedIds: selIds,
@@ -1192,7 +1234,9 @@ useSwipeSelect(accountTableRef, {
   batchUpdate
 }, swipeVirtualContext)
 
+let accountListRevision = 0
 const resetAutoRefreshCache = () => {
+  accountListRevision++
   autoRefreshETag.value = null
   upstreamBillingRateETag.value = null
 }
@@ -1500,6 +1544,7 @@ const refreshAccountsIncrementally = async () => {
   if (autoRefreshFetching.value) return
   syncAccountListDerivedParams()
   autoRefreshFetching.value = true
+  const revision = accountListRevision
   try {
     const result = await adminAPI.accounts.listWithEtag(
       pagination.page,
@@ -1518,6 +1563,7 @@ const refreshAccountsIncrementally = async () => {
       { etag: autoRefreshETag.value }
     )
 
+    if (revision !== accountListRevision) return
     if (result.etag) {
       autoRefreshETag.value = result.etag
     }
@@ -1528,6 +1574,8 @@ const refreshAccountsIncrementally = async () => {
       hasPendingListSync.value = false
     }
     upstreamBillingNow.value = Date.now()
+    // Usage changes even when the account metadata ETag returns 304.
+    cacheRatesRefresh.value++
 
     await refreshTodayStatsBatch()
   } catch (error) {
@@ -1854,6 +1902,7 @@ const allColumns = computed(() => {
     c.push({ key: 'groups', label: t('admin.accounts.columns.groups'), sortable: false })
   }
   c.push({ key: 'usage', label: t('admin.accounts.columns.usageWindows'), sortable: false })
+  c.push({ key: 'cache_rate_24h', label: t('admin.accounts.columns.cacheRate24h'), sortable: false })
   c.push(
     { key: 'proxy', label: t('admin.accounts.columns.proxy'), sortable: false },
     { key: 'priority', label: t('admin.accounts.columns.priority'), sortable: true },
@@ -2630,6 +2679,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  cacheRateRequest?.abort()
   upstreamBillingRateAbortController?.abort()
   if (usageBatchFlushTimer !== null) {
     clearTimeout(usageBatchFlushTimer)

@@ -10,6 +10,7 @@ const {
   listWithEtag,
   getById,
   getBatchTodayStats,
+  getBatchCacheRate24h,
   getBatchUsage,
   getUpstreamBillingProbeSettings,
   getAllProxies,
@@ -22,6 +23,7 @@ const {
   listWithEtag: vi.fn(),
   getById: vi.fn(),
   getBatchTodayStats: vi.fn(),
+  getBatchCacheRate24h: vi.fn(),
   getBatchUsage: vi.fn(),
   getUpstreamBillingProbeSettings: vi.fn(),
   getAllProxies: vi.fn(),
@@ -38,6 +40,7 @@ vi.mock('@/api/admin', () => ({
       getById,
       listWithEtag,
       getBatchTodayStats,
+      getBatchCacheRate24h,
       getBatchUsage,
       getUpstreamBillingProbeSettings,
       delete: vi.fn(),
@@ -61,16 +64,19 @@ vi.mock('@/stores/auth', () => ({
 
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
-  return { ...actual, useI18n: () => ({ t: (key: string) => key }) }
+  return { ...actual, useI18n: () => ({
+    t: (key: string, args?: { count?: number }) => key === 'admin.accounts.cacheRate24h.sampleCount' ? `24h · ${args?.count}` : key
+  }) }
 })
 
 const DataTableStub = defineComponent({
-  props: { data: { type: Array, default: () => [] }, loading: Boolean },
+  props: { columns: { type: Array, default: () => [] }, data: { type: Array, default: () => [] }, loading: Boolean },
   template: `
     <div>
       <template v-if="!loading"><div v-for="row in data" :key="row.id" :data-account-name="row.name">
         <slot name="cell-groups" :row="row" />
         <slot name="cell-usage" :row="row" />
+        <div v-if="columns.some(col => col.key === 'cache_rate_24h')" :data-cache-row="row.id"><slot name="cell-cache_rate_24h" :row="row" /></div>
         <slot name="cell-actions" :row="row" />
       </div></template>
     </div>
@@ -130,7 +136,7 @@ function mountView(stubActionMenu = true, realUsageCell = false) {
         AccountGroupsCell: AccountGroupsCellStub,
         AccountUsageCell: !realUsageCell,
         UpstreamBillingRateCell: true,
-        HelpTooltip: true,
+        HelpTooltip: false,
         Icon: true,
         Teleport: stubActionMenu
       }
@@ -166,6 +172,7 @@ describe('admin AccountsView lite account list', () => {
     listAccounts.mockReset().mockResolvedValue({ items: [listRow], total: 1, page: 1, page_size: 20, pages: 1 })
     listWithEtag.mockReset().mockResolvedValue({ notModified: true, etag: 'compact-etag', data: null })
     getById.mockReset().mockResolvedValue(fullAccount)
+    getBatchCacheRate24h.mockReset().mockResolvedValue({ stats: {} })
     getBatchTodayStats.mockReset().mockResolvedValue({ stats: {} })
     getBatchUsage.mockReset().mockResolvedValue({ usage: { '42': { five_hour: { utilization: 21 }, seven_day: { utilization: 31 } } }, errors: {} })
     getUpstreamBillingProbeSettings.mockReset().mockResolvedValue({ enabled: true })
@@ -217,6 +224,142 @@ describe('admin AccountsView lite account list', () => {
     await vi.advanceTimersByTimeAsync(6000)
     await flushPromises()
     expect(getBatchUsage).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('lists rolling cache rates after usage and batches only the current page', async () => {
+    listAccounts.mockResolvedValue({ items: [listRow, { ...listRow, id: 43 }, { ...listRow, id: 44 }], total: 3, pages: 1 })
+    getBatchCacheRate24h.mockResolvedValue({ stats: {
+      42: { cache_rate: 0.09, sample_count: 2 },
+      43: { cache_rate: 0, sample_count: 1 },
+      44: { cache_rate: null, sample_count: 0 },
+    } })
+    const wrapper = mountView()
+    await flushPromises()
+    const keys = wrapper.getComponent(DataTableStub).props('columns').map((col: any) => col.key)
+    expect(keys[keys.indexOf('usage') + 1]).toBe('cache_rate_24h')
+    expect(getBatchCacheRate24h).toHaveBeenCalledTimes(1)
+    expect(getBatchCacheRate24h.mock.calls[0][0]).toEqual([42, 43, 44])
+    expect(wrapper.get('[data-cache-row="42"]').text()).toContain('9.0%')
+    expect(wrapper.get('[data-cache-row="43"]').text()).toContain('0.0%')
+    expect(wrapper.get('[data-cache-row="44"]').text()).toContain('—')
+    const cell = wrapper.get('[data-cache-row="42"]')
+    const trigger = cell.get('[tabindex="0"]')
+    const tooltip = () => document.getElementById(trigger.attributes('aria-describedby')!)
+    expect(tooltip()?.getAttribute('role')).toBe('tooltip')
+    await cell.get('.group').trigger('mouseenter')
+    expect(tooltip()?.style.display).not.toBe('none')
+    expect(tooltip()?.textContent).toContain('24h · 2')
+    await cell.get('.group').trigger('mouseleave')
+    expect(tooltip()?.style.display).toBe('none')
+    await trigger.trigger('focusin')
+    expect(tooltip()?.style.display).not.toBe('none')
+    await cell.get('.group').trigger('mouseenter')
+    await cell.get('.group').trigger('mouseleave')
+    expect(tooltip()?.style.display).not.toBe('none')
+    await trigger.trigger('keydown', { key: 'Escape' })
+    expect(tooltip()?.style.display).toBe('none')
+    wrapper.unmount()
+  })
+
+  it('ignores the previous cache-rate batch after pagination and shows a failed refresh', async () => {
+    let resolveOld!: (value: unknown) => void
+    listAccounts.mockImplementation(async (page: number) => ({
+      items: [{ ...listRow, id: page === 1 ? 42 : 73 }], total: 21, pages: 2,
+    }))
+    getBatchCacheRate24h.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
+      .mockResolvedValueOnce({ stats: { 73: { cache_rate: 0.824, sample_count: 126 } } })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('[data-cache-row="42"]').text()).toContain('common.loading')
+    wrapper.getComponent({ name: 'Pagination' }).vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(getBatchCacheRate24h.mock.calls.map(args => args[0])).toEqual([[42], [73]])
+    resolveOld({ stats: { 42: { cache_rate: 1, sample_count: 1 } } })
+    await flushPromises()
+    expect(wrapper.get('[data-cache-row="73"]').text()).toContain('82.4%')
+    getBatchCacheRate24h.mockRejectedValueOnce(new Error('offline'))
+    await wrapper.get('[data-test="manual-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-cache-row="73"]').text()).toContain('admin.accounts.cacheRate24h.loadFailed')
+    wrapper.unmount()
+  })
+
+  it('refreshes rolling statistics even when auto-refresh returns 304', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))
+    getBatchCacheRate24h.mockResolvedValueOnce({ stats: { 42: { cache_rate: 0, sample_count: 1 } } })
+      .mockResolvedValueOnce({ stats: { 42: { cache_rate: 0.5, sample_count: 2 } } })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('[data-cache-row="42"]').text()).toContain('0.0%')
+    await vi.advanceTimersByTimeAsync(6000)
+    await flushPromises()
+    expect(getBatchCacheRate24h.mock.calls.map(args => args[0])).toEqual([[42], [42]])
+    expect(wrapper.get('[data-cache-row="42"]').text()).toContain('50.0%')
+    wrapper.unmount()
+  })
+
+  it('coalesces slow cache-rate requests across 304 refreshes while keeping the last measurement visible', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))
+    let calls = 0
+    getBatchCacheRate24h.mockImplementation(() => {
+      const n = ++calls
+      return new Promise(resolve => setTimeout(() => resolve({
+        stats: { 42: { cache_rate: n / 10, sample_count: n } },
+      }), 8000))
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(listWithEtag).toHaveBeenCalledOnce()
+    expect(getBatchCacheRate24h).toHaveBeenCalledOnce()
+    expect(wrapper.get('[data-cache-row="42"]').text()).toContain('10.0%')
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(getBatchCacheRate24h).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-cache-row="42"]').text()).toContain('10.0%')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(wrapper.get('[data-cache-row="42"]').text()).toContain('20.0%')
+    wrapper.unmount()
+  })
+
+  it('keeps the new page and its statistics when an older automatic list refresh finishes', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))
+    const pageRows = (id: number) => ({ items: [{ ...listRow, id }], total: 21, pages: 2 })
+    listAccounts.mockImplementation(async (page: number) => pageRows(page === 1 ? 42 : 73))
+    let finishOld!: (value: unknown) => void
+    listWithEtag.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
+    getBatchCacheRate24h.mockResolvedValue({ stats: { 73: { cache_rate: 1, sample_count: 1 } } })
+    const wrapper = mountView()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(listWithEtag).toHaveBeenCalledOnce()
+    wrapper.getComponent({ name: 'Pagination' }).vm.$emit('update:page', 2)
+    await flushPromises()
+    finishOld({ notModified: false, data: pageRows(42), etag: 'old-page' })
+    await flushPromises()
+    expect(getBatchCacheRate24h.mock.calls.map(args => args[0])).toEqual([[42], [73]])
+    expect(wrapper.get('[data-cache-row="73"]').text()).toContain('100.0%')
+    wrapper.unmount()
+  })
+
+  it('does not request hidden cache rates and loads them when the column is enabled', async () => {
+    localStorage.setItem('account-hidden-columns', JSON.stringify(['cache_rate_24h']))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(getBatchCacheRate24h).not.toHaveBeenCalled()
+    await wrapper.get('[title="admin.accounts.moreActions"]').trigger('click')
+    const toggle = wrapper.findAll('button').find(button => button.text() === 'admin.accounts.columns.cacheRate24h')
+    expect(toggle).toBeDefined()
+    await toggle!.trigger('click')
+    await flushPromises()
+    expect(getBatchCacheRate24h.mock.calls[0][0]).toEqual([42])
+    expect(wrapper.get('[data-cache-row="42"]').text()).toContain('admin.accounts.cacheRate24h.unavailable')
     wrapper.unmount()
   })
 

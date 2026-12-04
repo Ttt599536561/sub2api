@@ -2,7 +2,7 @@
 
 ## 当前代码和发布状态
 
-**待开发**　管理员账号列表增加滚动 24 小时真实请求缓存率。[需求与验收](../tasks/prd-admin-account-cache-rate.md)
+**本地已实现，待发布**　管理员账号列表在「用量窗口」右侧显示近 24 小时真实请求缓存率，悬浮或键盘聚焦可查看有输入计量的请求数。统计按账号批量查询，受限密钥沿用逐账号统计权限。隔离 PostgreSQL 和 Chromium 验收覆盖加权 9.0%、零命中 0.0%、无输入「—」与翻页。[需求与验收](../tasks/prd-admin-account-cache-rate.md) · [V1 回调与强制缓存计费的日志边界](../tasks/prd-admin-account-cache-rate.md#现有日志的边界)
 
 **0.2.24-r10 Linux 镜像已发布**　GitHub Actions 从应用提交 `767f4f00b` 和发布工作流 `e70009372` 构建两个 Linux 架构。正式标签为 `ghcr.io/ttt599536561/sub2api-custom:0.2.24-r10`。两个架构已通过原生运行与匿名拉取验证。服务器部署由用户另行安排。[镜像摘要与构建记录](../deploy/CUSTOM_IMAGE_0.2.24-r10.md)
 

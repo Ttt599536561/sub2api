@@ -272,12 +272,18 @@ export default {
         schedulable: 'Schedulable',
         todayStats: 'Today Stats',
         groups: 'Groups',
+        cacheRate24h: 'Cache rate (last 24h)',
         usageWindows: 'Usage Windows',
         proxy: 'Proxy',
         lastUsed: 'Last Used',
         createdAt: 'Created',
         expiresAt: 'Expires At',
         actions: 'Actions'
+      },
+      cacheRate24h: {
+        sampleCount: 'Last 24 hours · Requests with metered input: {count}',
+        loadFailed: 'Failed to load',
+        unavailable: 'Statistics unavailable'
       },
       schedulerScore: {
         baseShort: 'Base',

@@ -1,0 +1,72 @@
+package repository
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+)
+
+func (r *usageLogRepository) GetAccountCacheRates(ctx context.Context, accountIDs []int64, start, end time.Time) (map[int64]*usagestats.AccountCacheRate, error) {
+	ids := normalizePositiveInt64IDs(accountIDs)
+	result := make(map[int64]*usagestats.AccountCacheRate, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+
+	// Apply the same account scope as the list in the same snapshot as the token sums.
+	pg := entsql.Dialect(dialect.Postgres)
+	accounts := pg.Table(dbaccount.Table)
+	allowed := pg.Select(accounts.C(dbaccount.FieldID)).From(accounts)
+	dbaccount.IDIn(ids...)(allowed)
+	dbaccount.DeletedAtIsNil()(allowed)
+	if principal := adminaccess.RestrictedFromContext(ctx); principal != nil {
+		scope := scopedAdminAccountPredicates(principal.Policy, "accounts.stats.read")
+		if len(scope) == 0 {
+			return nil, infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
+		}
+		dbaccount.Or(scope...)(allowed)
+	}
+
+	allowedSQL, args := allowed.Query()
+	// Use input-side counters from usage logs. V2 probe results, scheduled
+	// account tests, and display-round fallback values live in separate tables.
+	query := fmt.Sprintf(`SELECT a.id,
+		SUM(u.cache_read_tokens)::numeric / NULLIF(SUM(u.input_tokens::bigint + u.cache_creation_tokens + u.cache_read_tokens), 0),
+		COUNT(u.account_id)
+	FROM (%s) a
+	LEFT JOIN usage_logs u ON u.account_id = a.id AND u.created_at >= $%d AND u.created_at < $%d
+		AND (u.input_tokens > 0 OR u.cache_creation_tokens > 0 OR u.cache_read_tokens > 0)
+	GROUP BY a.id`, allowedSQL, len(args)+1, len(args)+2)
+	q := r.sql
+	if tx := dbent.TxFromContext(ctx); tx != nil {
+		q = tx
+	}
+	rows, err := q.QueryContext(ctx, query, append(args, start, end)...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id int64
+		var stat usagestats.AccountCacheRate
+		if err := rows.Scan(&id, &stat.CacheRate, &stat.SampleCount); err != nil {
+			return nil, err
+		}
+		result[id] = &stat
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(result) != len(ids) {
+		return nil, infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
+	}
+	return result, nil
+}

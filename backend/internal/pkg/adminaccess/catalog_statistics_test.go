@@ -4,7 +4,7 @@ import "testing"
 
 func TestStatisticsAndOpenAIPermissions(t *testing.T) {
 	for action, routes := range map[string][]string{
-		"accounts.stats.read":     {"GET /accounts/:id/today-stats", "POST /accounts/today-stats/batch", "GET /accounts/:id/stats"},
+		"accounts.stats.read":     {"GET /accounts/:id/today-stats", "POST /accounts/today-stats/batch", "POST /accounts/cache-rate-24h/batch", "GET /accounts/:id/stats"},
 		"accounts.usage.read":     {"POST /accounts/usage/batch"},
 		"openai.quota.read":       {"GET /openai/accounts/:id/quota", "POST /openai/accounts/:id/quota/refresh"},
 		"openai.quota.reset":      {"POST /openai/accounts/:id/reset-quota"},

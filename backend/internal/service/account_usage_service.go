@@ -1525,6 +1525,22 @@ func (s *AccountUsageService) addWindowStats(ctx context.Context, account *Accou
 	}
 }
 
+// The reader verifies accounts.stats.read for the requested accounts in the same
+// database snapshot as the measurements and rejects partially authorized batches.
+type accountCacheRateReader interface {
+	GetAccountCacheRates(context.Context, []int64, time.Time, time.Time) (map[int64]*usagestats.AccountCacheRate, error)
+}
+
+// GetBatchCacheRate24h uses one cutoff for every account on the page.
+func (s *AccountUsageService) GetBatchCacheRate24h(ctx context.Context, accountIDs []int64) (map[int64]*usagestats.AccountCacheRate, error) {
+	reader, ok := s.usageLogRepo.(accountCacheRateReader)
+	if !ok {
+		return nil, fmt.Errorf("account cache rate statistics unavailable")
+	}
+	end := time.Now().UTC()
+	return reader.GetAccountCacheRates(ctx, accountIDs, end.Add(-24*time.Hour), end)
+}
+
 // GetTodayStats 获取账号今日统计
 func (s *AccountUsageService) GetTodayStats(ctx context.Context, accountID int64) (*WindowStats, error) {
 	if err := scopedAccountIDAccess(ctx, s.accountRepo, accountID, "accounts.stats.read", false); err != nil {

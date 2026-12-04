@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	adminhandler "github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -68,7 +69,8 @@ func (*scopedRouteStatisticsRepo) ListSchedulableCapacityByGroupIDs(context.Cont
 
 type scopedRouteStatisticsLogs struct {
 	service.UsageLogRepository
-	reads atomic.Int64
+	reads                            atomic.Int64
+	cacheWindowStart, cacheWindowEnd time.Time
 }
 
 func (s *scopedRouteStatisticsLogs) GetAccountTodayStats(context.Context, int64) (*usagestats.AccountStats, error) {
@@ -82,6 +84,21 @@ func (s *scopedRouteStatisticsLogs) GetAccountWindowStats(context.Context, int64
 func (s *scopedRouteStatisticsLogs) GetAccountUsageStats(context.Context, int64, time.Time, time.Time) (*usagestats.AccountUsageStatsResponse, error) {
 	s.reads.Add(1)
 	return &usagestats.AccountUsageStatsResponse{}, nil
+}
+
+// Emulate the scoped storage boundary so the route tests catch a lost principal.
+func (s *scopedRouteStatisticsLogs) GetAccountCacheRates(ctx context.Context, ids []int64, start, end time.Time) (map[int64]*usagestats.AccountCacheRate, error) {
+	s.reads.Add(1)
+	s.cacheWindowStart, s.cacheWindowEnd = start, end
+	stats := make(map[int64]*usagestats.AccountCacheRate, len(ids))
+	for _, id := range ids {
+		if id == 2 && adminaccess.RestrictedFromContext(ctx) != nil {
+			return nil, infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
+		}
+		rate := 0.0
+		stats[id] = &usagestats.AccountCacheRate{CacheRate: &rate, SampleCount: 1}
+	}
+	return stats, nil
 }
 
 type scopedRouteCapacityGroups struct{ service.GroupRepository }
@@ -112,6 +129,11 @@ func TestScopedAdminRegisteredStatisticsAndOpenAIRoutes(t *testing.T) {
 		{"accounts.stats.read", "GET", "/accounts/1/today-stats", "", 200},
 		{"accounts.stats.read", "GET", "/accounts/1/stats", "", 200},
 		{"accounts.stats.read", "POST", "/accounts/today-stats/batch", `{"account_ids":[1,1]}`, 200},
+		{"accounts.stats.read", "POST", "/accounts/cache-rate-24h/batch", `{"account_ids":[]}`, 200},
+		{"accounts.stats.read", "POST", "/accounts/cache-rate-24h/batch", `{"account_ids":[1,1]}`, 200},
+		{"accounts.stats.read", "POST", "/accounts/cache-rate-24h/batch", `{"account_ids":[2]}`, 404},
+		{"accounts.stats.read", "POST", "/accounts/cache-rate-24h/batch", `{"account_ids":[1,2]}`, 404},
+		{"accounts.stats.read", "POST", "/accounts/cache-rate-24h/batch", `{"account_ids":[0]}`, 400},
 		{"accounts.usage.read", "GET", "/accounts/1/usage", "", 200},
 		{"accounts.usage.read", "POST", "/accounts/usage/batch", `{"account_ids":[1,1]}`, 200},
 		{"openai.quota.read", "GET", "/openai/accounts/1/quota", "", 200},
@@ -197,4 +219,37 @@ func TestScopedAdminRegisteredStatisticsAndOpenAIRoutes(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestAdminAccountCacheRate24hBatchResponse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	logs := &scopedRouteStatisticsLogs{}
+	usage := service.NewAccountUsageService(nil, logs, nil, nil, nil, nil, nil, nil, service.NewUsageCache(), nil, nil)
+	accounts := adminhandler.NewAccountHandler(nil, nil, nil, nil, nil, nil, nil, usage, nil, nil, nil, nil, nil, nil)
+	router := gin.New()
+	registerAccountRoutes(router.Group("/api/v1/admin"), &handler.Handlers{Admin: &handler.AdminHandlers{Account: accounts}}, middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() }))
+	post := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/cache-rate-24h/batch", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	for _, body := range []string{`{}`, `{"account_ids":null}`, `{"account_ids":[1,-1]}`, `{"account_ids":[` + strings.Repeat("1,", 1000) + `1]}`} {
+		require.Equal(t, http.StatusBadRequest, post(body).Code)
+	}
+	empty := post(`{"account_ids":[]}`)
+	require.Equal(t, http.StatusOK, empty.Code)
+	require.JSONEq(t, `{"code":0,"message":"success","data":{"stats":{}}}`, empty.Body.String())
+	require.Zero(t, logs.reads.Load())
+
+	before := time.Now()
+	rec := post(`{"account_ids":[2,2]}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.JSONEq(t, `{"code":0,"message":"success","data":{"stats":{"2":{"cache_rate":0,"sample_count":1}}}}`, rec.Body.String())
+	require.EqualValues(t, 1, logs.reads.Load())
+	require.Equal(t, 24*time.Hour, logs.cacheWindowEnd.Sub(logs.cacheWindowStart))
+	require.False(t, logs.cacheWindowEnd.Before(before))
+	require.False(t, logs.cacheWindowEnd.After(time.Now()))
 }

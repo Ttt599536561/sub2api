@@ -53,6 +53,10 @@ func (h *AccountHandler) scopedAdminStatistics(c *gin.Context) bool {
 	path := strings.TrimPrefix(c.FullPath(), "/api/v1/admin/accounts")
 	action := ""
 	switch {
+	case c.Request.Method == "POST" && path == "/cache-rate-24h/batch":
+		// The cache-rate query authorizes each account in the same snapshot as the usage read.
+		h.GetBatchCacheRate24h(c)
+		return true
 	case c.Request.Method == "GET" && (path == "/:id/today-stats" || path == "/:id/stats"):
 		action = "accounts.stats.read"
 	case c.Request.Method == "GET" && path == "/:id/usage":
