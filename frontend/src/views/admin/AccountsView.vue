@@ -917,7 +917,10 @@ const queueBatchedUsage = (account: Account, options?: { force?: boolean }) => {
   }, 0)
 }
 
+let disposed = false
+
 const refreshTodayStatsBatch = async () => {
+  if (disposed) return
   // Why this checks both columns:
   // - today_stats column shows dedicated today's metrics.
   // - usage column also embeds today's stats for Key/Bedrock rows.
@@ -1120,6 +1123,13 @@ const syncAccountListDerivedParams = () => {
   requestParams.include_scheduler_score = shouldIncludeSchedulerScore() ? '1' : '0'
 }
 
+let accountListRevision = 0
+const resetAutoRefreshCache = () => {
+  accountListRevision++
+  autoRefreshETag.value = null
+  upstreamBillingRateETag.value = null
+}
+
 const {
   items: accounts,
   loading,
@@ -1131,7 +1141,11 @@ const {
   handlePageChange: baseHandlePageChange,
   handlePageSizeChange: baseHandlePageSizeChange
 } = useTableLoader<AccountListItem, any>({
-  fetchFn: adminAPI.accounts.list,
+  fetchFn: (...args) => {
+    // A debounced full reload can start after an incremental request for the old page.
+    resetAutoRefreshCache()
+    return adminAPI.accounts.list(...args)
+  },
   initialParams: {
     ...loadInitialAccountFilterValues(),
     type: '',
@@ -1155,12 +1169,16 @@ const cacheRatePage = computed(() => hiddenColumns.has('cache_rate_24h') || !acc
   : [pagination.page, pagination.page_size, ...accounts.value.map(account => account.id)].join(','))
 let cacheRateRequest: AbortController | null = null
 
+const cancelCacheRateRequest = () => {
+  cacheRateRequest?.abort()
+  cacheRateRequest = null
+}
+
 watch([cacheRatePage, () => authStore.sessionRevision, loading, cacheRatesRefresh], async (
   [page, session, listLoading], [previousPage, previousSession]
 ) => {
   if (page !== previousPage || session !== previousSession) {
-    cacheRateRequest?.abort()
-    cacheRateRequest = null
+    cancelCacheRateRequest()
     cacheRatesByAccountId.value = {}
     cacheRatesStatus.value = 'loading'
   }
@@ -1234,13 +1252,6 @@ useSwipeSelect(accountTableRef, {
   batchUpdate
 }, swipeVirtualContext)
 
-let accountListRevision = 0
-const resetAutoRefreshCache = () => {
-  accountListRevision++
-  autoRefreshETag.value = null
-  upstreamBillingRateETag.value = null
-}
-
 type AccountLoadOptions = {
   refreshTodayStats?: boolean
 }
@@ -1249,7 +1260,6 @@ const load = async (options: AccountLoadOptions = {}) => {
   const requestParams = params as any
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
-  resetAutoRefreshCache()
   pendingTodayStatsRefresh.value = false
   requestParams.lite = '1'
   await baseLoad()
@@ -1259,7 +1269,6 @@ const load = async (options: AccountLoadOptions = {}) => {
 const reload = async () => {
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
-  resetAutoRefreshCache()
   pendingTodayStatsRefresh.value = false
   await baseReload()
   await refreshTodayStatsBatch()
@@ -1403,7 +1412,6 @@ const debouncedReload = () => {
 const handlePageChange = (page: number) => {
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
-  resetAutoRefreshCache()
   pendingTodayStatsRefresh.value = true
   baseHandlePageChange(page)
 }
@@ -1411,7 +1419,6 @@ const handlePageChange = (page: number) => {
 const handlePageSizeChange = (size: number) => {
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
-  resetAutoRefreshCache()
   pendingTodayStatsRefresh.value = true
   baseHandlePageSizeChange(size)
 }
@@ -1425,7 +1432,6 @@ const handleSort = (key: string, order: AccountSortOrder) => {
   syncAccountListDerivedParams()
   pagination.page = 1
   hasPendingListSync.value = false
-  resetAutoRefreshCache()
   pendingTodayStatsRefresh.value = true
   load()
 }
@@ -1563,7 +1569,7 @@ const refreshAccountsIncrementally = async () => {
       { etag: autoRefreshETag.value }
     )
 
-    if (revision !== accountListRevision) return
+    if (disposed || revision !== accountListRevision) return
     if (result.etag) {
       autoRefreshETag.value = result.etag
     }
@@ -1586,6 +1592,9 @@ const refreshAccountsIncrementally = async () => {
 }
 
 const handleManualRefresh = async () => {
+  // The next batch must use a cutoff after this click, even when the page IDs stay the same.
+  cancelCacheRateRequest()
+  cacheRatesRefresh.value++
   await Promise.all([load(), loadUpstreamBillingProbeGlobalState()])
   // Force usage cells to refetch /usage on explicit user refresh.
   usageManualRefreshToken.value += 1
@@ -2637,6 +2646,9 @@ const handleClickOutside = (event: MouseEvent) => {
 }
 
 onMounted(async () => {
+  window.addEventListener('scroll', handleScroll, true)
+  window.addEventListener('resize', handleViewportResize)
+  document.addEventListener('click', handleClickOutside)
   if (typeof window !== 'undefined') {
     desktopViewportMediaQuery = window.matchMedia(desktopViewportQuery)
     isDesktopViewport.value = desktopViewportMediaQuery.matches
@@ -2656,6 +2668,7 @@ onMounted(async () => {
     adminAPI.proxies.getAll(),
     adminAPI.groups.getAll()
   ])
+  if (disposed) return
   if (proxiesResult.status === 'fulfilled') {
     proxies.value = proxiesResult.value
   } else {
@@ -2666,9 +2679,6 @@ onMounted(async () => {
   } else {
     console.error('Failed to load groups:', groupsResult.reason)
   }
-  window.addEventListener('scroll', handleScroll, true)
-  window.addEventListener('resize', handleViewportResize)
-  document.addEventListener('click', handleClickOutside)
 
   if (autoRefreshEnabled.value) {
     autoRefreshCountdown.value = autoRefreshIntervalSeconds.value
@@ -2679,7 +2689,8 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
-  cacheRateRequest?.abort()
+  disposed = true
+  cancelCacheRateRequest()
   upstreamBillingRateAbortController?.abort()
   if (usageBatchFlushTimer !== null) {
     clearTimeout(usageBatchFlushTimer)

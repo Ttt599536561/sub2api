@@ -34,6 +34,7 @@ export function useTableLoader<T, P extends Record<string, any>>(options: TableL
     pages: 0
   })
 
+  let disposed = false
   let abortController: AbortController | null = null
 
   const isAbortError = (error: any) => {
@@ -41,6 +42,8 @@ export function useTableLoader<T, P extends Record<string, any>>(options: TableL
   }
 
   const load = async () => {
+    // A debounced reload may fire after the component leaves the page.
+    if (disposed) return
     if (abortController) {
       abortController.abort()
     }
@@ -56,6 +59,7 @@ export function useTableLoader<T, P extends Record<string, any>>(options: TableL
         { signal: currentController.signal }
       )
 
+      if (currentController.signal.aborted) return
       items.value = response.items || []
       pagination.total = response.total || 0
       pagination.pages = response.pages || 0
@@ -93,6 +97,7 @@ export function useTableLoader<T, P extends Record<string, any>>(options: TableL
   }
 
   onUnmounted(() => {
+    disposed = true
     abortController?.abort()
   })
 

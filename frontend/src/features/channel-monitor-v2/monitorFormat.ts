@@ -69,7 +69,7 @@ export function formatMonitorMs(value: number | null | undefined): string {
 }
 
 export function formatMonitorCacheRate(rate: number, locale = monitorIntlLocale()): string {
-  return new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(rate * 100) + '%'
+  return new Intl.NumberFormat(locale, { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(rate)
 }
 
 export function formatMonitorSuccessRate(successRequests: number, requestCount: number): string {

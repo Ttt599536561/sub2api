@@ -2,9 +2,10 @@
 import { useI18n } from 'vue-i18n'
 import type { AccountCacheRate } from '@/api/admin/accounts'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import { formatMonitorCacheRate } from '@/features/channel-monitor-v2/monitorFormat'
 
 defineProps<{ stats?: AccountCacheRate; status: 'loading' | 'ready' | 'error' }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 </script>
 
 <template>
@@ -19,7 +20,7 @@ const { t } = useI18n()
   >
     <template #trigger="{ tooltipId }">
       <span tabindex="0" :aria-describedby="tooltipId" class="cursor-help rounded-sm border-b border-dotted border-gray-300 tabular-nums dark:border-dark-600">
-        {{ stats.cache_rate == null ? '—' : (stats.cache_rate * 100).toFixed(1) + '%' }}
+        {{ stats.cache_rate == null ? '—' : formatMonitorCacheRate(stats.cache_rate, locale) }}
       </span>
     </template>
   </HelpTooltip>

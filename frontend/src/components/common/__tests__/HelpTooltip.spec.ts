@@ -40,6 +40,25 @@ describe('HelpTooltip', () => {
     wrapper.unmount()
   })
 
+  it('dismisses a hover tooltip with Escape while another control has focus', async () => {
+    const outside = document.body.appendChild(document.createElement('button'))
+    const wrapper = mount(HelpTooltip, { attachTo: document.body, props: { content: 'hover details' } })
+    outside.focus()
+    const trigger = wrapper.get('.group')
+    await trigger.trigger('mouseenter')
+    expect(getTooltipElement().style.display).not.toBe('none')
+
+    outside.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(getTooltipElement().style.display).toBe('none')
+    expect(document.activeElement).toBe(outside)
+
+    await trigger.trigger('mouseleave')
+    await trigger.trigger('mouseenter')
+    expect(getTooltipElement().style.display).not.toBe('none')
+    wrapper.unmount()
+  })
+
   it('keeps a hover tooltip open while the pointer moves between the trigger and the tooltip', async () => {
     const wrapper = mount(HelpTooltip, {
       attachTo: document.body,

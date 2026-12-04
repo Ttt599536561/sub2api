@@ -100,3 +100,37 @@ func TestAccountCacheRatesBatch(t *testing.T) {
 	require.ErrorIs(t, err, infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在"))
 	require.Empty(t, result)
 }
+
+func TestAccountCacheRatesCacheCreationBreakdown(t *testing.T) {
+	ctx := t.Context()
+	tx := testTx(t)
+	user, account, group, key := createMonitorUsageFixture(t, ctx, tx, "account-cache-ttl", service.PlatformAntigravity)
+	repo := newUsageLogRepositoryWithSQL(nil, tx)
+	start := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i, tc := range []struct {
+		name                                                string
+		read, aggregate, short5m, long1h, short30m, long12h int64
+		want                                                float64
+	}{
+		{name: "historical write only", short5m: 50, long1h: 200, want: 0},
+		{name: "historical write and read", read: 250, short5m: 50, long1h: 200, want: .5},
+		{name: "aggregate takes precedence over mismatched details", read: 100, aggregate: 100, short5m: 50, long1h: 200, want: .5},
+		{name: "OpenAI TTL details already included in aggregate", read: 250, aggregate: 250, short30m: 50, long12h: 200, want: .5},
+		{name: "detail sum exceeds int32", read: 1500000000, short5m: 1500000000, long1h: 1500000000, want: 1.0 / 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at := start.Add(time.Duration(i) * time.Hour)
+			_, err := tx.ExecContext(ctx, `INSERT INTO usage_logs (user_id,api_key_id,account_id,group_id,created_at,model,
+				cache_read_tokens,cache_creation_tokens,cache_creation_5m_tokens,cache_creation_1h_tokens,cache_creation_30m_tokens,cache_creation_12h_tokens)
+				VALUES ($1,$2,$3,$4,$5,'model',$6,$7,$8,$9,$10,$11)`, user, key, account, group, at,
+				tc.read, tc.aggregate, tc.short5m, tc.long1h, tc.short30m, tc.long12h)
+			require.NoError(t, err)
+			rows, err := repo.GetAccountCacheRates(ctx, []int64{account}, at, at.Add(time.Hour))
+			require.NoError(t, err)
+			metric := rows[account]
+			require.EqualValues(t, 1, metric.SampleCount)
+			require.NotNil(t, metric.CacheRate)
+			require.InDelta(t, tc.want, *metric.CacheRate, 1e-12)
+		})
+	}
+}

@@ -77,8 +77,7 @@ function onDocumentClick(event: MouseEvent) {
 }
 
 function onDocumentKeydown(event: KeyboardEvent) {
-  if (props.trigger !== 'click') return
-  if (event.key === 'Escape') {
+  if (show.value && event.key === 'Escape') {
     closeTooltip()
   }
 }

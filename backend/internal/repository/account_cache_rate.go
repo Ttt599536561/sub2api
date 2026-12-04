@@ -38,12 +38,19 @@ func (r *usageLogRepository) GetAccountCacheRates(ctx context.Context, accountID
 	allowedSQL, args := allowed.Query()
 	// Use input-side counters from usage logs. V2 probe results, scheduled
 	// account tests, and display-round fallback values live in separate tables.
+	// Some Anthropic-compatible responses only report 5m/1h writes. OpenAI
+	// 30m/12h buckets already partition a validated aggregate.
 	query := fmt.Sprintf(`SELECT a.id,
-		SUM(u.cache_read_tokens)::numeric / NULLIF(SUM(u.input_tokens::bigint + u.cache_creation_tokens + u.cache_read_tokens), 0),
-		COUNT(u.account_id)
+		SUM(u.cache_read_tokens)::numeric / NULLIF(SUM(u.total_input), 0), COUNT(u.account_id)
 	FROM (%s) a
-	LEFT JOIN usage_logs u ON u.account_id = a.id AND u.created_at >= $%d AND u.created_at < $%d
-		AND (u.input_tokens > 0 OR u.cache_creation_tokens > 0 OR u.cache_read_tokens > 0)
+	LEFT JOIN (
+		SELECT account_id, created_at, cache_read_tokens,
+			input_tokens::bigint + cache_read_tokens +
+			CASE WHEN cache_creation_tokens > 0 THEN cache_creation_tokens
+			     ELSE GREATEST(cache_creation_5m_tokens, 0)::bigint + GREATEST(cache_creation_1h_tokens, 0)
+			END AS total_input
+		FROM usage_logs
+	) u ON u.account_id = a.id AND u.created_at >= $%d AND u.created_at < $%d AND u.total_input > 0
 	GROUP BY a.id`, allowedSQL, len(args)+1, len(args)+2)
 	q := r.sql
 	if tx := dbent.TxFromContext(ctx); tx != nil {

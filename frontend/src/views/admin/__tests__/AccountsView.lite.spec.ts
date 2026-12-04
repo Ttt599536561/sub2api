@@ -348,6 +348,56 @@ describe('admin AccountsView lite account list', () => {
     wrapper.unmount()
   })
 
+  it('keeps the filtered first page when a second-page auto-refresh finishes after the debounce', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))
+    const pageRows = (id: number) => ({ items: [{ ...listRow, id }], total: 21, pages: 2 })
+    listAccounts.mockImplementation(async (page, _size, filters) =>
+      pageRows((filters.search === 'rack' ? 100 : 0) + page))
+    let finishAuto!: (value: unknown) => void
+    listWithEtag.mockImplementationOnce(() => new Promise(resolve => { finishAuto = resolve }))
+    getBatchCacheRate24h.mockResolvedValue({ stats: { 101: { cache_rate: 0.5, sample_count: 1 } } })
+
+    const wrapper = mountView()
+    await flushPromises()
+    const pagination = wrapper.getComponent({ name: 'Pagination' })
+    pagination.vm.$emit('update:page', 2)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(5800)
+    wrapper.getComponent({ name: 'AccountTableFilters' }).vm.$emit('update:searchQuery', 'rack')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(listWithEtag).toHaveBeenCalledWith(2, expect.any(Number),
+      expect.objectContaining({ search: 'rack' }), expect.anything())
+    await vi.advanceTimersByTimeAsync(100)
+    await flushPromises()
+    expect(pagination.props('page')).toBe(1)
+    expect(wrapper.get('[data-cache-row="101"]').text()).toContain('50.0%')
+
+    finishAuto({ notModified: false, data: pageRows(102), etag: 'filtered-page-2' })
+    await flushPromises()
+    expect(pagination.props('page')).toBe(1)
+    expect(wrapper.get('[data-cache-row="101"]').text()).toContain('50.0%')
+    expect(getBatchCacheRate24h).not.toHaveBeenCalledWith([102], expect.anything())
+    wrapper.unmount()
+  })
+
+  it('obtains a new cache-rate snapshot after an explicit refresh during an in-flight batch', async () => {
+    let finishOld!: (value: unknown) => void
+    getBatchCacheRate24h.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
+      .mockResolvedValueOnce({ stats: { 42: { cache_rate: 0.9, sample_count: 2 } } })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(getBatchCacheRate24h).toHaveBeenCalledOnce()
+    await wrapper.get('[data-test="manual-refresh"]').trigger('click')
+    await flushPromises()
+    finishOld({ stats: { 42: { cache_rate: 0, sample_count: 1 } } })
+    await flushPromises()
+    expect(getBatchCacheRate24h.mock.calls.map(args => args[0])).toEqual([[42], [42]])
+    expect(wrapper.get('[data-cache-row="42"]').text()).toContain('90.0%')
+    wrapper.unmount()
+  })
+
   it('does not request hidden cache rates and loads them when the column is enabled', async () => {
     localStorage.setItem('account-hidden-columns', JSON.stringify(['cache_rate_24h']))
     const wrapper = mountView()
@@ -361,6 +411,60 @@ describe('admin AccountsView lite account list', () => {
     expect(getBatchCacheRate24h.mock.calls[0][0]).toEqual([42])
     expect(wrapper.get('[data-cache-row="42"]').text()).toContain('admin.accounts.cacheRate24h.unavailable')
     wrapper.unmount()
+  })
+
+  it('does not attach listeners or restart polling when initial catalogs arrive after unmount', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))
+    let finishCatalog!: (rows: unknown[]) => void
+    getAllProxies.mockImplementationOnce(() => new Promise(resolve => { finishCatalog = resolve }))
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.unmount()
+    const windowListen = vi.spyOn(window, 'addEventListener')
+    const documentListen = vi.spyOn(document, 'addEventListener')
+    finishCatalog([])
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(7000)
+    expect(listWithEtag).not.toHaveBeenCalled()
+    expect(windowListen.mock.calls.map(([type]) => type)).not.toContain('scroll')
+    expect(windowListen.mock.calls.map(([type]) => type)).not.toContain('resize')
+    expect(documentListen.mock.calls.map(([type]) => type)).not.toContain('click')
+  })
+
+  it('drops delayed list results and debounced filtering after leaving the page', async () => {
+    vi.useFakeTimers()
+    let finishList!: (value: unknown) => void
+    listAccounts.mockImplementationOnce(() => new Promise(resolve => { finishList = resolve }))
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.getComponent({ name: 'AccountTableFilters' }).vm.$emit('update:searchQuery', 'rack')
+    wrapper.unmount()
+    finishList({ items: [listRow], total: 1, pages: 1 })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(listAccounts).toHaveBeenCalledTimes(1)
+    expect(getBatchTodayStats).not.toHaveBeenCalled()
+    expect(getBatchCacheRate24h).not.toHaveBeenCalled()
+  })
+
+  it('drops an incremental response after unmount without requesting more account statistics', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))
+    let finishAuto!: (value: unknown) => void
+    listWithEtag.mockImplementationOnce(() => new Promise(resolve => { finishAuto = resolve }))
+    const wrapper = mountView()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(listWithEtag).toHaveBeenCalledOnce()
+    expect(getBatchTodayStats).toHaveBeenCalledOnce()
+    wrapper.unmount()
+    finishAuto({ notModified: true, etag: 'old-session' })
+    await flushPromises()
+    expect(getBatchTodayStats).toHaveBeenCalledOnce()
+    expect(getBatchCacheRate24h).toHaveBeenCalledOnce()
   })
 
   it('keeps lite=1 on the initial list request', async () => {
