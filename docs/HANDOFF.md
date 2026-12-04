@@ -2,6 +2,8 @@
 
 ## 当前代码和发布状态
 
+**待评审需求**　[DeepSeek 经 Sub2 转发时的稳定缓存键](../tasks/prd-deepseek-upstream-prompt-cache-key.md)。首个验证对象为 StraitAPI，当前阶段仅整理需求。
+
 **本地开发**　渠道监控 V2 分组平均 TPS 与自定义自动探测提示词已在主目录实现并完成本机验收。后续版本升级时包含数据库迁移 273。[需求与验收结果](../tasks/prd-channel-monitor-v2-average-tps.md#本机验收记录)
 
 **发布基线**　最新公开镜像为 `0.2.24-r11`，发行源码 `7308545ee`。该版本已包含管理员账号近 24 小时缓存率。分组平均 TPS 与自定义提示词待随新镜像发布。服务器运行版本由部署记录另行核实。[r11 镜像与升级说明](../deploy/CUSTOM_IMAGE_0.2.24-r11.md) · [账号缓存率口径与日志边界](../tasks/prd-admin-account-cache-rate.md#现有日志的边界)
