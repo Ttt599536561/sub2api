@@ -127,17 +127,18 @@ type manualProbeTestSender struct {
 	calls     int
 	groupID   int64
 	model     string
+	prompt    string
 	accountID int64
 }
 
-func (s *manualProbeTestSender) Probe(ctx context.Context, groupID int64, platform, model string) (monitorProbeResponse, error) {
+func (s *manualProbeTestSender) Probe(ctx context.Context, groupID int64, platform, model, prompt string) (monitorProbeResponse, error) {
 	ctx = context.WithValue(ctx, monitorProbeDispatchAccountKey{}, s.accountID)
 	if err := MarkMonitorProbeDispatched(ctx); err != nil {
 		return monitorProbeResponse{}, err
 	}
 	s.sentAt = time.Now()
 	s.calls++
-	s.groupID, s.model = groupID, model
+	s.groupID, s.model, s.prompt = groupID, model, prompt
 	return monitorProbeResponse{StatusCode: 200, AccountID: s.accountID, Body: []byte(`{"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}`)}, nil
 }
 
@@ -152,7 +153,7 @@ VALUES(145,NOW()-interval '1 minute',NOW()+interval '5 minutes',2,5,1,200,100,'s
 	require.NoError(t, err)
 	cfg.Version = 2
 	cfg.GroupIDs = []int64{144, 145}
-	cfg.LowTrafficDisplay = &ChannelMonitorV2LowTrafficConfig{Enabled: true, MinimumRealRequests: 5, PublishedGroups: []ChannelMonitorV2PublishedGroup{{GroupID: 144, ProbesPerRound: 1, ProbeModel: "other"}, {GroupID: 145, ProbesPerRound: 1, ProbeModel: "saved-model"}}}
+	cfg.LowTrafficDisplay = &ChannelMonitorV2LowTrafficConfig{Enabled: true, MinimumRealRequests: 5, PublishedGroups: []ChannelMonitorV2PublishedGroup{{GroupID: 144, ProbesPerRound: 1, ProbeModel: "other"}, {GroupID: 145, ProbesPerRound: 1, ProbeModel: "saved-model", CustomPromptEnabled: true, CustomPrompt: "automatic only"}}}
 	runCtx, cancel := context.WithCancel(ctx)
 	sender := &manualProbeTestSender{accountID: 701}
 	w := &ChannelMonitorV2ProbeWorker{db: db, repo: &manualProbeConfigStub{cfg: &cfg}, settings: &monitorProbeRuntimeStub{enabled: true}, runCtx: runCtx, cancel: cancel,
@@ -166,6 +167,7 @@ VALUES(145,NOW()-interval '1 minute',NOW()+interval '5 minutes',2,5,1,200,100,'s
 	require.Equal(t, 1, sender.calls)
 	require.EqualValues(t, 145, sender.groupID)
 	require.Equal(t, "saved-model", sender.model)
+	require.Empty(t, sender.prompt, "manual clicks retain the protocol default prompt")
 	var own, other int
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FILTER(WHERE group_id=145),COUNT(*) FILTER(WHERE group_id=144) FROM channel_monitor_v2_manual_probe_attempts WHERE manual_key_hash=$1", HashIdempotencyKey("test-key")).Scan(&own, &other))
 	require.Equal(t, 1, own)

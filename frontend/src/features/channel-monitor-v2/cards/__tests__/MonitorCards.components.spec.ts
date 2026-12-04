@@ -58,6 +58,25 @@ describe('MonitorCard', () => {
     expect(wrapper.get('[data-metric="availability"] dd').text()).toBe(availability == null ? '—' : '50.0%')
   })
 
+  it('formats the window TPS independently of availability in both card modes', async () => {
+    const pricing = { groups: [], userRates: {}, ratesAvailable: false }
+    const [regular] = buildCards({ ...pricing, range: '90m', coverage, dimensionGroups: [],
+      rows: [row({ metrics: { ...zeroMetrics, average_tps: 2 }, buckets: [] })],
+    })
+    const wrapper = mount(MonitorCard, { props: { card: regular, countdownSeconds: 60 } })
+    mounted.push(wrapper)
+    expect(wrapper.get('[data-metric="tps"] dd').text()).toBe('2.0 tok/s')
+    expect(wrapper.get('[data-metric="availability"] dd').text()).toBe('—')
+    for (const [average_tps, expected] of [[26, '26.0 tok/s'], [40, '40.0 tok/s'], [null, '—']] as const) {
+      const [published] = buildPublishedCards([{ group_id: 7, platform: 'openai', name: 'Published', health: 'unknown',
+        metric_health: { availability: 'unknown', cache: 'unknown', ttft: 'unknown' }, buckets: [],
+        metrics: { cache_rate: null, availability: null, ttft_p50_ms: null, average_tps },
+      }], pricing)
+      await wrapper.setProps({ card: published })
+      expect(wrapper.get('[data-metric="tps"] dd').text()).toBe(expected)
+    }
+  })
+
   it('renders independent nullable metrics and fixed-decimal cache rates on cards and buckets', async () => {
     const values = { cache_rate: 0.001, availability: null, ttft_p50_ms: 0 }
     const card = { ...cards()[0], metrics: values, health: 'no-data' as const,

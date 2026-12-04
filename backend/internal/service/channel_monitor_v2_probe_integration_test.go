@@ -59,6 +59,7 @@ func testChannelMonitorProbeDB(t *testing.T) *sql.DB {
 		"268_channel_monitor_v2_manual_probes.sql",
 		"269_channel_monitor_v2_probe_cadence.sql",
 		"270_channel_monitor_v2_durable_probe_plan.sql",
+		"273_channel_monitor_v2_average_tps.sql",
 	} {
 		migration, err := os.ReadFile("../../migrations/" + name)
 		require.NoError(t, err)

@@ -20,6 +20,7 @@ export default {
       "groupFallback": "Group {id}",
       "platformFallback": "Other",
       "empty": "No channels to display",
+      "averageTps": "Average TPS",
       "ttftUnavailable": "No first-token samples",
       "status": {
         "healthy": "Healthy",
@@ -150,6 +151,10 @@ export default {
       cacheMax: 'Fallback cache maximum %',
       ttftMin: 'Fallback first-token minimum ms',
       ttftMax: 'Fallback first-token maximum ms',
+      customPromptToggle: 'Customize TPS test prompt',
+      customPromptLabel: 'Probe prompt',
+      customPromptHint: 'Used for automatic probes when the previous complete interval had no real requests.',
+      customPromptRequired: 'Enter a prompt to save this group.',
       probeModel: 'Probe model',
       probeNow: 'Probe now',
       probeSaveFirst: 'Save the configuration before probing this group.',

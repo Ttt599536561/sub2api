@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -73,4 +74,26 @@ func TestChannelMonitorV2SavedPolicySurvivesLegacyScopeChange(t *testing.T) {
 	require.Equal(t, int64(3), cfg.LowTrafficDisplay.PublishedGroups[0].GroupID)
 	// A client supplying a new policy cannot explicitly publish that group.
 	require.ErrorIs(t, normalizeChannelMonitorV2Config(&cfg), ErrChannelMonitorV2InvalidConfig)
+}
+
+func TestChannelMonitorV2CustomPromptValidation(t *testing.T) {
+	for _, tc := range []struct {
+		groupJSON string
+		invalid   bool
+	}{
+		{`{}`, false},
+		{`{"custom_prompt_enabled":true,"custom_prompt":" \n\t　"}`, true},
+		{`{"custom_prompt_enabled":true,"custom_prompt":"第一段\n第二段"}`, false},
+		{`{"custom_prompt_enabled":false,"custom_prompt":"曾保存的文本"}`, false},
+	} {
+		group := ChannelMonitorV2PublishedGroup{GroupID: 42, ProbeModel: "test", ProbesPerRound: 3}
+		require.NoError(t, json.Unmarshal([]byte(tc.groupJSON), &group))
+		cfg := ChannelMonitorV2LowTrafficConfig{PublishedGroups: []ChannelMonitorV2PublishedGroup{group}}
+		err := cfg.validate(nil)
+		if tc.invalid {
+			require.ErrorIs(t, err, ErrChannelMonitorV2InvalidConfig)
+		} else {
+			require.NoError(t, err)
+		}
+	}
 }

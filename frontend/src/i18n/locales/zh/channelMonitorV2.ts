@@ -20,6 +20,7 @@ export default {
       "groupFallback": "分组 {id}",
       "platformFallback": "未分类",
       "empty": "暂无可展示的渠道",
+      "averageTps": "平均 TPS",
       "ttftUnavailable": "暂无首 Token 样本",
       "status": {
         "healthy": "健康",
@@ -148,6 +149,10 @@ export default {
       cacheMax: '备用缓存率上限 %',
       ttftMin: '备用首 Token 下限 ms',
       ttftMax: '备用首 Token 上限 ms',
+      customPromptToggle: 'TPS 测试提示词自定义',
+      customPromptLabel: '探测提示词',
+      customPromptHint: '上一完整汇总周期内没有真实请求时，自动探测使用此提示词。',
+      customPromptRequired: '请填写探测提示词后保存。',
       probeModel: '探测模型',
       probeNow: '立即探测',
       probeSaveFirst: '请先保存配置，再探测分组。',

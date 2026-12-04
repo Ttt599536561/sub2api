@@ -144,6 +144,43 @@ describe('MonitorSettingsPanel platform configuration', () => {
     wrapper.unmount()
   })
 
+  it('validates a custom prompt per group and preserves its text while disabled', async () => {
+    const published = { group_id: 42, probes_per_round: 3, probe_model: 'model',
+      cache_min_tenths: 800, cache_max_tenths: 900, ttft_min_ms: 200, ttft_max_ms: 800 }
+    const value = { ...config(), group_ids: [], low_traffic_display: {
+      enabled: true, minimum_real_requests: 20, published_groups: [published, { ...published, group_id: 43 }],
+    } }
+    mocks.groups.mockResolvedValue([42, 43].map(id => ({ id, platform: 'custom-provider', status: 'active', name: String(id) })))
+    const wrapper = await panel(value)
+    const toggle = wrapper.get('[data-prompt-toggle="42"]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    await toggle.trigger('click')
+    const field = wrapper.get('textarea[name="custom_prompt"]')
+    await field.setValue('  \n  ')
+    expect(field.attributes('aria-invalid')).toBe('true')
+    expect(wrapper.text()).toContain('channelMonitorV2.settings.customPromptRequired')
+    expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+    expect(mocks.updateConfig).not.toHaveBeenCalled()
+    const prompt = 'Answer in depth.\nGive two examples.'
+    await field.setValue(prompt)
+    expect(wrapper.get('[data-probe-group="42"]').attributes('disabled')).toBeDefined()
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig.mock.lastCall?.[0].low_traffic_display.published_groups).toMatchObject([
+      { group_id: 42, custom_prompt_enabled: true, custom_prompt: prompt },
+      { group_id: 43, custom_prompt_enabled: false, custom_prompt: '' },
+    ])
+    await toggle.trigger('click')
+    expect(wrapper.find('textarea[name="custom_prompt"]').exists()).toBe(false)
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig.mock.lastCall?.[0].low_traffic_display.published_groups[0])
+      .toMatchObject({ custom_prompt_enabled: false, custom_prompt: prompt })
+    await toggle.trigger('click')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea[name="custom_prompt"]').element.value).toBe(prompt)
+    wrapper.unmount()
+  })
+
   it('publishes only explicitly selected active monitored groups and validates independent thresholds and ranges', async () => {
     const groups = [
       { id: 42, name: 'Group A', platform: 'custom-provider', status: 'active' },

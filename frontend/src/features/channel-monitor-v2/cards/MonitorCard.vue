@@ -18,6 +18,7 @@ const metricValues = computed(() => {
   return {
     cache: metrics?.cache_rate == null ? '—' : formatMonitorCacheRate(metrics.cache_rate, locale.value),
     availability: metrics?.availability == null ? '—' : formatMonitorPercent(metrics.availability, locale.value),
+    tps: props.card.averageTps == null ? '—' : props.card.averageTps.toFixed(1) + ' tok/s',
     ttft: metrics?.ttft_p50_ms == null ? '—' : formatMonitorMs(metrics.ttft_p50_ms),
   }
 })
@@ -55,6 +56,10 @@ function statusLabel(health: CardHealth) {
         <dt>{{ t('channelMonitorV2.cards.ttft') }}</dt>
         <dd :aria-label="metricValues.ttft + ', ' + statusLabel(card.metricHealth.ttft)" :title="card.metrics && metricValues.ttft === '—' ? t('channelMonitorV2.cards.ttftUnavailable') : undefined">{{ metricValues.ttft }}</dd>
       </div>
+      <div data-metric="tps">
+        <dt>{{ t('channelMonitorV2.cards.averageTps') }}</dt>
+        <dd>{{ metricValues.tps }}</dd>
+      </div>
     </dl>
 
     <div class="monitor-card-timeline">
@@ -84,7 +89,7 @@ function statusLabel(health: CardHealth) {
 .monitor-health-badge[data-health="healthy"] { color: #047857; background: rgb(16 185 129 / .12); }
 .monitor-health-badge[data-health="warning"] { color: #a16207; background: rgb(245 158 11 / .12); }
 .monitor-health-badge[data-health="critical"] { color: #be123c; background: rgb(244 63 94 / .12); }
-.monitor-card-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; margin: 1rem 0; }
+.monitor-card-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; margin: 1rem 0; }
 .monitor-card-metrics > div { min-width: 0; border: 1px solid rgb(226 232 240 / .8); border-radius: .875rem; padding: .65rem .7rem; background: rgb(248 250 252 / .7); }
 .monitor-card-metrics dt { color: rgb(100 116 139); font-size: .625rem; line-height: 1.4; min-height: .875rem; }
 .monitor-card-metrics dd { margin: .4rem 0 0; color: rgb(100 116 139); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace; font-size: clamp(.75rem, 5.5cqw, 1.125rem); font-weight: 700; line-height: 1.35; letter-spacing: normal; font-variant-numeric: tabular-nums; white-space: nowrap; }

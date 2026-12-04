@@ -90,6 +90,7 @@ type ChannelMonitorV2Filter struct {
 }
 
 type ChannelMonitorV2Metric struct {
+	AverageTPS               *float64                `json:"average_tps"`
 	SuccessRequests          int64                   `json:"success_requests"`
 	ErrorRequests            int64                   `json:"error_requests"`
 	RequestCount             int64                   `json:"request_count"`
@@ -496,8 +497,19 @@ func (s *ChannelMonitorV2Service) Snapshot(ctx context.Context, filter ChannelMo
 	if err != nil {
 		return nil, err
 	}
-	if !admin && snap != nil {
+	if snap == nil {
+		return nil, nil
+	}
+	if !admin {
 		redactChannelMonitorV2Snapshot(snap, s.hideThroughputForViewer(ctx, admin))
+	} else if policy := snap.Config.LowTrafficDisplay; policy != nil && len(policy.PublishedGroups) > 0 {
+		// Only the configuration editor receives the saved probe instructions.
+		display := *policy
+		display.PublishedGroups = append([]ChannelMonitorV2PublishedGroup(nil), policy.PublishedGroups...)
+		for i := range display.PublishedGroups {
+			display.PublishedGroups[i].CustomPrompt = ""
+		}
+		snap.Config.LowTrafficDisplay = &display
 	}
 	return snap, nil
 }

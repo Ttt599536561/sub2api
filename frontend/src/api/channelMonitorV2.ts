@@ -5,6 +5,7 @@ export type HealthState = 'unknown' | 'healthy' | 'warning' | 'critical'
 export type SummaryHealth = HealthState | 'no-data'
 
 export interface MonitorSummaryMetrics {
+  average_tps?: number | null
   cache_rate: number | null
   availability: number | null
   ttft_p50_ms: number | null
@@ -39,6 +40,8 @@ export interface MonitorPublishedGroup {
   ttft_min_ms: number
   ttft_max_ms: number
   probe_model: string
+  custom_prompt_enabled?: boolean
+  custom_prompt?: string
 }
 
 export interface MonitorLowTrafficDisplay {
@@ -78,6 +81,7 @@ export interface LatencyMetric {
 }
 
 export interface MonitorMetric {
+  average_tps?: number | null
   success_requests: number
   error_requests: number
   request_count: number

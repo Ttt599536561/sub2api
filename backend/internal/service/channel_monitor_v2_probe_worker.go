@@ -33,6 +33,7 @@ func monitorProbeDispatchDeadline(ctx context.Context) time.Time {
 }
 
 type monitorProbeJob struct {
+	CustomPrompt     string    // selected from the saved settings for this automatic round
 	cadenceRound     time.Time // key of the shared automatic pacing plan
 	enabledPlatforms []string  // immutable platform snapshot for this configuration version
 	notBefore        time.Time // automatic slots may be claimed up to the next scheduler tick
@@ -46,6 +47,8 @@ type monitorProbeJob struct {
 }
 
 type monitorProbeOutcome struct {
+	OutputTokens      *int64
+	DurationMs        *float64
 	startedAt         *time.Time // actual execution start for a preclaimed automatic slot
 	status, reason    string
 	accountID         int64
@@ -403,13 +406,19 @@ SET last_transport_at=clock_timestamp() WHERE config_version=$1 AND round_start=
 // An unconfirmed send stays lost when its worker never returns.
 func (w *ChannelMonitorV2ProbeWorker) finishProbe(ctx context.Context, job monitorProbeJob, result monitorProbeOutcome) error {
 	table := job.attemptTable()
+	args := []any{job.groupID, job.round, job.ordinal, result.status, result.reason, result.accountID, result.startedAt, result.reservedAccountID}
+	measurements := ""
+	if !job.manual {
+		measurements = ",output_tokens=$9,duration_ms=$10"
+		args = append(args, result.OutputTokens, result.DurationMs)
+	}
 	res, err := w.db.ExecContext(ctx, `
 UPDATE `+table+`
-SET status=$4,reason=$5,account_id=NULLIF($6,0),started_at=COALESCE($7,started_at),finished_at=clock_timestamp()
+SET status=$4,reason=$5,account_id=NULLIF($6,0),started_at=COALESCE($7,started_at),finished_at=clock_timestamp()`+measurements+`
 WHERE group_id=$1 AND round_start=$2 AND ordinal=$3 AND (
    (status='running' AND account_id IS NULL AND $8::bigint=0)
    OR (account_id=$8 AND $8>0 AND ((status='running' AND reason='dispatching') OR (status='abandoned' AND reason='lost')))
-)`, job.groupID, job.round, job.ordinal, result.status, result.reason, result.accountID, result.startedAt, result.reservedAccountID)
+)`, args...)
 	if err != nil {
 		return err
 	}

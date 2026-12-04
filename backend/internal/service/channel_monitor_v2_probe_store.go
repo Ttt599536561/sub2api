@@ -269,7 +269,7 @@ WITH claimed AS (
  AND r.config_version=$4 AND r.round_end>$3 AND a.status='pending' AND a.cadence_slot IS NOT NULL
  AND a.planned_at BETWEEN $3 AND $5 AND a.planned_at<r.round_end
  AND g.status='active' AND g.deleted_at IS NULL AND (g.platform=ANY($6) OR g.platform=$7)
- RETURNING a.group_id,a.round_start,r.round_end,a.ordinal,r.probe_model,a.started_at
+ RETURNING a.group_id,a.round_start,r.round_end,a.ordinal,r.probe_model,a.started_at,r.previous_period_empty
 ) SELECT * FROM claimed ORDER BY started_at,group_id,ordinal`, pq.Array(ids), start, now, cfg.Version, now.Add(monitorProbeTick), pq.Array(platforms), PlatformComposite)
 	if err != nil {
 		return nil, err
@@ -278,8 +278,12 @@ WITH claimed AS (
 	var jobs []monitorProbeJob
 	for rows.Next() {
 		job := monitorProbeJob{cadenceRound: start, configVersion: cfg.Version, enabledPlatforms: platforms}
-		if err := rows.Scan(&job.groupID, &job.round, &job.roundEnd, &job.ordinal, &job.model, &job.notBefore); err != nil {
+		var previousPeriodEmpty bool
+		if err := rows.Scan(&job.groupID, &job.round, &job.roundEnd, &job.ordinal, &job.model, &job.notBefore, &previousPeriodEmpty); err != nil {
 			return nil, err
+		}
+		if group := groups[job.groupID]; previousPeriodEmpty && group.CustomPromptEnabled {
+			job.CustomPrompt = group.CustomPrompt
 		}
 		jobs = append(jobs, job)
 	}
@@ -292,13 +296,15 @@ WITH claimed AS (
 func planMonitorCadence(ctx context.Context, tx *sql.Tx, cfg *ChannelMonitorV2Config, ids []int64, platforms []string, start, now time.Time, period time.Duration) (bool, error) {
 	result, err := tx.ExecContext(ctx, `
 WITH decided AS (
- UPDATE channel_monitor_v2_display_rounds r SET probe_plan_eligible=(
+ UPDATE channel_monitor_v2_display_rounds r SET previous_period_empty=(traffic.requests=0), probe_plan_eligible=(
    (g.platform=ANY($5) OR g.platform=$6) AND g.deleted_at IS NULL AND g.status='active'
    AND NOT EXISTS (SELECT FROM channel_monitor_v2_probe_attempts a
                    WHERE a.group_id=r.group_id AND a.round_start=r.round_start AND a.cadence_slot IS NULL)
-   AND COALESCE((SELECT SUM(m.success_requests+m.error_requests) FROM channel_monitor_v2_metrics_1m m
-                 WHERE m.group_id=r.group_id AND m.platform=ANY($5) AND m.bucket_start >= $7 AND m.bucket_start < $2),0)<r.minimum_real_requests)
- FROM groups g WHERE r.group_id=g.id AND r.group_id=ANY($1) AND r.round_start >= $2 AND r.round_start <= $3
+   AND traffic.requests<r.minimum_real_requests)
+ FROM groups g CROSS JOIN LATERAL (
+   SELECT COALESCE(SUM(m.success_requests+m.error_requests),0) AS requests FROM channel_monitor_v2_metrics_1m m
+   WHERE m.group_id=g.id AND m.platform=ANY($5) AND m.bucket_start >= $7 AND m.bucket_start < $2
+ ) traffic WHERE r.group_id=g.id AND r.group_id=ANY($1) AND r.round_start >= $2 AND r.round_start <= $3
  AND r.round_end > $3 AND r.config_version=$4 AND r.probe_plan_eligible IS NULL
  RETURNING r.group_id,r.round_start,r.round_end,r.probes_per_round,r.probe_plan_eligible
 )

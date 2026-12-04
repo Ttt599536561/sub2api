@@ -254,8 +254,38 @@
                     </label>
                     <label class="block sm:col-span-2 lg:col-span-1">
                       <span class="input-label">{{ t('channelMonitorV2.settings.probeModel') }}</span>
-                      <input name="probe_model" class="input" type="text" :value="publishedGroup(group.id)?.probe_model" :disabled="saving" @input="setProbeModel(group.id, $event)" />
+                      <input name="probe_model" class="input" type="text" :value="publishedGroup(group.id)?.probe_model" :disabled="saving" @input="setPublishedText(group.id, 'probe_model', $event)" />
                     </label>
+                    <div class="space-y-2 sm:col-span-2 lg:col-span-3">
+                      <div class="flex items-center gap-3">
+                        <label :for="'prompt-toggle-' + group.id" class="input-label mb-0">{{ t('channelMonitorV2.settings.customPromptToggle') }}</label>
+                        <Toggle
+                          :id="'prompt-toggle-' + group.id"
+                          :data-prompt-toggle="group.id"
+                          :model-value="Boolean(publishedGroup(group.id)?.custom_prompt_enabled)"
+                          :disabled="saving"
+                          @update:model-value="setPromptEnabled(group.id, $event)"
+                        />
+                      </div>
+                      <template v-if="publishedGroup(group.id)?.custom_prompt_enabled">
+                        <label :for="'custom-prompt-' + group.id" class="input-label">{{ t('channelMonitorV2.settings.customPromptLabel') }}</label>
+                        <textarea
+                          :id="'custom-prompt-' + group.id"
+                          name="custom_prompt"
+                          class="input"
+                          rows="3"
+                          required
+                          :aria-invalid="!publishedGroup(group.id)?.custom_prompt?.trim()"
+                          :aria-describedby="'prompt-message-' + group.id"
+                          :value="publishedGroup(group.id)?.custom_prompt"
+                          :disabled="saving"
+                          @input="setPublishedText(group.id, 'custom_prompt', $event)"
+                        />
+                        <p :id="'prompt-message-' + group.id" class="text-xs" aria-live="polite">
+                          {{ t(publishedGroup(group.id)?.custom_prompt?.trim() ? 'channelMonitorV2.settings.customPromptHint' : 'channelMonitorV2.settings.customPromptRequired') }}
+                        </p>
+                      </template>
+                    </div>
                     <div v-if="systemModeV2 && savedProbeGroup(group.id)" class="sm:col-span-2 lg:col-span-3">
                       <button
                         type="button"
@@ -444,6 +474,7 @@ const lowTrafficValid = computed(() => {
       group.cache_min_tenths >= 0 && group.cache_max_tenths <= 1000 && group.cache_min_tenths <= group.cache_max_tenths &&
       Number.isSafeInteger(group.ttft_min_ms) && Number.isSafeInteger(group.ttft_max_ms) &&
       group.ttft_min_ms >= 0 && group.ttft_max_ms <= 2147483647 && group.ttft_min_ms <= group.ttft_max_ms &&
+      (!group.custom_prompt_enabled || Boolean(group.custom_prompt?.trim())) &&
       model.length > 0 && [...model].length <= 256 && !/\p{Cc}/u.test(model)
   })
 })
@@ -608,6 +639,8 @@ function togglePublishedGroup(groupID: number, event: Event) {
       ttft_min_ms: 200,
       ttft_max_ms: 800,
       probe_model: '',
+      custom_prompt_enabled: false,
+      custom_prompt: '',
     })
   } else if (!checked) {
     policy.published_groups = policy.published_groups.filter((group) => group.group_id !== groupID)
@@ -637,9 +670,14 @@ function setCacheRange(groupID: number, key: 'cache_min_tenths' | 'cache_max_ten
   group[key] = Number.isFinite(scaled) && Math.abs(Math.round(scaled) - scaled) < 1e-8 ? Math.round(scaled) : Number.NaN
 }
 
-function setProbeModel(groupID: number, event: Event) {
+function setPromptEnabled(groupID: number, enabled: boolean) {
   const group = publishedGroup(groupID)
-  if (group) group.probe_model = (event.target as HTMLInputElement).value
+  if (group) group.custom_prompt_enabled = enabled
+}
+
+function setPublishedText(groupID: number, key: 'probe_model' | 'custom_prompt', event: Event) {
+  const group = publishedGroup(groupID)
+  if (group) group[key] = (event.target as HTMLInputElement | HTMLTextAreaElement).value
 }
 function normalizeConfig(value: MonitorConfig): MonitorConfig {
   const ignored = value.ignored_error_categories
@@ -656,6 +694,8 @@ function normalizeConfig(value: MonitorConfig): MonitorConfig {
           ttft_min_ms: group.ttft_min_ms ?? 200,
           ttft_max_ms: group.ttft_max_ms ?? 800,
           probe_model: group.probe_model ?? '',
+          custom_prompt_enabled: group.custom_prompt_enabled ?? false,
+          custom_prompt: group.custom_prompt ?? '',
         })),
       }
     : value.low_traffic_display

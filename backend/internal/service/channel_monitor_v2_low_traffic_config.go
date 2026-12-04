@@ -19,13 +19,15 @@ type ChannelMonitorV2LowTrafficConfig struct {
 }
 
 type ChannelMonitorV2PublishedGroup struct {
-	GroupID        int64  `json:"group_id"`
-	ProbesPerRound int    `json:"probes_per_round"`
-	CacheMinTenths int    `json:"cache_min_tenths"`
-	CacheMaxTenths int    `json:"cache_max_tenths"`
-	TTFTMinMs      int    `json:"ttft_min_ms"`
-	TTFTMaxMs      int    `json:"ttft_max_ms"`
-	ProbeModel     string `json:"probe_model"`
+	GroupID             int64  `json:"group_id"`
+	ProbesPerRound      int    `json:"probes_per_round"`
+	CacheMinTenths      int    `json:"cache_min_tenths"`
+	CacheMaxTenths      int    `json:"cache_max_tenths"`
+	TTFTMinMs           int    `json:"ttft_min_ms"`
+	TTFTMaxMs           int    `json:"ttft_max_ms"`
+	ProbeModel          string `json:"probe_model"`
+	CustomPromptEnabled bool   `json:"custom_prompt_enabled"`
+	CustomPrompt        string `json:"custom_prompt"`
 }
 
 func (p *ChannelMonitorV2LowTrafficConfig) validate(monitored []int64) error {
@@ -54,6 +56,9 @@ func (p *ChannelMonitorV2LowTrafficConfig) validate(monitored []int64) error {
 		}
 		if g.TTFTMinMs < 0 || g.TTFTMaxMs > math.MaxInt32 || g.TTFTMinMs > g.TTFTMaxMs {
 			return fmt.Errorf("%w: invalid TTFT interval for group %d", ErrChannelMonitorV2InvalidConfig, g.GroupID)
+		}
+		if g.CustomPromptEnabled && strings.TrimSpace(g.CustomPrompt) == "" {
+			return fmt.Errorf("%w: custom_prompt is required for group %d", ErrChannelMonitorV2InvalidConfig, g.GroupID)
 		}
 		g.ProbeModel = strings.TrimSpace(g.ProbeModel)
 		if g.ProbeModel == "" || utf8.RuneCountInString(g.ProbeModel) > 256 || strings.IndexFunc(g.ProbeModel, unicode.IsControl) >= 0 {

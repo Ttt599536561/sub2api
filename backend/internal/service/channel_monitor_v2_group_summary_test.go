@@ -53,7 +53,7 @@ func TestChannelMonitorV2GroupSummaryLowTrafficStates(t *testing.T) {
 	m, _, _ = ChannelMonitorV2SummaryValues(input, th)
 	body, err := json.Marshal(m)
 	require.NoError(t, err)
-	require.JSONEq(t, `{"availability":null,"cache_rate":null,"ttft_p50_ms":null}`, string(body))
+	require.JSONEq(t, `{"availability":null,"cache_rate":null,"ttft_p50_ms":null,"average_tps":null}`, string(body))
 }
 
 func (s *channelMonitorV2RepoStub) GetGroupSummaries(context.Context, ChannelMonitorV2Filter, time.Time) (*ChannelMonitorV2GroupSummaries, error) {

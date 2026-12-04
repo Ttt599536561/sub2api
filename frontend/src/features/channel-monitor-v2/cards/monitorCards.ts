@@ -31,6 +31,7 @@ export interface MonitorCardData {
   providerLabel: string
   rateMultiplier: number | null
   health: CardHealth
+  averageTps: number | null
   metricHealth: { availability: CardHealth; cache: CardHealth; ttft: CardHealth }
   metrics: MonitorSummaryMetrics | null
   bars: MonitorBarData[]
@@ -162,6 +163,7 @@ export function buildPublishedCards(items: MonitorGroupSummary[], pricing: Pick<
       provider,
       rateMultiplier: group ? displayRate(pricing.userRates[group.id] ?? group.rate_multiplier, pricing.ratesAvailable) : null,
       metrics: item.metrics,
+      averageTps: item.metrics.average_tps ?? null,
       health: item.health,
       metricHealth: item.metric_health,
       bars: item.buckets.map(({ start, end, health, ...metrics }) => ({ id: start, start, end, health, metrics })),
@@ -203,6 +205,7 @@ export function buildCards(input: BuildCardsInput): MonitorCardData[] {
       providerLabel: PROVIDERS[provider] ?? rawPlatform.trim(),
       rateMultiplier: displayRate(rate, input.ratesAvailable),
       health: hasTraffic && row ? row.health.overall : 'no-data',
+      averageTps: row?.metrics.average_tps ?? null,
       metricHealth: {
         availability: hasTraffic && row ? row.health.error_rate : 'no-data',
         cache: latestBucket ? latestBucket.health.cache ?? 'unknown' : 'no-data',
