@@ -1,10 +1,6 @@
 # 渠道监控 V2 开发文档：按分组立即探测与色块判定
 
-2026-12-04 调度规则更新：本地已改为共同轮次内均匀错峰并发，取消 r7/r8 的全站预算、固定间隔与探测名额限制。下文有关旧预算的记录用于追溯历史。[最新调度与验收](../../changes/2026-12-04-channel-monitor-v2-probe-cadence.md)。
-
-本地 `main` 的后续提交 `ccaf07dc4` 已将自动尝试改为可恢复的异步队列，并按实际参与组错峰出站。最近已核验的公开镜像为 `0.2.24-r8`；本计划的勾选仅表示本地开发与验收状态。[可靠派发与摘要验证](../../changes/2026-12-04-channel-monitor-v2-probe-reliability.md) · [发布与部署记录](../../HANDOFF.md#当前代码和发布状态)
-
-**给接手开发的 AI**　~~逐项执行下方清单。~~ 可从已完成事项进入实现和复测。先读[本次 PRD](../../../tasks/prd-channel-monitor-v2-group-probe-status.md)，其中的验收结果是实现依据；真实请求门槛与备用指标沿用[低流量基线 PRD](../../../tasks/prd-channel-monitor-v2-low-traffic.md)。本文保留编码前的计划。r8 当时采用的预算、时间边界、迁移和验证结果见[实现交接](../../changes/2026-12-03-channel-monitor-v2-group-probe-status.md)。 勾选行保留原任务的删除线。**已替代**表示曾在旧版实现的做法，**未采用**表示设计备选，二者都不作为当前开发待办。
+归档。此计划记录 r8 按分组立即探测与色块判定的开发过程，旧预算与固定间隔已在 r9 调整。[现行需求](../../../tasks/prd-channel-monitor-v2-group-probe-status.md) · [r8 实现与验收](../../changes/2026-12-03-channel-monitor-v2-group-probe-status.md) · [r9 调度与可靠性](../../changes/2026-12-04-channel-monitor-v2-probe-reliability.md)
 
 **目标**　管理员可以用已保存的模型验证指定分组。普通用户通过现有颜色判断最近一次验证结果和各时段的稳定性。
 
