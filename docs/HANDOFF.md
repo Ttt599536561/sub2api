@@ -2,6 +2,8 @@
 
 ## 当前代码和发布状态
 
+**待确认需求**　用户渠道卡片增加平均 TPS，管理员可按组配置无真实请求时每次自动探测使用的提示词。[需求草案与验收](../tasks/prd-channel-monitor-v2-average-tps.md)
+
 **0.2.24-r11 Linux 镜像已发布**　应用源码 `7308545ee` 包含账号缓存率修复 `b5cfd7f54` 和 DOMPurify 3.5.0。正式标签 `ghcr.io/ttt599536561/sub2api-custom:0.2.24-r11` 已通过两个 Linux 架构的原生启动和匿名拉取验证。[镜像摘要与构建记录](../deploy/CUSTOM_IMAGE_0.2.24-r11.md)
 
 **r11 账号缓存率**　管理员账号列表在「用量窗口」右侧显示近 24 小时真实请求缓存率，悬浮或键盘聚焦可查看有输入计量的请求数。统计按账号批量查询，受限密钥沿用逐账号统计权限。隔离 PostgreSQL 和 Chromium 验收覆盖加权 9.0%、零命中 0.0%、无输入「—」与翻页。[需求与验收](../tasks/prd-admin-account-cache-rate.md) · [既有用量日志的边界](../tasks/prd-admin-account-cache-rate.md#现有日志的边界)
