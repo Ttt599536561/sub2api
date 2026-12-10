@@ -130,6 +130,15 @@ FROM jsonb_populate_record(NULL::channel_monitor_v2_config,$1::jsonb) AS old WHE
 	}
 	configured, err := repo.UpdateConfig(ctx, *cfg, cfg.Version)
 	require.NoError(t, err)
+	// A policy saved by the old prompt editor must still load through the admin config API.
+	_, err = integrationDB.ExecContext(ctx, `UPDATE channel_monitor_v2_config SET low_traffic_display =
+		jsonb_set(low_traffic_display, '{published_groups,0}', (low_traffic_display #> '{published_groups,0}')
+			|| '{"custom_prompt_enabled":true,"custom_prompt":"legacy text"}'::jsonb) WHERE id=1`)
+	require.NoError(t, err)
+	fromOldEditor, err := repo.GetConfig(ctx)
+	require.NoError(t, err)
+	require.Equal(t, configured, fromOldEditor)
+
 	start := time.Now().UTC().Truncate(5 * time.Minute)
 	end := start.Add(10 * time.Minute)
 	filter := service.ChannelMonitorV2Filter{Start: start, End: end, Bucket: 5 * time.Minute}

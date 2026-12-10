@@ -33,7 +33,6 @@ func monitorProbeDispatchDeadline(ctx context.Context) time.Time {
 }
 
 type monitorProbeJob struct {
-	CustomPrompt     string    // selected from the saved settings for this automatic round
 	cadenceRound     time.Time // key of the shared automatic pacing plan
 	enabledPlatforms []string  // immutable platform snapshot for this configuration version
 	notBefore        time.Time // automatic slots may be claimed up to the next scheduler tick

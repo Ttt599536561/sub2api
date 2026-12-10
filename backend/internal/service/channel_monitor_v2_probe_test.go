@@ -67,7 +67,7 @@ type monitorProbeSenderStub struct {
 	isProbe     bool
 }
 
-func (s *monitorProbeSenderStub) Probe(ctx context.Context, groupID int64, platform, model, _ string) (monitorProbeResponse, error) {
+func (s *monitorProbeSenderStub) Probe(ctx context.Context, groupID int64, platform, model string) (monitorProbeResponse, error) {
 	s.groupID, s.platform, s.model = groupID, platform, model
 	s.isProbe = isMonitorProbeContext(ctx)
 	if s.dispatched {
@@ -357,7 +357,7 @@ func TestChannelMonitorV2ProbeDispatchCannotCrossRoundBoundary(t *testing.T) {
 
 func TestChannelMonitorV2ProbeSenderRejectsUnknownPlatform(t *testing.T) {
 	sender := &monitorProbeGatewaySender{}
-	_, err := sender.Probe(context.Background(), 42, "not-a-platform", "probe-model", "")
+	_, err := sender.Probe(context.Background(), 42, "not-a-platform", "probe-model")
 	require.Error(t, err)
 }
 
@@ -413,7 +413,7 @@ func TestChannelMonitorV2ProbeSkipsBusyOrUnrelatedAccount(t *testing.T) {
 			gateway := &monitorProbeOpenAIGatewayStub{account: &Account{ID: 812, GroupIDs: scenario.groups, Concurrency: 1}}
 			capacity := &monitorProbeAccountSlotStub{allowed: scenario.allowed}
 			sender := &monitorProbeGatewaySender{openai: gateway, concurrency: capacity}
-			_, err := sender.Probe(context.Background(), 42, PlatformGrok, "compatible-probe-model", "")
+			_, err := sender.Probe(context.Background(), 42, PlatformGrok, "compatible-probe-model")
 			require.Error(t, err)
 			require.False(t, gateway.called)
 			require.False(t, capacity.released)
@@ -425,7 +425,7 @@ func TestChannelMonitorV2ProbeOpenAIUsesChatCompletionsAdapter(t *testing.T) {
 	gateway := &monitorProbeOpenAIGatewayStub{account: &Account{ID: 812, GroupIDs: []int64{42}, Concurrency: 5}}
 	capacity := &monitorProbeAccountSlotStub{allowed: true}
 	sender := &monitorProbeGatewaySender{openai: gateway, concurrency: capacity}
-	got, err := sender.Probe(context.Background(), 42, PlatformGrok, "compatible-probe-model", "")
+	got, err := sender.Probe(context.Background(), 42, PlatformGrok, "compatible-probe-model")
 	require.NoError(t, err)
 	require.True(t, gateway.called)
 	require.Equal(t, int64(42), gateway.groupID)

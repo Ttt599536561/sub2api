@@ -21,7 +21,7 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 	for i, id := range []*int64{&b, &c} {
 		require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO groups(name,platform) VALUES ($1,'openai') RETURNING id", fmt.Sprintf("tps-%d", i)).Scan(id))
 	}
-	end := time.Now().UTC().Truncate(time.Hour)
+	end := time.Now().UTC().Truncate(24 * time.Hour)
 	f := service.ChannelMonitorV2Filter{Start: end.Add(-90 * time.Minute), End: end, Bucket: 5 * time.Minute, RestrictGroups: true, AllowedGroupIDs: []int64{a, b, c}}
 	cfg := service.ChannelMonitorV2Config{Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}}, LowTrafficDisplay: &service.ChannelMonitorV2LowTrafficConfig{Enabled: true}}
 	for _, id := range f.AllowedGroupIDs {
@@ -44,12 +44,14 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, ordinary.Items, len(want))
 		for _, item := range ordinary.Items {
+			require.Contains(t, want, *item.GroupID)
 			assertCard(item.Metrics, want[*item.GroupID])
 		}
 		published := &service.ChannelMonitorV2GroupSummaries{}
 		require.NoError(t, repo.populateGroupSummaries(ctx, filter, cfg, filter.End, published))
 		require.Len(t, published.Items, len(want))
 		for _, item := range published.Items {
+			require.Contains(t, want, item.GroupID)
 			assertCard(item.Metrics, want[item.GroupID])
 		}
 	}
@@ -73,14 +75,49 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 	addProbe(c, 1, early, early.Add(time.Second), "failure", 999, 10)
 	addProbe(c, 2, early, early.Add(time.Second), "success", nil, 500)
 	addProbe(c, 3, early, early.Add(time.Second), "success", 999, nil)
-	addProbe(c, 4, f.Start.Add(-time.Hour), f.Start.Add(-time.Minute), "success", 999, 1000)
+	expired := end.Add(-31 * 24 * time.Hour)
+	addProbe(c, 4, expired, expired.Add(time.Second), "success", 999, 1000)
 	addProbe(c, 5, early, end.Add(time.Minute), "success", 999, 1000)
-	_, err := tx.ExecContext(ctx, `INSERT INTO ops_error_logs (user_id,api_key_id,account_id,group_id,created_at,platform,model,error_phase,error_type,status_code)
+	// A successful manual run has no upstream usage sample in the automatic table.
+	_, err := tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_manual_probe_attempts
+		(group_id,round_start,ordinal,planned_at,started_at,finished_at,status,account_id,manual_actor,manual_key_hash,manual_config_version)
+		VALUES ($1,$2,1,$2,$2,$3,'success',$4,'test','manual-tps',1)`, c, early, early.Add(time.Second), account)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `INSERT INTO ops_error_logs (user_id,api_key_id,account_id,group_id,created_at,platform,model,error_phase,error_type,status_code)
 	    VALUES ($1,$2,$3,$4,$5,'openai','text','upstream','upstream_error',502)`, user, key, account, a, early)
 	require.NoError(t, err)
-	average, short := 26.0, 2.0
-	want[a], want[b] = &average, &short
-	check(f, want)
+	// Distinct older samples prove both card queries use the selected window.
+	for i, sample := range []struct {
+		age    time.Duration
+		tokens int
+	}{{3 * time.Hour, 38}, {3 * 24 * time.Hour, 42}, {15 * 24 * time.Hour, 48}} {
+		start := end.Add(-sample.age)
+		addProbe(a, i+3, start, start.Add(time.Second), "success", sample.tokens, 1000)
+	}
+	short := 2.0
+	want[b] = &short
+	checkWindows := func(hasReal bool) {
+		t.Helper()
+		for _, window := range []struct {
+			name             string
+			duration, bucket time.Duration
+			probeTPS         float64
+		}{
+			{"90m", 90 * time.Minute, 5 * time.Minute, 26},
+			{"24h", 24 * time.Hour, time.Hour, 30},
+			{"7d", 7 * 24 * time.Hour, 12 * time.Hour, 33},
+			{"30d", 30 * 24 * time.Hour, 24 * time.Hour, 36},
+		} {
+			filter := f
+			filter.Range, filter.Start, filter.Bucket = window.name, end.Add(-window.duration), window.bucket
+			expected := window.probeTPS
+			if hasReal {
+				expected = 40
+			}
+			check(filter, map[int64]*float64{a: &expected, b: &short, c: nil})
+		}
+	}
+	checkWindows(false)
 	addUsage := func(group int64, at time.Time, output int, duration any, kind service.RequestType, mode string) {
 		t.Helper()
 		_, err := tx.ExecContext(ctx, `INSERT INTO usage_logs (user_id,api_key_id,account_id,group_id,request_id,created_at,model,output_tokens,duration_ms,request_type,billing_mode)
@@ -94,7 +131,7 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 	addUsage(c, end, 999, 100, service.RequestTypeSync, "token")
 	real := 40.0
 	want[a] = &real
-	check(f, want)
+	checkWindows(true)
 	// The "other models" filter must use the display mapping on both sources.
 	cfg.Platforms[0].Models = []string{"selected-model"}
 	filtered := f

@@ -83,21 +83,6 @@ func (s *channelMonitorV2RepoStub) GetAggregationWatermark(context.Context) (*Ch
 	return &ChannelMonitorV2AggregationWatermark{}, nil
 }
 
-func TestChannelMonitorV2AdminSnapshotHidesSavedPrompt(t *testing.T) {
-	cfg := ChannelMonitorV2Config{Enabled: true, LowTrafficDisplay: &ChannelMonitorV2LowTrafficConfig{
-		PublishedGroups: []ChannelMonitorV2PublishedGroup{{GroupID: 3, ProbeModel: "test", CustomPrompt: "private", CustomPromptEnabled: true}},
-	}}
-	repo := &channelMonitorV2RepoStub{config: cfg, snap: &ChannelMonitorV2Snapshot{Config: cfg}}
-	svc := NewChannelMonitorV2Service(repo)
-	snapshot, err := svc.Snapshot(t.Context(), ChannelMonitorV2Filter{}, true)
-	require.NoError(t, err)
-	require.Empty(t, snapshot.Config.LowTrafficDisplay.PublishedGroups[0].CustomPrompt)
-	require.Equal(t, "test", snapshot.Config.LowTrafficDisplay.PublishedGroups[0].ProbeModel)
-	saved, err := svc.GetConfig(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, "private", saved.LowTrafficDisplay.PublishedGroups[0].CustomPrompt)
-}
-
 func TestChannelMonitorV2BootstrapProgress(t *testing.T) {
 	now := time.Date(2026, 8, 7, 12, 0, 0, 0, time.UTC)
 

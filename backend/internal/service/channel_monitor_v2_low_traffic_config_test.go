@@ -76,24 +76,15 @@ func TestChannelMonitorV2SavedPolicySurvivesLegacyScopeChange(t *testing.T) {
 	require.ErrorIs(t, normalizeChannelMonitorV2Config(&cfg), ErrChannelMonitorV2InvalidConfig)
 }
 
-func TestChannelMonitorV2CustomPromptValidation(t *testing.T) {
-	for _, tc := range []struct {
-		groupJSON string
-		invalid   bool
-	}{
-		{`{}`, false},
-		{`{"custom_prompt_enabled":true,"custom_prompt":" \n\t　"}`, true},
-		{`{"custom_prompt_enabled":true,"custom_prompt":"第一段\n第二段"}`, false},
-		{`{"custom_prompt_enabled":false,"custom_prompt":"曾保存的文本"}`, false},
-	} {
-		group := ChannelMonitorV2PublishedGroup{GroupID: 42, ProbeModel: "test", ProbesPerRound: 3}
-		require.NoError(t, json.Unmarshal([]byte(tc.groupJSON), &group))
-		cfg := ChannelMonitorV2LowTrafficConfig{PublishedGroups: []ChannelMonitorV2PublishedGroup{group}}
-		err := cfg.validate(nil)
-		if tc.invalid {
-			require.ErrorIs(t, err, ErrChannelMonitorV2InvalidConfig)
-		} else {
-			require.NoError(t, err)
-		}
-	}
+func TestChannelMonitorV2IgnoresRetiredPromptSettings(t *testing.T) {
+	const oldPolicy = `{"enabled":true,"minimum_real_requests":5,"published_groups":[
+		{"group_id":42,"probe_model":"test","probes_per_round":3,"custom_prompt_enabled":true,"custom_prompt":" "}]}`
+	var policy ChannelMonitorV2LowTrafficConfig
+	require.NoError(t, json.Unmarshal([]byte(oldPolicy), &policy))
+	require.NoError(t, policy.validate([]int64{42}))
+	encoded, err := json.Marshal(policy)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "custom_prompt")
+	require.Equal(t, "test", policy.PublishedGroups[0].ProbeModel)
+	require.Equal(t, 3, policy.PublishedGroups[0].ProbesPerRound)
 }

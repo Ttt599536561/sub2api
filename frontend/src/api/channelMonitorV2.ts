@@ -40,8 +40,6 @@ export interface MonitorPublishedGroup {
   ttft_min_ms: number
   ttft_max_ms: number
   probe_model: string
-  custom_prompt_enabled?: boolean
-  custom_prompt?: string
 }
 
 export interface MonitorLowTrafficDisplay {

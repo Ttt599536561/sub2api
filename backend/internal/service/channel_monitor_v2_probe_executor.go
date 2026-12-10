@@ -132,7 +132,7 @@ type monitorProbeRouteLookup interface {
 }
 
 type monitorProbeSender interface {
-	Probe(context.Context, int64, string, string, string) (monitorProbeResponse, error)
+	Probe(context.Context, int64, string, string) (monitorProbeResponse, error)
 }
 
 type monitorProbeOpenAIGateway interface {
@@ -187,11 +187,7 @@ func (e *monitorProbeExecutor) run(ctx context.Context, job monitorProbeJob, ena
 		return notDispatched()
 	}
 	probeCtx = context.WithValue(probeCtx, monitorProbeRequestedModelKey{}, model)
-	customPrompt := job.CustomPrompt
-	if job.manual {
-		customPrompt = ""
-	}
-	response, err := e.sender.Probe(probeCtx, group.ID, platform, model, customPrompt)
+	response, err := e.sender.Probe(probeCtx, group.ID, platform, model)
 	if !monitorProbeWasDispatched(probeCtx) {
 		return notDispatched()
 	}
@@ -286,7 +282,7 @@ type monitorProbeGatewaySender struct {
 	concurrency monitorProbeAccountSlots
 }
 
-func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, platform, model, customPrompt string) (monitorProbeResponse, error) {
+func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, platform, model string) (monitorProbeResponse, error) {
 	if s == nil || groupID <= 0 || strings.TrimSpace(platform) == "" || strings.TrimSpace(model) == "" {
 		return monitorProbeResponse{}, errors.New("invalid probe target")
 	}
@@ -299,11 +295,11 @@ func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, pl
 	forcedCtx := context.WithValue(ctx, ctxkey.ForcePlatform, platform)
 	switch spec.Gateway {
 	case domain.PlatformGatewayOpenAI:
-		return s.probeOpenAI(forcedCtx, groupID, platform, model, customPrompt)
+		return s.probeOpenAI(forcedCtx, groupID, platform, model)
 	case domain.PlatformGatewayGemini, domain.PlatformGatewayAntigravity:
-		return s.probeGemini(forcedCtx, groupID, platform, model, customPrompt)
+		return s.probeGemini(forcedCtx, groupID, platform, model)
 	case domain.PlatformGatewayAnthropic:
-		return s.probeAnthropicGateway(forcedCtx, groupID, platform, model, customPrompt)
+		return s.probeAnthropicGateway(forcedCtx, groupID, platform, model)
 	default:
 		return monitorProbeResponse{}, fmt.Errorf("unsupported probe gateway %q", spec.Gateway)
 	}
@@ -370,24 +366,7 @@ func (s *monitorProbeGatewaySender) acquireAccount(ctx context.Context, groupID 
 	return slot.ReleaseFunc, nil
 }
 
-// Only automatic probes in an idle group carry a custom prompt.
-func monitorProbeText(custom string) (string, int) {
-	if custom != "" {
-		return custom, 256
-	}
-	return "Reply with OK.", 1
-}
-
-func monitorProbeMessagesBody(model, custom string) []byte {
-	prompt, limit := monitorProbeText(custom)
-	body, _ := json.Marshal(gin.H{
-		"model": model, "stream": false, "max_tokens": limit,
-		"messages": []gin.H{{"role": "user", "content": prompt}},
-	})
-	return body
-}
-
-func (s *monitorProbeGatewaySender) probeOpenAI(ctx context.Context, groupID int64, platform, model, customPrompt string) (monitorProbeResponse, error) {
+func (s *monitorProbeGatewaySender) probeOpenAI(ctx context.Context, groupID int64, platform, model string) (monitorProbeResponse, error) {
 	if s.openai == nil {
 		return monitorProbeResponse{}, errors.New("OpenAI gateway is unavailable")
 	}
@@ -400,7 +379,8 @@ func (s *monitorProbeGatewaySender) probeOpenAI(ctx context.Context, groupID int
 	}
 	defer release()
 	ctx = context.WithValue(ctx, monitorProbeDispatchAccountKey{}, account.ID)
-	body := monitorProbeMessagesBody(model, customPrompt)
+	modelJSON, _ := json.Marshal(model)
+	body := []byte(fmt.Sprintf(`{"model":%s,"messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":1,"stream":false}`, modelJSON))
 	c, recorder := newMonitorProbeContext(ctx, "/v1/chat/completions", body)
 	forward, err := s.openai.ForwardAsChatCompletions(ctx, c, account, body, "", "")
 	response := monitorProbeResponse{StatusCode: recorder.Code, Body: recorder.Body.Bytes(), AccountID: account.ID, CompletedAt: time.Now()}
@@ -410,7 +390,7 @@ func (s *monitorProbeGatewaySender) probeOpenAI(ctx context.Context, groupID int
 	return response, err
 }
 
-func (s *monitorProbeGatewaySender) probeAnthropicGateway(ctx context.Context, groupID int64, platform, model, customPrompt string) (monitorProbeResponse, error) {
+func (s *monitorProbeGatewaySender) probeAnthropicGateway(ctx context.Context, groupID int64, platform, model string) (monitorProbeResponse, error) {
 	if s.gateway == nil {
 		return monitorProbeResponse{}, errors.New("gateway is unavailable")
 	}
@@ -427,14 +407,10 @@ func (s *monitorProbeGatewaySender) probeAnthropicGateway(ctx context.Context, g
 	defer release()
 	ctx = context.WithValue(ctx, monitorProbeDispatchAccountKey{}, account.ID)
 	if platform == PlatformTypeSafe {
-		instructions := customPrompt
-		if instructions == "" {
-			instructions = "Is this a connection test?"
-		}
 		body, err := json.Marshal(typesafe.Request{
 			Model: model, State: "Connection test",
 			Questions: map[string]typesafe.Question{
-				monitorProbeSystemOneQuestion: {Type: "noul", Instructions: instructions},
+				monitorProbeSystemOneQuestion: {Type: "noul", Instructions: "Is this a connection test?"},
 			},
 		})
 		if err != nil {
@@ -447,7 +423,8 @@ func (s *monitorProbeGatewaySender) probeAnthropicGateway(ctx context.Context, g
 		}
 		return monitorProbeResponse{StatusCode: result.StatusCode, Body: result.Body, AccountID: account.ID, CompletedAt: time.Now(), OutputTokens: result.Usage.OutputTokens}, nil
 	}
-	body := monitorProbeMessagesBody(model, customPrompt)
+	modelJSON, _ := json.Marshal(model)
+	body := []byte(fmt.Sprintf(`{"model":%s,"max_tokens":1,"messages":[{"role":"user","content":"Reply with OK."}],"stream":false}`, modelJSON))
 	parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), PlatformAnthropic)
 	if err != nil {
 		return monitorProbeResponse{}, err
@@ -462,7 +439,7 @@ func (s *monitorProbeGatewaySender) probeAnthropicGateway(ctx context.Context, g
 	return response, err
 }
 
-func (s *monitorProbeGatewaySender) probeGemini(ctx context.Context, groupID int64, platform, model, customPrompt string) (monitorProbeResponse, error) {
+func (s *monitorProbeGatewaySender) probeGemini(ctx context.Context, groupID int64, platform, model string) (monitorProbeResponse, error) {
 	if s.gemini == nil {
 		return monitorProbeResponse{}, errors.New("probe gateway is unavailable for Gemini")
 	}
@@ -475,11 +452,7 @@ func (s *monitorProbeGatewaySender) probeGemini(ctx context.Context, groupID int
 	}
 	defer release()
 	ctx = context.WithValue(ctx, monitorProbeDispatchAccountKey{}, account.ID)
-	prompt, limit := monitorProbeText(customPrompt)
-	body, _ := json.Marshal(gin.H{
-		"contents":         []gin.H{{"role": "user", "parts": []gin.H{{"text": prompt}}}},
-		"generationConfig": gin.H{"maxOutputTokens": limit, "temperature": 0},
-	})
+	body := []byte(`{"contents":[{"role":"user","parts":[{"text":"Reply with OK."}]}],"generationConfig":{"maxOutputTokens":1,"temperature":0}}`)
 	c, recorder := newMonitorProbeContext(ctx, "/v1beta/models/"+url.PathEscape(model)+":generateContent", body)
 	var forward *ForwardResult
 	if account.Platform == PlatformAntigravity || platform == PlatformAntigravity {
