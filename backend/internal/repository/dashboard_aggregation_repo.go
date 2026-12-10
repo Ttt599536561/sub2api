@@ -209,9 +209,11 @@ func (r *dashboardAggregationRepository) UpdateAggregationWatermark(ctx context.
 	return err
 }
 
-// CleanupMonitorTPS drops hourly speed totals after the monitor window and its retention margin.
+// CleanupMonitorTPS expires speed totals and archived activity on the same 32-day schedule.
 func (r *dashboardAggregationRepository) CleanupMonitorTPS(ctx context.Context, cutoff time.Time) error {
-	_, err := r.sql.ExecContext(ctx, "DELETE FROM channel_monitor_v2_tps_1h WHERE bucket_start < $1", cutoff.UTC().Truncate(time.Hour))
+	_, err := r.sql.ExecContext(ctx, `WITH expired_activity AS (
+		DELETE FROM channel_monitor_v2_archived_activity WHERE bucket_start < $1
+	) DELETE FROM channel_monitor_v2_tps_1h WHERE bucket_start < $1`, cutoff.UTC().Truncate(time.Hour))
 	return err
 }
 
@@ -257,24 +259,30 @@ func (r *dashboardAggregationRepository) CleanupUsageLogs(ctx context.Context, c
 	return r.SyncGroupUsageRollups(ctx, service.GroupUsageTodayStart(r.now()))
 }
 
+// Natural retention archives activity from the rows being discarded. Group and
+// hour are sufficient for the product windows, including Beijing midnight.
+const archiveMonitorActivitySQL = `
+	INSERT INTO channel_monitor_v2_archived_activity AS h (group_id, bucket_start, first_request_at)
+	SELECT group_id, date_trunc('hour',created_at,'UTC'), min(created_at)
+	FROM %s
+	WHERE created_at >= date_trunc('hour',statement_timestamp(),'UTC') - interval '32 days'
+	  AND group_id IS NOT NULL AND (%s)
+	GROUP BY 1,2 ORDER BY 1,2
+	ON CONFLICT (group_id,bucket_start) DO UPDATE SET first_request_at=excluded.first_request_at
+	WHERE excluded.first_request_at<h.first_request_at`
+
 func (r *dashboardAggregationRepository) cleanupUsageLogsBatches(ctx context.Context, cutoff time.Time) error {
+	query := `WITH victims AS (
+		SELECT tableoid, ctid FROM usage_logs WHERE created_at < $1
+		ORDER BY created_at ASC, id ASC LIMIT $2
+	), removed AS (
+		DELETE FROM usage_logs WHERE (tableoid, ctid) IN (SELECT tableoid, ctid FROM victims)
+		RETURNING group_id,created_at,request_type
+	), archive AS (` + fmt.Sprintf(archiveMonitorActivitySQL, "removed", monitorUsageActivityPredicate) + `)
+	SELECT count(*) FROM removed`
 	for {
-		res, err := r.sql.ExecContext(ctx, `
-			WITH victims AS (
-				SELECT tableoid, ctid
-				FROM usage_logs
-				WHERE created_at < $1
-				ORDER BY created_at ASC, id ASC
-				LIMIT $2
-			)
-			DELETE FROM usage_logs
-			WHERE (tableoid, ctid) IN (SELECT tableoid, ctid FROM victims)
-		`, cutoff.UTC(), usageLogsCleanupBatchSize)
-		if err != nil {
-			return err
-		}
-		affected, err := res.RowsAffected()
-		if err != nil {
+		var affected int64
+		if err := scanSingleRow(ctx, r.sql, query, []any{cutoff.UTC(), usageLogsCleanupBatchSize}, &affected); err != nil {
 			return err
 		}
 		if affected < usageLogsCleanupBatchSize {
@@ -599,11 +607,25 @@ func (r *dashboardAggregationRepository) dropUsageLogsPartition(ctx context.Cont
 		`, nil, &expiredBefore); err != nil {
 			return fmt.Errorf("读取分组用量汇总保留下界: %w", err)
 		}
+		// Freeze the retiring leaf, so an insert or correction cannot land
+		// between the archive snapshot and DROP. Current partitions stay writable.
+		leaf := pq.QuoteIdentifier(name)
+		if _, err := q.ExecContext(ctx, "LOCK TABLE ONLY "+leaf+" IN SHARE MODE"); err != nil {
+			return err
+		}
+		if _, err := q.ExecContext(ctx, fmt.Sprintf(archiveMonitorActivitySQL, leaf, monitorUsageActivityPredicate)); err != nil {
+			return err
+		}
 		var earliestRetained sql.NullTime
 		if err := scanSingleRow(ctx, q,
 			fmt.Sprintf("SELECT MIN(created_at) FROM %s WHERE created_at >= $1", pq.QuoteIdentifier(name)),
 			[]any{expiredBefore.UTC()}, &earliestRetained,
 		); err != nil {
+			return err
+		}
+		// A writer routed through the parent can hold its lock while waiting on
+		// this leaf. Roll back and use batch retention rather than deadlock.
+		if _, err := q.ExecContext(ctx, "LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE NOWAIT"); err != nil {
 			return err
 		}
 		if _, err := q.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", pq.QuoteIdentifier(name))); err != nil {

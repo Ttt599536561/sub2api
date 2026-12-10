@@ -32,7 +32,7 @@ func TestChannelMonitorV2TPSRollupRetention(t *testing.T) {
                 ALTER TABLE usage_logs ADD COLUMN account_id bigint DEFAULT 50,
                     ADD COLUMN model text DEFAULT 'model', ADD COLUMN requested_model text,
                     ADD COLUMN duration_ms int DEFAULT 500, ADD COLUMN output_tokens int DEFAULT 1,
-                    ADD COLUMN request_type smallint DEFAULT 1, ADD COLUMN billing_mode text,
+                    ADD COLUMN billing_mode text,
                     ADD COLUMN image_count int DEFAULT 0, ADD COLUMN image_output_tokens int DEFAULT 0;
                 CREATE TABLE channel_monitor_v2_display_rounds (
                     group_id bigint, round_start timestamptz, probe_model text, PRIMARY KEY(group_id,round_start)
@@ -93,6 +93,8 @@ func TestChannelMonitorV2TPSRollupRetention(t *testing.T) {
 			require.Equal(t, "new-probe", model)
 			exec("DELETE FROM channel_monitor_v2_display_rounds")
 			check("probe", 0, 0)
+			// A duration-only row in the retiring leaf still carries activity.
+			exec("UPDATE usage_logs SET output_tokens=0 WHERE id=1")
 			addUsage("usage_logs", 3, nextMonth.Add(time.Hour))
 			addUsage("usage_logs", 4, nextMonth.AddDate(0, 0, 8))
 			repo := newDashboardAggregationRepositoryWithSQL(tx)
@@ -100,7 +102,12 @@ func TestChannelMonitorV2TPSRollupRetention(t *testing.T) {
 			cutoff := nextMonth.AddDate(0, 0, 3)
 			for range 2 {
 				require.NoError(t, repo.CleanupUsageLogs(ctx, cutoff))
-				check("usage", 3, 6)
+				check("usage", 2, 4)
+				var hours int
+				require.NoError(t, tx.QueryRowContext(ctx,
+					"SELECT count(*) FROM channel_monitor_v2_archived_activity WHERE group_id=10 AND first_request_at IN ($1,$2)",
+					early, nextMonth.Add(time.Hour)).Scan(&hours))
+				require.Equal(t, 2, hours)
 			}
 			var remaining int
 			require.NoError(t, tx.QueryRowContext(ctx, "SELECT count(*) FROM usage_logs").Scan(&remaining))
@@ -112,6 +119,9 @@ func TestChannelMonitorV2TPSRollupRetention(t *testing.T) {
 			}
 			require.NoError(t, repo.CleanupMonitorTPS(ctx, cutoff))
 			check("usage", 1, 2)
+			var archived int
+			require.NoError(t, tx.QueryRowContext(ctx, "SELECT count(*) FROM channel_monitor_v2_archived_activity").Scan(&archived))
+			require.Zero(t, archived)
 		})
 	}
 }

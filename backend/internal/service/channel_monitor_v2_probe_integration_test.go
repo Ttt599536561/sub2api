@@ -46,7 +46,7 @@ func testChannelMonitorProbeDB(t *testing.T) *sql.DB {
 		`CREATE TABLE groups (id BIGINT PRIMARY KEY, status TEXT NOT NULL, platform TEXT NOT NULL DEFAULT 'openai', deleted_at TIMESTAMPTZ)`,
 		`CREATE TABLE accounts (id BIGINT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'active', schedulable BOOLEAN NOT NULL DEFAULT TRUE, deleted_at TIMESTAMPTZ, auto_pause_on_expired BOOLEAN NOT NULL DEFAULT TRUE, expires_at TIMESTAMPTZ, rate_limit_reset_at TIMESTAMPTZ, overload_until TIMESTAMPTZ, temp_unschedulable_until TIMESTAMPTZ)`,
 		`CREATE TABLE account_groups (account_id BIGINT NOT NULL REFERENCES accounts(id), group_id BIGINT NOT NULL REFERENCES groups(id), PRIMARY KEY (account_id,group_id))`,
-		`CREATE TABLE channel_monitor_v2_config (id INTEGER PRIMARY KEY, version INTEGER NOT NULL, refresh_interval_seconds INTEGER NOT NULL DEFAULT 300)`,
+		`CREATE TABLE channel_monitor_v2_config (id INTEGER PRIMARY KEY, version INTEGER NOT NULL, refresh_interval_seconds INTEGER NOT NULL DEFAULT 300, enabled BOOLEAN NOT NULL DEFAULT TRUE, group_ids BIGINT[] NOT NULL DEFAULT '{}', platforms JSONB NOT NULL DEFAULT '[]', health_thresholds JSONB NOT NULL DEFAULT '{}', low_traffic_display JSONB)`,
 		`CREATE TABLE channel_monitor_v2_watermarks (id INTEGER PRIMARY KEY, data_through TIMESTAMPTZ NOT NULL, usage_coverage_start TIMESTAMPTZ NOT NULL, error_coverage_start TIMESTAMPTZ NOT NULL)`,
 		`CREATE TABLE channel_monitor_v2_metrics_1m (group_id BIGINT NOT NULL, bucket_start TIMESTAMPTZ NOT NULL, platform TEXT NOT NULL DEFAULT 'openai', success_requests BIGINT NOT NULL DEFAULT 0, error_requests BIGINT NOT NULL DEFAULT 0)`,
 	} {
@@ -60,6 +60,8 @@ func testChannelMonitorProbeDB(t *testing.T) *sql.DB {
 		"269_channel_monitor_v2_probe_cadence.sql",
 		"270_channel_monitor_v2_durable_probe_plan.sql",
 		"273_channel_monitor_v2_average_tps.sql",
+		"275_channel_monitor_v2_tps_reference_ranges.sql",
+		"277_channel_monitor_v2_probe_generation.sql",
 	} {
 		migration, err := os.ReadFile("../../migrations/" + name)
 		require.NoError(t, err)
@@ -180,7 +182,7 @@ func TestChannelMonitorV2ProbeScheduling(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM channel_monitor_v2_display_rounds WHERE group_id=44`).Scan(&rounds))
 	require.Zero(t, rounds, "a stale config version must not create a round")
 	t.Run("cadence changes preserve active snapshots and align subsequent rounds", func(t *testing.T) {
-		_, err := db.ExecContext(ctx, `UPDATE channel_monitor_v2_config SET version=2 WHERE id=1`)
+		_, err := db.ExecContext(ctx, `UPDATE channel_monitor_v2_config SET version=2,refresh_interval_seconds=300,group_ids=ARRAY[43]::bigint[] WHERE id=1`)
 		require.NoError(t, err)
 		newCfg := *planCfg
 		newCfg.Version = 2

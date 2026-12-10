@@ -218,7 +218,7 @@ func claimMonitorProbes(ctx context.Context, tx *sql.Tx, cfg *ChannelMonitorV2Co
 	var coverage bool
 	err := tx.QueryRowContext(ctx, `
 SELECT EXISTS(SELECT FROM channel_monitor_v2_watermarks w JOIN channel_monitor_v2_config c ON c.id=1
- WHERE w.id=1 AND c.version=$1 AND w.data_through >= $2 AND w.usage_coverage_start <= $3 AND w.error_coverage_start <= $3)`, cfg.Version, start, start.Add(-period)).Scan(&coverage)
+ WHERE w.id=1 AND c.probe_generation=$1 AND w.data_through >= $2 AND w.usage_coverage_start <= $3 AND w.error_coverage_start <= $3)`, cfg.Version, start, start.Add(-period)).Scan(&coverage)
 	if err != nil || !coverage {
 		return nil, err
 	}

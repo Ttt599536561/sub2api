@@ -97,8 +97,8 @@ WHERE manual_actor=$1 AND manual_key_hash=$2`, actor, keyHash).Scan(&replayGroup
 	if !errors.Is(err, sql.ErrNoRows) {
 		return job, "", err
 	}
-	var currentVersion int
-	if err = tx.QueryRowContext(ctx, `SELECT version FROM channel_monitor_v2_config WHERE id=1 FOR SHARE`).Scan(&currentVersion); err != nil {
+	var currentVersion, generation int
+	if err = tx.QueryRowContext(ctx, `SELECT version,probe_generation FROM channel_monitor_v2_config WHERE id=1 FOR SHARE`).Scan(&currentVersion, &generation); err != nil {
 		return job, "", err
 	}
 	if cfg == nil || currentVersion != version || cfg.Version != version {
@@ -125,6 +125,7 @@ AND (platform=ANY($2) OR platform=$3) FOR SHARE`, groupID, pq.Array(platforms), 
 	// Preserve any already published display snapshot, including snapshots from
 	// earlier configuration versions. Dispatch always uses the current saved model.
 	target := *cfg
+	target.Version = generation
 	target.GroupIDs = []int64{groupID}
 	period := time.Duration(cfg.RefreshIntervalSeconds) * time.Second
 	if period != time.Minute && period != 5*time.Minute {
@@ -133,7 +134,7 @@ AND (platform=ANY($2) OR platform=$3) FOR SHARE`, groupID, pq.Array(platforms), 
 	if err = w.plan(ctx, tx, &target, now, period); err != nil {
 		return job, "", err
 	}
-	job = monitorProbeJob{enabledPlatforms: platforms, manual: true, groupID: groupID, model: group.ProbeModel, configVersion: version}
+	job = monitorProbeJob{enabledPlatforms: platforms, manual: true, groupID: groupID, model: group.ProbeModel, configVersion: generation}
 	err = tx.QueryRowContext(ctx, `SELECT round_start,round_end FROM channel_monitor_v2_display_rounds
 WHERE group_id=$1 AND round_start<=$2 AND round_end>$2 ORDER BY round_start DESC LIMIT 1`, groupID, now).Scan(&job.round, &job.roundEnd)
 	if errors.Is(err, sql.ErrNoRows) {

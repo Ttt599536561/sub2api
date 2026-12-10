@@ -23,7 +23,7 @@ func testManualProbeClaim(t *testing.T, db *sql.DB, cfg ChannelMonitorV2Config) 
 	now := time.Date(2031, 1, 3, 12, 1, 0, 0, time.UTC)
 	day := "2031-01-03"
 	next := now.Add(14 * time.Minute)
-	_, err := db.ExecContext(ctx, "UPDATE channel_monitor_v2_config SET version=2; DELETE FROM channel_monitor_v2_probe_attempts")
+	_, err := db.ExecContext(ctx, "UPDATE channel_monitor_v2_config SET version=2,group_ids=ARRAY[43,44]::bigint[]; DELETE FROM channel_monitor_v2_probe_attempts")
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, "INSERT INTO channel_monitor_v2_probe_budget_days(budget_date,used_attempts,next_allowed_at) VALUES($1,100,$2) ON CONFLICT(budget_date) DO UPDATE SET used_attempts=100,next_allowed_at=excluded.next_allowed_at", day, next)
 	require.NoError(t, err)
@@ -143,7 +143,7 @@ func (s *manualProbeTestSender) Probe(ctx context.Context, groupID int64, platfo
 
 func testManualProbeExecution(t *testing.T, db *sql.DB, cfg ChannelMonitorV2Config) {
 	ctx := context.Background()
-	_, err := db.ExecContext(ctx, `UPDATE channel_monitor_v2_config SET version=2;
+	_, err := db.ExecContext(ctx, `UPDATE channel_monitor_v2_config SET version=2,group_ids=ARRAY[144,145]::bigint[];
 INSERT INTO groups(id,status) VALUES(144,'active'),(145,'active');
 INSERT INTO accounts(id) VALUES (701);
 INSERT INTO account_groups(account_id,group_id) VALUES (701,144),(701,145);

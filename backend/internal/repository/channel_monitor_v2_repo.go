@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -66,6 +68,34 @@ func (r *channelMonitorV2Repository) GetConfig(ctx context.Context) (*service.Ch
 }
 
 func (r *channelMonitorV2Repository) UpdateConfig(ctx context.Context, cfg service.ChannelMonitorV2Config, expectedVersion int) (*service.ChannelMonitorV2Config, error) {
+	// Round-tripping an old configuration can normalize historical defaults or
+	// discard unknown policy keys. A range-only edit must not rewrite those fields.
+	var tpsRanges any
+	if cfg.TPSReferenceRanges != nil {
+		encoded, err := json.Marshal(cfg.TPSReferenceRanges)
+		if err != nil {
+			return nil, err
+		}
+		tpsRanges = string(encoded)
+		current, err := r.GetConfig(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if current.Version != expectedVersion {
+			return nil, service.ErrChannelMonitorV2ConfigConflict
+		}
+		current.Version, current.UpdatedAt, current.UpdatedBy = cfg.Version, cfg.UpdatedAt, cfg.UpdatedBy
+		current.TPSReferenceRanges = cfg.TPSReferenceRanges
+		if cfg.LowTrafficDisplay == nil {
+			current.LowTrafficDisplay = nil // omitted by older editors
+		}
+		if reflect.DeepEqual(*current, cfg) {
+			return scanUpdatedChannelMonitorV2Config(r.db.QueryRowContext(ctx, `
+				UPDATE channel_monitor_v2_config SET tps_reference_ranges=$1,updated_by=$2,
+					updated_at=NOW(),version=version+1 WHERE id=1 AND version=$3 RETURNING `+channelMonitorV2ConfigColumns,
+				tpsRanges, cfg.UpdatedBy, expectedVersion))
+		}
+	}
 	platforms, err := json.Marshal(cfg.Platforms)
 	if err != nil {
 		return nil, err
@@ -99,16 +129,7 @@ func (r *channelMonitorV2Repository) UpdateConfig(ctx context.Context, cfg servi
 			}
 		}
 	}
-	// Preserve independently configured ranges when a legacy client omits them.
-	var tpsRanges any
-	if cfg.TPSReferenceRanges != nil {
-		encoded, err := json.Marshal(cfg.TPSReferenceRanges)
-		if err != nil {
-			return nil, err
-		}
-		tpsRanges = string(encoded)
-	}
-	updated, err := scanChannelMonitorV2Config(r.db.QueryRowContext(ctx, `
+	return scanUpdatedChannelMonitorV2Config(r.db.QueryRowContext(ctx, `
         UPDATE channel_monitor_v2_config SET version=version+1, enabled=$1, refresh_interval_seconds=$2,
           platforms=$3, group_ids=$4, ignored_error_categories=$5, health_thresholds=$6, updated_by=$7,
           updated_at=NOW(), low_traffic_display=COALESCE($9::jsonb,low_traffic_display),
@@ -116,6 +137,14 @@ func (r *channelMonitorV2Repository) UpdateConfig(ctx context.Context, cfg servi
         WHERE id=1 AND version=$8 RETURNING `+channelMonitorV2ConfigColumns,
 		cfg.Enabled, cfg.RefreshIntervalSeconds, platforms, pq.Array(cfg.GroupIDs), pq.Array(cfg.IgnoredErrorCategories),
 		thresholds, cfg.UpdatedBy, expectedVersion, policy, tpsRanges))
+}
+
+func scanUpdatedChannelMonitorV2Config(row *sql.Row) (*service.ChannelMonitorV2Config, error) {
+	updated, err := scanChannelMonitorV2Config(row)
+	var constraint *pq.Error
+	if errors.As(err, &constraint) && constraint.Constraint == "channel_monitor_v2_tps_reference_group" {
+		return nil, fmt.Errorf("%w: TPS reference ranges require an existing group", service.ErrChannelMonitorV2InvalidConfig)
+	}
 	if err == sql.ErrNoRows {
 		return nil, service.ErrChannelMonitorV2ConfigConflict
 	}

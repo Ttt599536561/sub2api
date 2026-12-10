@@ -194,3 +194,5 @@ func (m *opsRepoMock) GetLatestDailyBucketDate(ctx context.Context) (time.Time, 
 }
 
 var _ OpsRepository = (*opsRepoMock)(nil)
+
+func (m *opsRepoMock) CleanupErrorLogs(context.Context, time.Time, int) (int64, error) { return 0, nil }

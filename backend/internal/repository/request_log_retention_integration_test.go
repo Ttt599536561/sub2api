@@ -15,7 +15,7 @@ func TestRequestLogRetention_PartitionBoundaryKeepsRecentRows(t *testing.T) {
 	tx := testTx(t)
 	// Temporary tables shadow the real schema and disappear on rollback.
 	_, err := tx.ExecContext(ctx, `
-		CREATE TEMP TABLE usage_logs (id bigint, created_at timestamptz) PARTITION BY RANGE (created_at);
+		CREATE TEMP TABLE usage_logs (id bigint, created_at timestamptz, group_id bigint, request_type smallint) PARTITION BY RANGE (created_at);
 		CREATE TEMP TABLE retention_july PARTITION OF usage_logs FOR VALUES FROM ('2026-07-01') TO ('2026-08-01');
 		CREATE TEMP TABLE retention_august PARTITION OF usage_logs FOR VALUES FROM ('2026-08-01') TO ('2026-09-01');
 		INSERT INTO usage_logs VALUES

@@ -17,7 +17,7 @@
       <button
         type="button"
         class="btn btn-primary"
-        :disabled="saving || !dirty || !lowTrafficValid || !referenceRangesToSave"
+        :disabled="saving || !dirty || !lowTrafficValid || referenceRangesToSave === null"
         @click="save"
       >
         <Icon name="check" size="sm" />
@@ -186,8 +186,8 @@
             <label v-for="bound in tpsBounds" :key="bound" class="min-w-0">
               <span class="input-label">{{ t(bound === 'min' ? 'channelMonitorV2.settings.tpsRangeMin' : 'channelMonitorV2.settings.tpsRangeMax') }}</span>
               <input
-                class="input" type="number" min="0" step="0.1" :name="`tps_${bound}_${group.id}`"
-                :value="referenceRange(group.id)?.[bound]" :disabled="saving"
+                class="input" type="text" inputmode="decimal" :name="`tps_${bound}_${group.id}`"
+                :value="referenceText(group.id)[bound]" :disabled="saving"
                 :aria-invalid="invalidReferenceRange(group.id)" :aria-describedby="invalidReferenceRange(group.id) ? `tps-error-${group.id}` : undefined"
                 @input="editReferenceRange(group.id, bound, $event)"
               />
@@ -432,48 +432,55 @@ const draft = ref<MonitorConfig | null>(null)
 const original = ref<MonitorConfig | null>(null)
 const groups = ref<AdminGroup[]>([])
 const tpsBounds = ['min', 'max'] as const
-const referenceEdits = ref<Record<string, Partial<MonitorTPSReferenceRange>>>({})
+type ReferenceText = Record<keyof MonitorTPSReferenceRange, string>
+const referenceEdits = ref<Record<string, ReferenceText>>({})
 const referenceGroups = computed(() => groups.value.filter(group =>
   group.status === 'active' || original.value?.tps_reference_ranges?.[group.id]
 ))
 
-function referenceRange(id: number) {
-  return referenceEdits.value[id] ?? original.value?.tps_reference_ranges?.[id]
+function referenceText(id: number): ReferenceText {
+  const saved = original.value?.tps_reference_ranges?.[id]
+  return referenceEdits.value[id] ?? { min: String(saved?.min ?? ''), max: String(saved?.max ?? '') }
 }
 
-function validBound(value: number | undefined): value is number {
-  return value !== undefined && Number.isFinite(value) && value >= 0 &&
-    (Number.isInteger(value) || Number.isInteger(value * 10))
+function validBound(text: string): boolean {
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return false
+  const value = Number(text)
+  // Reject a positive exponent-form value that underflows to zero on conversion.
+  if (value === 0 && /[1-9]/.test(text.split(/[eE]/, 1)[0])) return false
+  return Number.isFinite(value) && (Number.isInteger(value) || Number.isInteger(value * 10))
 }
 
-function validReferenceRange(range: Partial<MonitorTPSReferenceRange>): range is MonitorTPSReferenceRange {
-  return validBound(range.min) && validBound(range.max) && range.min <= range.max
+// An empty pair clears the saved range. A partial or invalid pair blocks saving.
+function parseReferenceRange(text: ReferenceText): MonitorTPSReferenceRange | undefined | null {
+  if (!text.min && !text.max) return undefined
+  if (!validBound(text.min) || !validBound(text.max)) return null
+  const min = Number(text.min)
+  const max = Number(text.max)
+  return min <= max ? { min, max } : null
 }
 
 function invalidReferenceRange(id: number) {
-  const range = referenceEdits.value[id]
-  return !!range && Object.keys(range).length > 0 && !validReferenceRange(range)
+  const text = referenceEdits.value[id]
+  return !!text && parseReferenceRange(text) === null
 }
 
 function editReferenceRange(id: number, bound: keyof MonitorTPSReferenceRange, event: Event) {
-  const input = event.target as HTMLInputElement
-  const range = { ...referenceRange(id) }
-  if (!input.value && !input.validity.badInput) delete range[bound]
-  else range[bound] = input.valueAsNumber
-
-  const saved = original.value?.tps_reference_ranges?.[id]
-  if (range.min === saved?.min && range.max === saved?.max) delete referenceEdits.value[id]
-  else referenceEdits.value[id] = range
+  referenceEdits.value[id] = { ...referenceText(id), [bound]: (event.target as HTMLInputElement).value }
 }
 
 const referenceRangesToSave = computed(() => {
-  const ranges = { ...original.value?.tps_reference_ranges }
-  for (const [id, range] of Object.entries(referenceEdits.value)) {
-    if (Object.keys(range).length === 0) delete ranges[id]
-    else if (validReferenceRange(range)) ranges[id] = range
-    else return null
+  const saved = original.value?.tps_reference_ranges
+  let changed: Record<string, MonitorTPSReferenceRange> | undefined
+  for (const [id, text] of Object.entries(referenceEdits.value)) {
+    const range = parseReferenceRange(text)
+    if (range === null) return null
+    if (range?.min === saved?.[id]?.min && range?.max === saved?.[id]?.max) continue
+    changed ??= { ...saved }
+    if (range) changed[id] = range
+    else delete changed[id]
   }
-  return ranges
+  return changed
 })
 const monitoredGroups = computed(() => {
   const scope = draft.value?.group_ids
@@ -529,7 +536,7 @@ function addPlatform() {
   selectedPlatform.value = ''
 }
 
-const dirty = computed(() => Object.keys(referenceEdits.value).length > 0 ||
+const dirty = computed(() => referenceRangesToSave.value !== undefined ||
   (draft.value != null && JSON.stringify(draft.value) !== JSON.stringify(original.value))
 )
 const namedModelCount = computed(
@@ -832,14 +839,14 @@ async function probeSavedGroup(groupID: number) {
 }
 
 async function save() {
-  if (!draft.value || saving.value || !lowTrafficValid.value || !referenceRangesToSave.value) return
+  if (!draft.value || saving.value || !lowTrafficValid.value || referenceRangesToSave.value === null) return
   saving.value = true
   try {
     const payload = normalizeConfig(draft.value)
     const policy = policyToSave.value
     if (policy) payload.low_traffic_display = policy
     else delete payload.low_traffic_display
-    if (Object.keys(referenceEdits.value).length) payload.tps_reference_ranges = referenceRangesToSave.value
+    if (referenceRangesToSave.value) payload.tps_reference_ranges = referenceRangesToSave.value
     else delete payload.tps_reference_ranges
     const value = await updateConfig(payload)
     const normalized = normalizeConfig(value)

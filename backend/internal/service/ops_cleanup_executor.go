@@ -63,19 +63,25 @@ func opsCleanupPlan(now time.Time, days int) (cutoff time.Time, truncate, ok boo
 	return now.AddDate(0, 0, -days), false, true
 }
 
-func opsCleanupRunOne(
+func (s *OpsCleanupService) cleanupTarget(
 	ctx context.Context,
-	db *sql.DB,
 	truncate bool,
 	cutoff time.Time,
 	table, timeCol string,
 	castDate bool,
 	batchSize int,
 ) (int64, error) {
-	if truncate {
-		return truncateOpsTable(ctx, db, table)
+	if table == "ops_error_logs" {
+		n, err := s.opsRepo.CleanupErrorLogs(ctx, cutoff, batchSize)
+		if isMissingRelationError(err) && strings.Contains(err.Error(), `"ops_error_logs"`) {
+			return n, nil
+		}
+		return n, err
 	}
-	return deleteOldRowsByID(ctx, db, table, timeCol, cutoff, batchSize, castDate)
+	if truncate {
+		return truncateOpsTable(ctx, s.db, table)
+	}
+	return deleteOldRowsByID(ctx, s.db, table, timeCol, cutoff, batchSize, castDate)
 }
 
 func deleteOldRowsByID(

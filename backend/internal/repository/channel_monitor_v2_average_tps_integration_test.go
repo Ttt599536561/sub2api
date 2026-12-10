@@ -321,6 +321,8 @@ func TestChannelMonitorV2ReferenceTPSOnIdleGroups(t *testing.T) {
 	checkCards("24h", nil, &firstRange)
 	checkCards("7d", &real, nil)
 	checkCards("30d", &real, nil)
+	checkCards(" 7d ", &real, nil)
+	checkCards("\t30d ", &real, nil)
 
 	// The first user request today can fail. It ends the zero-request state
 	// without inventing either a speed or a fallback from the successful probe.

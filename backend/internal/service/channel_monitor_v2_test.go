@@ -130,6 +130,13 @@ func TestChannelMonitorV2ParseFilterDefaultsAndBuckets(t *testing.T) {
 	filter, err = svc.ParseFilter("30d", nil, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, 24*time.Hour, filter.Bucket)
+	for _, name := range []string{"90m", "24h", "7d", "30d"} {
+		canonical, err := svc.ParseFilter(name, nil, nil, nil)
+		require.NoError(t, err)
+		padded, err := svc.ParseFilter(" "+name+"\t", nil, nil, nil)
+		require.NoError(t, err)
+		require.Equal(t, canonical, padded)
+	}
 	_, err = svc.ParseFilter("15d", nil, nil, nil)
 	require.ErrorIs(t, err, ErrChannelMonitorV2InvalidRange)
 }

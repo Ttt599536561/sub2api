@@ -6,6 +6,9 @@ import (
 )
 
 type OpsRepository interface {
+	// CleanupErrorLogs preserves monitor activity before natural retention.
+	// A zero cutoff clears all error logs.
+	CleanupErrorLogs(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 	InsertErrorLog(ctx context.Context, input *OpsInsertErrorLogInput) (int64, error)
 	BatchInsertErrorLogs(ctx context.Context, inputs []*OpsInsertErrorLogInput) (int64, error)
 	ListErrorLogs(ctx context.Context, filter *OpsErrorLogFilter) (*OpsErrorLogList, error)

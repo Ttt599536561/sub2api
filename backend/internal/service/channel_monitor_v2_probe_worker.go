@@ -191,7 +191,7 @@ func (w *ChannelMonitorV2ProbeWorker) executeProbe(parent context.Context, job m
 		// The claim already validated the saved group and platforms. Checking its
 		// version avoids decoding the entire published directory for each probe.
 		var current bool
-		err := w.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM channel_monitor_v2_config WHERE id=1 AND version=$1)", job.configVersion).Scan(&current)
+		err := w.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM channel_monitor_v2_config WHERE id=1 AND probe_generation=$1)", job.configVersion).Scan(&current)
 		if err == nil && current {
 			dispatchCtx := context.WithValue(ctx, monitorProbeDispatchDeadlineKey{}, job.roundEnd)
 			var reserved atomic.Int64
@@ -253,7 +253,7 @@ SELECT EXISTS(
  JOIN groups g ON g.id=$2 AND g.platform=$3 AND g.status='active' AND g.deleted_at IS NULL
  JOIN account_groups ag ON ag.group_id=g.id AND ag.account_id=$4
  JOIN accounts a ON a.id=ag.account_id AND a.status='active' AND a.schedulable AND a.deleted_at IS NULL
- WHERE cfg.id=1 AND cfg.version=$1
+ WHERE cfg.id=1 AND cfg.probe_generation=$1
    AND (NOT a.auto_pause_on_expired OR a.expires_at IS NULL OR a.expires_at>statement_timestamp())
    AND (a.rate_limit_reset_at IS NULL OR a.rate_limit_reset_at<=statement_timestamp())
    AND (a.overload_until IS NULL OR a.overload_until<=statement_timestamp())
@@ -450,8 +450,10 @@ func (w *ChannelMonitorV2ProbeWorker) schedule(ctx context.Context, cfg *Channel
 	if err = tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(194026701)`).Scan(&locked); err != nil || !locked {
 		return nil, err
 	}
-	var version int
-	if err = tx.QueryRowContext(ctx, `SELECT version FROM channel_monitor_v2_config WHERE id=1 FOR SHARE`).Scan(&version); err != nil || version != cfg.Version {
+	var version, generation int
+	// A config fetched just before a reference-only save is still eligible.
+	// A version older than the last probe change must not claim any work.
+	if err = tx.QueryRowContext(ctx, `SELECT version,probe_generation FROM channel_monitor_v2_config WHERE id=1 FOR SHARE`).Scan(&version, &generation); err != nil || cfg.Version < generation || cfg.Version > version {
 		return nil, err
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM channel_monitor_v2_display_rounds WHERE (group_id,round_start) IN (SELECT group_id,round_start FROM channel_monitor_v2_display_rounds WHERE round_end < $1::timestamptz - interval '32 days' ORDER BY round_end LIMIT 100)`, now); err != nil {
@@ -471,10 +473,14 @@ WHERE round_start < $1::timestamptz - interval '32 days'`, now); err != nil {
 	if cfg.LowTrafficDisplay.MinimumRealRequests < 1 {
 		return nil, errors.New("invalid real request sample threshold")
 	}
-	if err = w.plan(ctx, tx, cfg, now, period); err != nil {
+	// The snapshot matches the current probe settings. Stamp its durable plan and
+	// subsequent transport reservations with the stable probe generation.
+	probeConfig := *cfg
+	probeConfig.Version = generation
+	if err = w.plan(ctx, tx, &probeConfig, now, period); err != nil {
 		return nil, err
 	}
-	jobs, err := claimMonitorProbes(ctx, tx, cfg, now)
+	jobs, err := claimMonitorProbes(ctx, tx, &probeConfig, now)
 	if err != nil {
 		return nil, err
 	}

@@ -25,8 +25,24 @@ func (r *channelMonitorV2Repository) readDB() channelMonitorV2ReadDB {
 	return r.db
 }
 
-func (r *channelMonitorV2Repository) GetGroupSummaries(ctx context.Context, f service.ChannelMonitorV2Filter, asOf time.Time) (*service.ChannelMonitorV2GroupSummaries, error) {
+// Take ordinary reader locks before PostgreSQL fixes the transaction snapshot.
+// Retention can TRUNCATE the Ops table or DROP an old usage partition. Unlike
+// row deletes, these operations can hide raw data even from an older snapshot
+// that cannot yet see the replacement activity archive.
+func (r *channelMonitorV2Repository) beginReadSnapshot(ctx context.Context) (*sql.Tx, error) {
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, "LOCK TABLE ONLY usage_logs, ONLY ops_error_logs IN ACCESS SHARE MODE"); err != nil {
+		_ = tx.Rollback()
+		return nil, fmt.Errorf("lock channel monitor activity sources: %w", err)
+	}
+	return tx, nil
+}
+
+func (r *channelMonitorV2Repository) GetGroupSummaries(ctx context.Context, f service.ChannelMonitorV2Filter, asOf time.Time) (*service.ChannelMonitorV2GroupSummaries, error) {
+	tx, err := r.beginReadSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

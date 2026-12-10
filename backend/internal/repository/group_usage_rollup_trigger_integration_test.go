@@ -426,7 +426,8 @@ func createGroupUsageRollupTriggerTestSchema(t *testing.T, ctx context.Context, 
 			user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 			group_id BIGINT REFERENCES groups(id) ON DELETE SET NULL,
 			actual_cost NUMERIC(20, 10) NOT NULL,
-			created_at TIMESTAMPTZ NOT NULL
+			created_at TIMESTAMPTZ NOT NULL,
+			request_type smallint DEFAULT 1
 		);
 	`
 	if partitioned {
@@ -436,7 +437,8 @@ func createGroupUsageRollupTriggerTestSchema(t *testing.T, ctx context.Context, 
 				user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 				group_id BIGINT REFERENCES groups(id) ON DELETE SET NULL,
 				actual_cost NUMERIC(20, 10) NOT NULL,
-				created_at TIMESTAMPTZ NOT NULL
+				created_at TIMESTAMPTZ NOT NULL,
+				request_type smallint DEFAULT 1
 			) PARTITION BY RANGE (created_at);
 			CREATE TABLE usage_logs_default PARTITION OF usage_logs DEFAULT;
 		`
@@ -460,6 +462,10 @@ func createGroupUsageRollupTriggerTestSchema(t *testing.T, ctx context.Context, 
 			require.NoError(t, err)
 		}
 	}
+	activityMigration, err := migrations.FS.ReadFile("276_channel_monitor_v2_archived_activity.sql")
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, string(activityMigration))
+	require.NoError(t, err)
 	require.NoError(t, tx.Commit())
 
 	return schema

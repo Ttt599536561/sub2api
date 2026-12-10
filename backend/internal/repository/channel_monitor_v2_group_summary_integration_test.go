@@ -139,6 +139,15 @@ FROM jsonb_populate_record(NULL::channel_monitor_v2_config,$1::jsonb) AS old WHE
 	fromOldEditor, err := repo.GetConfig(ctx)
 	require.NoError(t, err)
 	require.Equal(t, configured, fromOldEditor)
+	var originalGeneration int
+	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT probe_generation FROM channel_monitor_v2_config").Scan(&originalGeneration))
+	fromOldEditor.TPSReferenceRanges[retained] = service.ChannelMonitorV2TPSRange{Min: 10, Max: 20}
+	configured, err = repo.UpdateConfig(ctx, *fromOldEditor, configured.Version)
+	require.NoError(t, err)
+	var rangeGeneration int
+	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT probe_generation FROM channel_monitor_v2_config").Scan(&rangeGeneration))
+	require.Equal(t, originalGeneration, rangeGeneration, "a range-only PUT preserves an old editor's normalized policy")
+	cfg.TPSReferenceRanges = fromOldEditor.TPSReferenceRanges
 
 	start := time.Now().UTC().Truncate(5 * time.Minute)
 	end := start.Add(10 * time.Minute)
@@ -146,7 +155,7 @@ FROM jsonb_populate_record(NULL::channel_monitor_v2_config,$1::jsonb) AS old WHE
 	asOf := end.Add(-time.Minute)
 	_, err = integrationDB.ExecContext(ctx, `INSERT INTO channel_monitor_v2_display_rounds
 (group_id,round_start,round_end,config_version,minimum_real_requests,probes_per_round,cache_tenths,ttft_ms,probe_model)
-VALUES ($1,$2,$2::timestamptz + interval '1 minute',$3,20,1,853,420,'probe')`, published, start.Add(5*time.Minute), configured.Version)
+VALUES ($1,$2,$2::timestamptz + interval '1 minute',$3,20,1,853,420,'probe')`, published, start.Add(5*time.Minute), rangeGeneration)
 	require.NoError(t, err)
 
 	summary, err := repo.GetGroupSummaries(ctx, filter, asOf)
@@ -188,6 +197,35 @@ VALUES ($1,$2,$2::timestamptz + interval '1 minute',$3,20,1,853,420,'probe')`, p
 	require.NoError(t, err)
 	require.NotNil(t, cleared.TPSReferenceRanges)
 	require.Empty(t, cleared.TPSReferenceRanges)
+
+	// An unrelated edit keeps this range even if its group was later removed.
+	// Validate only newly introduced or changed entries, under the same CAS.
+	legacy.TPSReferenceRanges = service.ChannelMonitorV2TPSReferenceRanges{retained: {Min: 10, Max: 30}}
+	withRange, err := repo.UpdateConfig(ctx, legacy, cleared.Version)
+	require.NoError(t, err)
+	var oldGeneration int
+	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT probe_generation FROM channel_monitor_v2_config WHERE id=1").Scan(&oldGeneration))
+	require.Equal(t, updated.Version, oldGeneration, "clearing and setting ranges leave the probe generation intact")
+	const missingGroup = 9223372036854775807
+	legacy.TPSReferenceRanges[missingGroup] = service.ChannelMonitorV2TPSRange{Min: 0, Max: 20}
+	_, err = repo.UpdateConfig(ctx, legacy, withRange.Version)
+	require.ErrorIs(t, err, service.ErrChannelMonitorV2InvalidConfig)
+	delete(legacy.TPSReferenceRanges, missingGroup)
+	_, err = integrationDB.ExecContext(ctx, "UPDATE groups SET deleted_at=now() WHERE id=$1", retained)
+	require.NoError(t, err)
+	legacy.TPSReferenceRanges[published] = service.ChannelMonitorV2TPSRange{Min: 20, Max: 30}
+	next, err := repo.UpdateConfig(ctx, legacy, withRange.Version)
+	require.NoError(t, err)
+	require.Len(t, next.TPSReferenceRanges, 2)
+	legacy.TPSReferenceRanges[retained] = service.ChannelMonitorV2TPSRange{Min: 11, Max: 30}
+	_, err = repo.UpdateConfig(ctx, legacy, next.Version)
+	require.ErrorIs(t, err, service.ErrChannelMonitorV2InvalidConfig)
+	delete(legacy.TPSReferenceRanges, retained)
+	_, err = repo.UpdateConfig(ctx, legacy, withRange.Version)
+	require.ErrorIs(t, err, service.ErrChannelMonitorV2ConfigConflict)
+	removed, err := repo.UpdateConfig(ctx, legacy, next.Version)
+	require.NoError(t, err)
+	require.NotContains(t, removed.TPSReferenceRanges, retained)
 }
 
 func TestChannelMonitorV2ReadSummaryRealClipsPartialRollupsToCoverage(t *testing.T) {

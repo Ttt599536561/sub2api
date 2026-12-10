@@ -3,6 +3,7 @@
 package service
 
 import (
+	"context"
 	"database/sql"
 	"testing"
 	"time"
@@ -422,4 +423,68 @@ func TestProbeDurablePlanRegressions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestChannelMonitorV2RangeEditPreservesCurrentProbeCadence(t *testing.T) {
+	ctx, db := t.Context(), testChannelMonitorProbeDB(t)
+	start := time.Date(2031, 1, 3, 10, 0, 0, 0, time.UTC)
+	const period = 5 * time.Minute
+	cfg := cadenceTestConfig(t, db, start, start.Add(2*period), 1, 3, period)
+	w := &ChannelMonitorV2ProbeWorker{db: db, settings: &monitorProbeRuntimeStub{enabled: true}}
+	_, err := db.ExecContext(ctx, `INSERT INTO groups(id,status) VALUES(2,'active');
+		INSERT INTO accounts(id) VALUES (99);
+		INSERT INTO account_groups(account_id,group_id) VALUES (99,1)`)
+	require.NoError(t, err)
+	accountCtx := context.WithValue(ctx, monitorProbeDispatchAccountKey{}, int64(99))
+	var before, after, cachedClaims int
+	cachedBeforeSave := *cfg
+	for sec := 0; sec < 300; sec++ {
+		at := start.Add(time.Duration(sec) * time.Second)
+		if sec == 60 {
+			// An admin changes an unrelated, unpublished group's range.
+			var gen int
+			require.NoError(t, db.QueryRowContext(ctx, `UPDATE channel_monitor_v2_config
+				SET version=version+1, tps_reference_ranges='{"2":{"min":20,"max":30}}'
+				WHERE version=$1 RETURNING version,probe_generation`, cfg.Version).Scan(&cfg.Version, &gen))
+			require.Equal(t, 2, cfg.Version)
+			require.Equal(t, 1, gen)
+			_, _, err := w.claimManualProbe(ctx, cfg, 1, 1, "test-admin", "stale", at)
+			require.ErrorIs(t, err, ErrChannelMonitorV2ConfigConflict)
+			manual, _, err := w.claimManualProbe(ctx, cfg, 1, cfg.Version, "test-admin", "current", at)
+			require.NoError(t, err)
+			require.Equal(t, gen, manual.configVersion)
+			require.NoError(t, w.authorizeDispatch(accountCtx, manual, PlatformOpenAI))
+			require.NoError(t, w.finishProbe(ctx, manual, monitorProbeOutcome{status: "abandoned", reason: "not_dispatched"}))
+		}
+		observed := cfg
+		if sec >= 60 && sec < 180 {
+			// This replica cached the old public revision. It may still claim
+			// the next slot because its generation has not changed.
+			observed = &cachedBeforeSave
+		}
+		jobs, err := w.schedule(ctx, observed, at)
+		require.NoError(t, err)
+		for _, job := range jobs {
+			require.NoError(t, w.authorizeDispatch(accountCtx, job, PlatformOpenAI))
+			require.NoError(t, w.finishProbe(ctx, job, monitorProbeOutcome{status: "success", dispatched: true}))
+		}
+		if observed == &cachedBeforeSave {
+			cachedClaims += len(jobs)
+		}
+		if sec < 60 {
+			before += len(jobs)
+		} else {
+			after += len(jobs)
+		}
+	}
+	require.Equal(t, 1, before)
+	require.Equal(t, 2, after)
+	require.Equal(t, 1, cachedClaims)
+	// A real probe setting edit still fences transport reservations, including
+	// when an older app performs the update without naming probe_generation.
+	var generation int
+	require.NoError(t, db.QueryRowContext(ctx, `UPDATE channel_monitor_v2_config SET version=version+1,
+		group_ids=ARRAY[2]::bigint[] RETURNING probe_generation`).Scan(&generation))
+	require.Equal(t, 3, generation)
+	require.Error(t, w.authorizeDispatch(accountCtx, monitorProbeJob{groupID: 1, configVersion: 1}, PlatformOpenAI))
 }

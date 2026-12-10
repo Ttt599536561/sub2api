@@ -109,12 +109,42 @@ describe('MonitorSettingsPanel platform configuration', () => {
     wrapper.unmount()
   })
 
+  it('preserves the typed prefix until a complete TPS endpoint can be saved', async () => {
+    mocks.groups.mockResolvedValue([{ id: 42, name: 'Group A', status: 'active' }])
+    const wrapper = await panel()
+    const min = wrapper.get<HTMLInputElement>('input[name=tps_min_42]')
+    const max = wrapper.get<HTMLInputElement>('input[name=tps_max_42]')
+    await max.setValue('300')
+    for (const [text, expected] of [['.5', 0.5], ['2e2', 200], ['0.5', 0.5]] as const) {
+      await min.setValue('')
+      let prefix = ''
+      for (const char of text) {
+        prefix += char
+        await min.setValue(min.element.value + char)
+        expect(min.element.value).toBe(prefix)
+      }
+      await button(wrapper, 'save').trigger('click')
+      await flushPromises()
+      expect(mocks.updateConfig.mock.lastCall?.[0].tps_reference_ranges['42']).toEqual({ min: expected, max: 300 })
+    }
+
+    await min.setValue('-')
+    await min.setValue(min.element.value + '1')
+    expect(min.element.value).toBe('-1')
+    expect(min.attributes('aria-invalid')).toBe('true')
+    expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+    await min.setValue('0.5')
+    expect(min.attributes('aria-invalid')).toBe('false')
+    expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
   it('validates edited bounds and omits untouched ranges when saving an older config', async () => {
     mocks.groups.mockResolvedValue([{ id: 42, name: 'Group A', status: 'active' }])
     const wrapper = await panel()
     const min = wrapper.get('input[name=tps_min_42]')
     const max = wrapper.get('input[name=tps_max_42]')
-    for (const [low, high] of [['20.01', '30'], ['20', '19.9'], ['-1', '30']]) {
+    for (const [low, high] of [['20.01', '30'], ['20', '19.9'], ['-1', '30'], ['1e-999', '30']]) {
       await min.setValue(low)
       await max.setValue(high)
       expect(min.attributes('aria-invalid')).toBe('true')

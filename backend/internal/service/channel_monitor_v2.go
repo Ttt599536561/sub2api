@@ -451,7 +451,8 @@ func (s *ChannelMonitorV2Service) UpdateConfig(ctx context.Context, cfg ChannelM
 func (s *ChannelMonitorV2Service) ParseFilter(rangeValue string, platforms, models []string, groupIDs []int64) (ChannelMonitorV2Filter, error) {
 	now := s.now().UTC()
 	var window, bucket time.Duration
-	switch strings.TrimSpace(rangeValue) {
+	rangeValue = strings.TrimSpace(rangeValue)
+	switch rangeValue {
 	case "", "90m":
 		rangeValue, window, bucket = "90m", 90*time.Minute, 5*time.Minute
 	case "24h":

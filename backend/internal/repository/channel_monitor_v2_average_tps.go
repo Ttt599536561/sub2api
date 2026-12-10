@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -52,6 +53,35 @@ SELECT group_id, round(sum(rate_sum) / sum(sample_count), 1),
 FROM scoped WHERE platform = ANY($5)`
 
 func (r *channelMonitorV2Repository) loadGroupAverageTPS(ctx context.Context, f service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, ids []int64, asOf time.Time) (map[int64]channelMonitorV2GroupTPS, error) {
+	var configured []int64
+	for _, id := range ids {
+		if _, ok := cfg.TPSReferenceRanges[id]; ok {
+			configured = append(configured, id)
+		}
+	}
+	if r.snapshot != nil || len(configured) == 0 {
+		return r.readGroupTPS(ctx, f, cfg, ids, configured, asOf)
+	}
+
+	// A first request can commit between the speed and activity queries.
+	// Ordinary cards must make the same single-snapshot decision as published cards.
+	tx, err := r.beginReadSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	reader := channelMonitorV2Repository{snapshot: tx}
+	values, err := reader.readGroupTPS(ctx, f, cfg, ids, configured, asOf)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+func (r *channelMonitorV2Repository) readGroupTPS(ctx context.Context, f service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, ids, configured []int64, asOf time.Time) (map[int64]channelMonitorV2GroupTPS, error) {
 	values := make(map[int64]channelMonitorV2GroupTPS, len(ids))
 	if len(ids) == 0 {
 		return values, nil
@@ -99,13 +129,8 @@ func (r *channelMonitorV2Repository) loadGroupAverageTPS(ctx context.Context, f 
 	}
 	// Only configured, visible groups need an activity check. A real request
 	// without a usable speed still counts as activity and suppresses the range.
-	longWindow := f.Range == "7d" || f.Range == "30d"
-	var configured []int64
-	for _, id := range ids {
-		_, hasRange := cfg.TPSReferenceRanges[id]
-		if hasRange && !(longWindow && values[id].average != nil) {
-			configured = append(configured, id)
-		}
+	if f.Range == "7d" || f.Range == "30d" {
+		configured = slices.DeleteFunc(configured, func(id int64) bool { return values[id].average != nil })
 	}
 	if len(configured) == 0 {
 		return values, nil
