@@ -495,7 +495,7 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsExpiresWholeDaysBeforeDel
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestDashboardAggregationRepositoryCleanupUsageLogsPartitionedInvalidatesRetainedRowsAfterDrop(t *testing.T) {
+func TestDashboardAggregationRepositoryCleanupUsageLogsKeepsCrossBoundaryPartition(t *testing.T) {
 	useGroupUsageRepositoryTestTimezone(t, "UTC")
 	db, mock := newSQLMock(t)
 	repo := newDashboardAggregationRepositoryWithSQL(db)
@@ -503,7 +503,6 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsPartitionedInvalidatesRet
 	fixedNow := time.Date(2026, 9, 29, 8, 0, 0, 0, time.UTC)
 	repo.clock = func() time.Time { return fixedNow }
 	// 6 月分区建于 UTC-5 会话时区，上界是 07-01 05:00 UTC，包含保留下界之后的记录。
-	retainedInJunePartition := time.Date(2026, 7, 1, 3, 0, 0, 0, time.UTC)
 
 	mock.ExpectExec(groupRollupExpireExec).
 		WithArgs(cutoff).
@@ -522,31 +521,23 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsPartitionedInvalidatesRet
 	mock.ExpectExec(`SET LOCAL lock_timeout = '3000ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`(?s)SELECT expired_before\s+FROM usage_group_rollup_state.*FOR KEY SHARE`).
 		WillReturnRows(sqlmock.NewRows([]string{"expired_before"}).AddRow(cutoff))
-	mock.ExpectExec(`LOCK TABLE ONLY "usage_logs_202604" IN SHARE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(`INSERT INTO channel_monitor_v2_archived_activity`).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery(`SELECT MIN\(created_at\) FROM "usage_logs_202604" WHERE created_at >= \$1`).
-		WithArgs(cutoff).
-		WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(nil))
-	mock.ExpectExec(`LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE NOWAIT`).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(`DROP TABLE IF EXISTS "usage_logs_202604"`).
+	mock.ExpectExec(`LOCK TABLE ONLY usage_logs IN SHARE UPDATE EXCLUSIVE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`pg_get_partkeydef`).WithArgs("usage_logs_202604", cutoff).
+		WillReturnRows(sqlmock.NewRows([]string{"oid", "expired"}).AddRow(123, true))
+	mock.ExpectExec(`LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`LOCK TABLE ONLY "usage_logs_202604" IN ACCESS EXCLUSIVE MODE NOWAIT`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT to_regclass`).WithArgs("usage_logs_202604", int64(123)).WillReturnRows(sqlmock.NewRows([]string{"same"}).AddRow(true))
+	mock.ExpectExec(`DROP TABLE "usage_logs_202604"`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectCommit()
-	// 6 月分区含保留下界之后的记录：删除后按其中最早时刻失效。
+	// 6 月分区的真正上界跨过本次 cutoff：不 DROP，仅在随后的批量清理中删除过期行。
 	mock.ExpectBegin()
 	mock.ExpectExec(`SET LOCAL lock_timeout = '3000ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`(?s)SELECT expired_before\s+FROM usage_group_rollup_state.*FOR KEY SHARE`).
 		WillReturnRows(sqlmock.NewRows([]string{"expired_before"}).AddRow(cutoff))
-	mock.ExpectExec(`LOCK TABLE ONLY "usage_logs_202606" IN SHARE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(`INSERT INTO channel_monitor_v2_archived_activity`).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery(`SELECT MIN\(created_at\) FROM "usage_logs_202606" WHERE created_at >= \$1`).
-		WithArgs(cutoff).
-		WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(retainedInJunePartition))
-	mock.ExpectExec(`LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE NOWAIT`).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(`DROP TABLE IF EXISTS "usage_logs_202606"`).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(groupRollupInvalidateSQL).
-		WithArgs(retainedInJunePartition, "UTC").
-		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`LOCK TABLE ONLY usage_logs IN SHARE UPDATE EXCLUSIVE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`pg_get_partkeydef`).WithArgs("usage_logs_202606", cutoff).
+		WillReturnRows(sqlmock.NewRows([]string{"oid", "expired"}))
 	mock.ExpectCommit()
 	// 边界分区按精确时间删除；tableoid 区分不同分区里相同的 ctid。
 	mock.ExpectQuery(`(?s)SELECT tableoid, ctid.*WHERE created_at < \$1.*WHERE \(tableoid, ctid\) IN`).
@@ -612,11 +603,10 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsSkipsPartitionWhenDropLoc
 	mock.ExpectExec(`SET LOCAL lock_timeout`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`(?s)SELECT expired_before\s+FROM usage_group_rollup_state.*FOR KEY SHARE`).
 		WillReturnRows(sqlmock.NewRows([]string{"expired_before"}).AddRow(cutoff))
-	mock.ExpectExec(`LOCK TABLE ONLY "usage_logs_202604" IN SHARE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(`INSERT INTO channel_monitor_v2_archived_activity`).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery(`SELECT MIN\(created_at\) FROM "usage_logs_202604"`).
-		WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(nil))
-	mock.ExpectExec(`LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE NOWAIT`).
+	mock.ExpectExec(`LOCK TABLE ONLY usage_logs IN SHARE UPDATE EXCLUSIVE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`pg_get_partkeydef`).WithArgs("usage_logs_202604", cutoff).
+		WillReturnRows(sqlmock.NewRows([]string{"oid", "expired"}).AddRow(123, true))
+	mock.ExpectExec(`LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE`).
 		WillReturnError(&pq.Error{Code: "55P03", Message: "canceling statement due to lock timeout"})
 	mock.ExpectRollback()
 	// 分区保留，其中的过期记录由按行删除清理。
@@ -649,12 +639,13 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsPartitionFailureRollsBack
 	mock.ExpectExec(`SET LOCAL lock_timeout`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`(?s)SELECT expired_before\s+FROM usage_group_rollup_state.*FOR KEY SHARE`).
 		WillReturnRows(sqlmock.NewRows([]string{"expired_before"}).AddRow(cutoff))
-	mock.ExpectExec(`LOCK TABLE ONLY "usage_logs_202604" IN SHARE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(`INSERT INTO channel_monitor_v2_archived_activity`).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery(`SELECT MIN\(created_at\) FROM "usage_logs_202604"`).
-		WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(nil))
-	mock.ExpectExec(`LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE NOWAIT`).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(`DROP TABLE IF EXISTS "usage_logs_202604"`).
+	mock.ExpectExec(`LOCK TABLE ONLY usage_logs IN SHARE UPDATE EXCLUSIVE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`pg_get_partkeydef`).WithArgs("usage_logs_202604", cutoff).
+		WillReturnRows(sqlmock.NewRows([]string{"oid", "expired"}).AddRow(123, true))
+	mock.ExpectExec(`LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`LOCK TABLE ONLY "usage_logs_202604" IN ACCESS EXCLUSIVE MODE NOWAIT`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT to_regclass`).WithArgs("usage_logs_202604", int64(123)).WillReturnRows(sqlmock.NewRows([]string{"same"}).AddRow(true))
+	mock.ExpectExec(`DROP TABLE "usage_logs_202604"`).
 		WillReturnError(dropErr)
 	mock.ExpectRollback()
 

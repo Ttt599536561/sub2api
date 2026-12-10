@@ -4,6 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
+	"strings"
+
+	"github.com/shopspring/decimal"
 )
 
 // Min and Max are inclusive, in output tokens per second.
@@ -13,19 +17,55 @@ type ChannelMonitorV2TPSRange struct {
 }
 
 func (r *ChannelMonitorV2TPSRange) UnmarshalJSON(data []byte) error {
-	// Zero is valid; a missing or null endpoint must not silently decode as zero.
 	var bounds struct {
-		Min *float64 `json:"min"`
-		Max *float64 `json:"max"`
+		Min json.RawMessage `json:"min"`
+		Max json.RawMessage `json:"max"`
 	}
 	if err := json.Unmarshal(data, &bounds); err != nil {
 		return err
 	}
-	if bounds.Min == nil || bounds.Max == nil {
-		return fmt.Errorf("%w: TPS range needs both min and max", ErrChannelMonitorV2InvalidConfig)
+	min, err := parseTPSEndpoint(bounds.Min)
+	if err != nil {
+		return err
 	}
-	*r = ChannelMonitorV2TPSRange{Min: *bounds.Min, Max: *bounds.Max}
+	max, err := parseTPSEndpoint(bounds.Max)
+	if err != nil {
+		return err
+	}
+	*r = ChannelMonitorV2TPSRange{Min: min, Max: max}
 	return nil
+}
+
+func parseTPSEndpoint(raw json.RawMessage) (float64, error) {
+	// Zero is allowed, but missing, null, quoted and negative endpoints aren't.
+	if len(raw) == 0 || raw[0] < '0' || raw[0] > '9' {
+		return 0, fmt.Errorf("%w: both TPS endpoints must be nonnegative numbers", ErrChannelMonitorV2InvalidConfig)
+	}
+	text := string(raw)
+	v, err := strconv.ParseFloat(text, 64)
+	if err != nil || !validTPSEndpoint(v) {
+		return 0, fmt.Errorf("%w: TPS endpoints must be finite with at most one decimal place", ErrChannelMonitorV2InvalidConfig)
+	}
+	if v == 0 {
+		// ParseFloat also returns zero on underflow. Inspect the significand
+		// without expanding an exponent supplied by the caller.
+		mantissa := text
+		if i := strings.IndexAny(text, "eE"); i >= 0 {
+			mantissa = text[:i]
+		}
+		if strings.ContainsAny(mantissa, "123456789") {
+			return 0, fmt.Errorf("%w: TPS endpoint underflows", ErrChannelMonitorV2InvalidConfig)
+		}
+		return 0, nil
+	}
+
+	// Compare the exact input with the shortest round-trip decimal of the
+	// stored number. 20.0000000000000001 must never silently become 20.
+	exact, err := decimal.NewFromString(text)
+	if err != nil || !decimal.NewFromFloat(v).Equal(exact) {
+		return 0, fmt.Errorf("%w: TPS endpoint loses precision", ErrChannelMonitorV2InvalidConfig)
+	}
+	return v, nil
 }
 
 // A nil map is an omitted field on a legacy config update; an empty map clears the ranges.
@@ -44,10 +84,10 @@ func (ranges *ChannelMonitorV2TPSReferenceRanges) UnmarshalJSON(data []byte) err
 }
 
 func validTPSEndpoint(v float64) bool {
-	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || math.Signbit(v) {
 		return false
 	}
-	return math.Trunc(v) == v || math.Round(v*10)/10 == v
+	return math.Trunc(v) == v || decimal.NewFromFloat(v).Exponent() >= -1
 }
 
 func (ranges ChannelMonitorV2TPSReferenceRanges) validate() error {

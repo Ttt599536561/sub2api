@@ -518,7 +518,7 @@ func (r *dashboardAggregationRepository) isUsageLogsPartitioned(ctx context.Cont
 			SELECT 1
 			FROM pg_partitioned_table pt
 			JOIN pg_class c ON c.oid = pt.partrelid
-			WHERE c.relname = 'usage_logs'
+			WHERE c.oid = to_regclass('usage_logs')
 		)
 	`
 	var partitioned bool
@@ -534,7 +534,7 @@ func (r *dashboardAggregationRepository) dropUsageLogsPartitions(ctx context.Con
 		FROM pg_inherits
 		JOIN pg_class c ON c.oid = pg_inherits.inhrelid
 		JOIN pg_class p ON p.oid = pg_inherits.inhparent
-		WHERE p.relname = 'usage_logs'
+		WHERE p.oid = 'usage_logs'::regclass
 	`)
 	if err != nil {
 		return err
@@ -576,7 +576,7 @@ func (r *dashboardAggregationRepository) dropUsageLogsPartitions(ctx context.Con
 		return partitions[i].month.Before(partitions[j].month)
 	})
 	for _, partition := range partitions {
-		if err := r.dropUsageLogsPartition(ctx, partition.name); err != nil {
+		if err := r.dropUsageLogsPartition(ctx, partition.name, cutoff); err != nil {
 			// 父表锁等待超时：保留该分区，其中的过期记录由随后的按行删除清理，空分区在下次清理时删除。
 			if isPostgresLockNotAvailable(err) {
 				log.Printf("[DashboardAggregation] 删除分区 %s 等待锁超时，本次改为按行删除", partition.name)
@@ -593,10 +593,38 @@ func isPostgresLockNotAvailable(err error) bool {
 	return errors.As(err, &pqErr) && pqErr.Code == "55P03"
 }
 
-// dropUsageLogsPartition 删除一个 usage_logs 月分区。分区内不早于保留下界的记录参与分组日汇总，
-// 删除后按其中最早的时刻使日桶失效；状态行的 FOR KEY SHARE 使失效与重建的登记、发布串行。
-// DROP 需要父表 ACCESS EXCLUSIVE 锁，排队期间会挡住 usage_logs 写入，因此限定锁等待时长。
-func (r *dashboardAggregationRepository) dropUsageLogsPartition(ctx context.Context, name string) error {
+// Names only select candidates. PostgreSQL deparses the validated upper bound
+// in the session's time zone. Return no row for an unknown or crossing bound;
+// the ordinary batch cleanup then archives and deletes only expired rows.
+const usageLogsPartitionHorizonSQL = `
+	SELECT c.oid::bigint, part.upper_at <= date_trunc('hour',statement_timestamp(),'UTC') - interval '32 days'
+	FROM pg_inherits i
+	JOIN pg_class p ON p.oid=i.inhparent
+	JOIN pg_class c ON c.oid=i.inhrelid
+	CROSS JOIN LATERAL (SELECT CASE WHEN pg_get_partkeydef(p.oid) = 'RANGE (created_at)'
+		THEN substring(pg_get_expr(c.relpartbound,c.oid) FROM ' TO [(]''([^'']+)''[)]$')::timestamptz
+		END AS upper_at) part
+	WHERE p.oid='usage_logs'::regclass AND c.oid=to_regclass($1)
+	  AND part.upper_at <= $2::timestamptz`
+
+// A writer routed through the parent may already be waiting on the frozen
+// leaf. NOWAIT avoids queuing behind that writer; a short reader of another
+// partition gets time to finish. Each failed attempt rolls back only the
+// lock attempt in its subtransaction, preserving the completed archive.
+const tryDropArchivedPartitionLockSQL = `
+	DO $lock$
+	DECLARE deadline timestamptz := clock_timestamp() + interval '%d milliseconds';
+	BEGIN LOOP
+		BEGIN
+			LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE NOWAIT;
+			RETURN;
+		EXCEPTION WHEN lock_not_available THEN
+			IF clock_timestamp() >= deadline THEN RAISE; END IF;
+		END;
+		PERFORM pg_sleep(0.05);
+	END LOOP; END $lock$`
+
+func (r *dashboardAggregationRepository) dropUsageLogsPartition(ctx context.Context, name string, cutoff time.Time) error {
 	drop := func(q sqlExecutor) error {
 		var expiredBefore time.Time
 		if err := scanSingleRow(ctx, q, `
@@ -607,32 +635,56 @@ func (r *dashboardAggregationRepository) dropUsageLogsPartition(ctx context.Cont
 		`, nil, &expiredBefore); err != nil {
 			return fmt.Errorf("读取分组用量汇总保留下界: %w", err)
 		}
-		// Freeze the retiring leaf, so an insert or correction cannot land
-		// between the archive snapshot and DROP. Current partitions stay writable.
+		// Pin the partition definition across the bound check. This parent
+		// lock is compatible with ordinary readers and writers.
+		if _, err := q.ExecContext(ctx, "LOCK TABLE ONLY usage_logs IN SHARE UPDATE EXCLUSIVE MODE"); err != nil {
+			return err
+		}
+		var oid int64
+		var expired bool
+		dropBefore := cutoff
+		if expiredBefore.Before(dropBefore) {
+			dropBefore = expiredBefore
+		}
+		if err := scanSingleRow(ctx, q, usageLogsPartitionHorizonSQL, []any{name, dropBefore}, &oid, &expired); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil // detached, unknown, or still covers retained time
+			}
+			return err
+		}
 		leaf := pq.QuoteIdentifier(name)
-		if _, err := q.ExecContext(ctx, "LOCK TABLE ONLY "+leaf+" IN SHARE MODE"); err != nil {
+		if expired {
+			// The bound excludes both archive and retained rows. Acquire the
+			// parent before the leaf; lock_timeout bounds the ordinary DDL wait.
+			if _, err := q.ExecContext(ctx, "LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE"); err != nil {
+				return err
+			}
+		}
+		// Freeze this name before using it in the archive or DROP. A rename
+		// between the catalog read and this lock must not target another table.
+		leafLock := " IN SHARE MODE"
+		if expired {
+			// The parent is exclusive already. A direct leaf writer might need
+			// the parent next, so do not wait on that writer with the parent held.
+			leafLock = " IN ACCESS EXCLUSIVE MODE NOWAIT"
+		}
+		if _, err := q.ExecContext(ctx, "LOCK TABLE ONLY "+leaf+leafLock); err != nil {
 			return err
 		}
-		if _, err := q.ExecContext(ctx, fmt.Sprintf(archiveMonitorActivitySQL, leaf, monitorUsageActivityPredicate)); err != nil {
+		var sameLeaf bool
+		if err := scanSingleRow(ctx, q, "SELECT to_regclass($1)::oid::bigint = $2", []any{name, oid}, &sameLeaf); err != nil || !sameLeaf {
 			return err
 		}
-		var earliestRetained sql.NullTime
-		if err := scanSingleRow(ctx, q,
-			fmt.Sprintf("SELECT MIN(created_at) FROM %s WHERE created_at >= $1", pq.QuoteIdentifier(name)),
-			[]any{expiredBefore.UTC()}, &earliestRetained,
-		); err != nil {
-			return err
+		if !expired {
+			if _, err := q.ExecContext(ctx, fmt.Sprintf(archiveMonitorActivitySQL, leaf, monitorUsageActivityPredicate)); err != nil {
+				return err
+			}
+			if _, err := q.ExecContext(ctx, fmt.Sprintf(tryDropArchivedPartitionLockSQL, usageLogsPartitionDropLockTimeout.Milliseconds())); err != nil {
+				return err
+			}
 		}
-		// A writer routed through the parent can hold its lock while waiting on
-		// this leaf. Roll back and use batch retention rather than deadlock.
-		if _, err := q.ExecContext(ctx, "LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE NOWAIT"); err != nil {
+		if _, err := q.ExecContext(ctx, "DROP TABLE "+leaf); err != nil {
 			return err
-		}
-		if _, err := q.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", pq.QuoteIdentifier(name))); err != nil {
-			return err
-		}
-		if earliestRetained.Valid {
-			return invalidateGroupUsageRollupsAt(ctx, q, earliestRetained.Time)
 		}
 		return nil
 	}
@@ -645,12 +697,11 @@ func (r *dashboardAggregationRepository) dropUsageLogsPartition(ctx context.Cont
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", usageLogsPartitionDropLockTimeout.Milliseconds())); err != nil {
-		_ = tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
+	if _, err = tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", usageLogsPartitionDropLockTimeout.Milliseconds())); err != nil {
 		return err
 	}
-	if err := drop(tx); err != nil {
-		_ = tx.Rollback()
+	if err = drop(tx); err != nil {
 		return err
 	}
 	return tx.Commit()

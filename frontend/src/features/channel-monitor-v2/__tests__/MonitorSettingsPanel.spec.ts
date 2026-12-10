@@ -421,9 +421,55 @@ describe('MonitorSettingsPanel platform configuration', () => {
     wrapper.unmount()
   })
 
-  it('restores the server config and available options when saving fails', async () => {
+  it('checks the original decimal and the JSON number before enabling save', async () => {
+    mocks.groups.mockResolvedValue([{ id: 42, name: 'Group A', status: 'active' }])
     const wrapper = await panel()
-    mocks.updateConfig.mockRejectedValueOnce(new Error('save failed'))
+    const min = wrapper.get<HTMLInputElement>('input[name=tps_min_42]')
+    const max = wrapper.get<HTMLInputElement>('input[name=tps_max_42]')
+    await min.setValue('0')
+    for (const text of ['1.7999999999999998', '20.0000000000000001', '9007199254740993', '100000000000000001e-1', '-0', '5e-99999', '5e99999']) {
+      await max.setValue(text)
+      expect(max.element.value).toBe(text)
+      expect(button(wrapper, 'save').attributes('disabled'), text).toBeDefined()
+    }
+    expect(mocks.updateConfig).not.toHaveBeenCalled()
+    for (const [text, expected] of [['1.8000', 1.8], ['.5000', 0.5], ['2e2', 200], ['9007199254740992', 9007199254740992], ['0e99999', 0]] as const) {
+      await max.setValue(text)
+      expect(button(wrapper, 'save').attributes('disabled'), text).toBeUndefined()
+      await button(wrapper, 'save').trigger('click')
+      await flushPromises()
+      expect(mocks.updateConfig.mock.lastCall?.[0].tps_reference_ranges['42']).toEqual({ min: 0, max: expected })
+    }
+    wrapper.unmount()
+  })
+
+  it.each([400, 0])('keeps both the config and the TPS text after save fails with status %i', async (status) => {
+    mocks.groups.mockResolvedValue([{ id: 42, name: 'Group A', status: 'active' }])
+    const wrapper = await panel()
+    const min = wrapper.get<HTMLInputElement>('input[name=tps_min_42]')
+    await wrapper.findAll('button').find(item => item.text() === '5 min')!.trigger('click')
+    await min.setValue('.50')
+    await wrapper.get('input[name=tps_max_42]').setValue('30')
+    mocks.updateConfig.mockRejectedValueOnce({ status, message: 'save failed' })
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.showError).toHaveBeenCalledOnce()
+    expect(mocks.getConfig).toHaveBeenCalledTimes(1)
+    expect(min.element.value).toBe('.50')
+    await min.setValue('1.5')
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenCalledTimes(2)
+    expect(mocks.updateConfig.mock.lastCall?.[0]).toMatchObject({
+      refresh_interval_seconds: 300,
+      tps_reference_ranges: { '42': { min: 1.5, max: 30 } },
+    })
+    wrapper.unmount()
+  })
+
+  it('reloads the current server config and available options on a version conflict', async () => {
+    const wrapper = await panel()
+    mocks.updateConfig.mockRejectedValueOnce({ status: 409, message: 'version conflict' })
     await add(wrapper, 'minimax')
     await button(wrapper, 'save').trigger('click')
     await flushPromises()

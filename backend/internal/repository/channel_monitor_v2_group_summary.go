@@ -26,8 +26,8 @@ func (r *channelMonitorV2Repository) readDB() channelMonitorV2ReadDB {
 }
 
 // Take ordinary reader locks before PostgreSQL fixes the transaction snapshot.
-// Retention can TRUNCATE the Ops table or DROP an old usage partition. Unlike
-// row deletes, these operations can hide raw data even from an older snapshot
+// Dropping an old usage partition (or an older worker truncating the Ops
+// table during an upgrade) can hide raw rows even from an older snapshot
 // that cannot yet see the replacement activity archive.
 func (r *channelMonitorV2Repository) beginReadSnapshot(ctx context.Context) (*sql.Tx, error) {
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})

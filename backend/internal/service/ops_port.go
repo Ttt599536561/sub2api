@@ -7,7 +7,7 @@ import (
 
 type OpsRepository interface {
 	// CleanupErrorLogs preserves monitor activity before natural retention.
-	// A zero cutoff clears all error logs.
+	// A zero cutoff clears the rows visible when the pass begins.
 	CleanupErrorLogs(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 	InsertErrorLog(ctx context.Context, input *OpsInsertErrorLogInput) (int64, error)
 	BatchInsertErrorLogs(ctx context.Context, inputs []*OpsInsertErrorLogInput) (int64, error)

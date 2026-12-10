@@ -126,7 +126,7 @@ func TestChannelMonitorV2UnmeteredActivitySurvivesRetention(t *testing.T) {
 
 func TestChannelMonitorV2TerminalOpsActivitySurvivesRetention(t *testing.T) {
 	ctx := t.Context()
-	for _, mode := range []string{"batch", "truncate"} {
+	for _, mode := range []string{"batch", "zero-day"} {
 		t.Run(mode, func(t *testing.T) {
 			schema := fmt.Sprintf("monitor_ops_retention_%d", time.Now().UnixNano())
 			_, err := integrationDB.ExecContext(ctx, "CREATE SCHEMA "+pq.QuoteIdentifier(schema))
@@ -177,7 +177,7 @@ func TestChannelMonitorV2TerminalOpsActivitySurvivesRetention(t *testing.T) {
 			}
 			check()
 			cutoff := now.Add(-24 * time.Hour)
-			if mode == "truncate" {
+			if mode == "zero-day" {
 				cutoff = time.Time{}
 			}
 			cleaner := &opsRepository{db: db}

@@ -443,21 +443,37 @@ function referenceText(id: number): ReferenceText {
   return referenceEdits.value[id] ?? { min: String(saved?.min ?? ''), max: String(saved?.max ?? '') }
 }
 
-function validBound(text: string): boolean {
-  if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return false
+// Represent a decimal by its significant digits and power of ten without
+// expanding exponents. Equivalent spellings (.50, 5e-1) have the same key.
+function tpsDecimalKey(text: string): string | null {
+  const match = /^(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(text)
+  if (!match || !(match[1] || match[2])) return null
+  const [, whole, fraction = '', exponent = '0'] = match
+  const digits = (whole + fraction).replace(/^0+/, '')
+  if (!digits) return '0'
+
+  let end = digits.length
+  while (digits[end - 1] === '0') end--
+  const power = Number(exponent) - fraction.length + (digits.length - end)
+  if (!Number.isSafeInteger(power) || power < -1) return null
+  return digits.slice(0, end) + 'e' + power
+}
+
+function parseBound(text: string): number | null {
+  const key = tpsDecimalKey(text)
+  if (key === null) return null
   const value = Number(text)
-  // Reject a positive exponent-form value that underflows to zero on conversion.
-  if (value === 0 && /[1-9]/.test(text.split(/[eE]/, 1)[0])) return false
-  return Number.isFinite(value) && (Number.isInteger(value) || Number.isInteger(value * 10))
+  // The API transports JSON numbers. Reject an input whose value changes
+  // when JavaScript serializes it, including integers beyond exact precision.
+  return Number.isFinite(value) && tpsDecimalKey(String(value)) === key ? value : null
 }
 
 // An empty pair clears the saved range. A partial or invalid pair blocks saving.
 function parseReferenceRange(text: ReferenceText): MonitorTPSReferenceRange | undefined | null {
   if (!text.min && !text.max) return undefined
-  if (!validBound(text.min) || !validBound(text.max)) return null
-  const min = Number(text.min)
-  const max = Number(text.max)
-  return min <= max ? { min, max } : null
+  const min = parseBound(text.min)
+  const max = parseBound(text.max)
+  return min !== null && max !== null && min <= max ? { min, max } : null
 }
 
 function invalidReferenceRange(id: number) {
@@ -856,7 +872,7 @@ async function save() {
     appStore.showSuccess(t('channelMonitorV2.settings.saveSuccess'))
   } catch (error) {
     appStore.showError(extractApiErrorMessage(error, t('channelMonitorV2.settings.saveFailed')))
-    await load()
+    if ((error as { status?: number } | null)?.status === 409) await load()
   } finally {
     saving.value = false
   }
