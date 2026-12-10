@@ -61,7 +61,9 @@ func TestGroupUltrafastImageReservationRequiresKnownSafeSnapshot(t *testing.T) {
 				deps.imageRouteModels = inflightImageRouteModelsFromSnapshot(func(context.Context, *int64, string, bool) ([]Account, error) {
 					reads++
 					return tc.accounts, tc.listErr
-				}, func(context.Context, *APIKey, string) (string, bool, bool) { return PlatformOpenAI, false, true })
+				}, func(ctx context.Context, _ *APIKey, _ string) (context.Context, string, bool, bool) {
+					return ctx, PlatformOpenAI, false, true
+				})
 			}
 			body := []byte(`{"model":"` + model + `","input":"draw"}`)
 			estimate, priced := deps.estimate(context.Background(), key, InflightEstimateRequest{Model: model, BodyBytes: len(body), MaxTokens: 100,

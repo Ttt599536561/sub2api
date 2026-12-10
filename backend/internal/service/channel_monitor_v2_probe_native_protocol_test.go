@@ -322,3 +322,35 @@ func TestChannelMonitorV2ProbeGrokUsesRawChat(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, result.Usage.OutputTokens)
 }
+
+func TestChannelMonitorV2ProbeCompositePoolUsesSelectedNativeProtocol(t *testing.T) {
+	const model = "probe-alias"
+	group := newGenericPoolTestGroup(42)
+	providers := []string{PlatformOpenAI, PlatformAnthropic}
+	credentials := map[string]any{"api_key": "fixture-key", "model_mapping": map[string]any{model: "claude-haiku-4-5"}}
+	gw, _ := newGenericPoolTestService([]Account{
+		genericPoolTestAccount(201, PlatformOpenAI, group.ID, 5, credentials, nil),
+		genericPoolTestAccount(202, PlatformAnthropic, group.ID, 1, credentials, nil),
+	}, group, &compositePoolTestCache{}, nil)
+	sends := 0
+	gw.httpUpstream = &systemOneHTTPUpstream{do: func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, "/v1/messages", req.URL.Path)
+		require.NoError(t, MarkMonitorProbeDispatched(req.Context()))
+		sends++
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"type":"message","stop_reason":"end_turn","content":[{"type":"text","text":"OK"}],"usage":{"output_tokens":1}}`))}, nil
+	}}
+	slots := &monitorProbeAccountSlotStub{allowed: true}
+	e := monitorProbeExecutor{
+		groups: monitorProbeGroupReaderStub{group: group},
+		resolver: monitorProbeRouteResolverStub{decision: CompositeRouteDecision{
+			Matched: true, GroupID: group.ID, PublicModel: model, Source: CompositeRouteSourceAccountPool,
+			CandidatePlatforms: providers, RequiredClaimStrength: CompositeClaimExplicit,
+		}},
+		sender: &monitorProbeGatewaySender{gateway: gw, concurrency: slots},
+	}
+	out := e.run(t.Context(), monitorProbeJob{groupID: group.ID, model: model}, providers)
+	require.Equal(t, "success", out.status, out.reason)
+	require.EqualValues(t, 202, out.accountID)
+	require.Equal(t, 1, sends)
+	require.True(t, slots.released)
+}

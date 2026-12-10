@@ -145,6 +145,7 @@ type monitorProbeAccountSlots interface {
 }
 
 type monitorProbeResponse struct {
+	platform     string
 	OutputTokens int
 	StatusCode   int
 	Body         []byte
@@ -174,15 +175,30 @@ func (e *monitorProbeExecutor) run(ctx context.Context, job monitorProbeJob, ena
 			return notDispatched()
 		}
 		decision, resolveErr := e.resolver.Resolve(probeCtx, group.ID, model, CompositeRouteEndpointChatCompletions)
-		if resolveErr != nil || !decision.Matched || strings.TrimSpace(decision.TargetPlatform) == "" {
+		if resolveErr != nil || !decision.Matched {
 			return notDispatched()
 		}
-		platform = strings.ToLower(strings.TrimSpace(decision.TargetPlatform))
+		if isCompositePoolDecision(decision) {
+			// Filter a copy: the resolver's original ownership decision may be cached.
+			var enabled []string
+			for _, candidate := range decision.CandidatePlatforms {
+				if slices.Contains(enabledPlatforms, candidate) {
+					enabled = append(enabled, candidate)
+				}
+			}
+			if len(enabled) == 0 {
+				return notDispatched()
+			}
+			decision.CandidatePlatforms = enabled
+		} else {
+			platform = strings.ToLower(strings.TrimSpace(decision.TargetPlatform))
+		}
+		probeCtx = WithCompositeRouteDecision(probeCtx, decision)
 		if strings.TrimSpace(decision.UpstreamModel) != "" {
 			model = strings.TrimSpace(decision.UpstreamModel)
 		}
 	}
-	if probeCtx.Err() != nil || !slices.Contains(enabledPlatforms, platform) {
+	if probeCtx.Err() != nil || (!GenericCompositePoolActive(probeCtx) && !slices.Contains(enabledPlatforms, platform)) {
 		return notDispatched()
 	}
 	probeCtx = context.WithValue(probeCtx, monitorProbeRequestedModelKey{}, model)
@@ -195,6 +211,9 @@ func (e *monitorProbeExecutor) run(ctx context.Context, job monitorProbeJob, ena
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		return monitorProbeOutcome{status: "failure", reason: "upstream_http_error", accountID: response.AccountID, dispatched: true}
+	}
+	if platform == PlatformComposite {
+		platform = response.platform
 	}
 	if !completedMonitorProbe(platform, response.Body) {
 		return monitorProbeOutcome{status: "failure", reason: "incomplete_response", accountID: response.AccountID, dispatched: true}
@@ -287,21 +306,62 @@ func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, pl
 	}
 	platform = strings.ToLower(strings.TrimSpace(platform))
 	model = strings.TrimSpace(model)
-	spec, ok := domain.LookupPlatform(platform)
-	if !ok {
-		return monitorProbeResponse{}, fmt.Errorf("unsupported probe platform %q", platform)
+	ctx = context.WithValue(ctx, ctxkey.ForcePlatform, platform)
+	pool := platform == PlatformComposite && GenericCompositePoolActive(ctx)
+	account, release, err := s.selectAndAcquireAccount(ctx, groupID, func(excluded map[int64]struct{}) (*Account, error) {
+		if pool {
+			if s.gateway == nil {
+				return nil, errors.New("composite probe gateway is unavailable")
+			}
+			// No sticky key or user session. The ordinary group selector applies
+			// pool membership, model claims, pricing and account eligibility.
+			return s.gateway.SelectAccountForModelWithExclusions(ctx, &groupID, "", model, excluded)
+		}
+		spec, _ := domain.LookupPlatform(platform)
+		switch spec.Gateway {
+		case domain.PlatformGatewayOpenAI:
+			if s.openai != nil {
+				return s.openai.selectMonitorProbeAccount(ctx, &groupID, platform, model, excluded)
+			}
+		case domain.PlatformGatewayGemini, domain.PlatformGatewayAntigravity:
+			if s.gemini != nil {
+				return s.gemini.SelectAccountForModelWithExclusions(ctx, &groupID, "", model, excluded)
+			}
+		case domain.PlatformGatewayAnthropic:
+			if s.gateway != nil {
+				return s.gateway.SelectAccountForModelWithExclusions(ctx, &groupID, "", model, excluded)
+			}
+		}
+		return nil, fmt.Errorf("probe gateway is unavailable for %q", platform)
+	})
+	if err != nil {
+		return monitorProbeResponse{}, err
 	}
-	forcedCtx := context.WithValue(ctx, ctxkey.ForcePlatform, platform)
+	defer release()
+	if pool {
+		platform = account.Platform
+		ctx = WithResolvedTargetPlatform(ctx, platform)
+		ctx = context.WithValue(ctx, ctxkey.ForcePlatform, platform)
+		mapping, _ := s.gateway.ResolveChannelMappingAndRestrict(ctx, &groupID, model)
+		if mapping.Mapped {
+			model = mapping.MappedModel
+		}
+	}
+	ctx = context.WithValue(ctx, monitorProbeDispatchAccountKey{}, account.ID)
+	spec, _ := domain.LookupPlatform(platform)
+	var response monitorProbeResponse
 	switch spec.Gateway {
 	case domain.PlatformGatewayOpenAI:
-		return s.probeOpenAI(forcedCtx, groupID, platform, model)
+		response, err = s.probeOpenAI(ctx, account, model)
 	case domain.PlatformGatewayGemini, domain.PlatformGatewayAntigravity:
-		return s.probeGemini(forcedCtx, groupID, platform, model)
+		response, err = s.probeGemini(ctx, account, platform, model)
 	case domain.PlatformGatewayAnthropic:
-		return s.probeAnthropicGateway(forcedCtx, groupID, platform, model)
+		response, err = s.probeAnthropicGateway(ctx, groupID, account, platform, model)
 	default:
-		return monitorProbeResponse{}, fmt.Errorf("unsupported probe gateway %q", spec.Gateway)
+		return monitorProbeResponse{}, fmt.Errorf("unsupported probe platform %q", platform)
 	}
+	response.platform = platform
+	return response, err
 }
 
 func (s *OpenAIGatewayService) selectMonitorProbeAccount(ctx context.Context, groupID *int64, platform, model string, excluded map[int64]struct{}) (*Account, error) {
@@ -312,8 +372,8 @@ func (s *OpenAIGatewayService) selectMonitorProbeAccount(ctx context.Context, gr
 
 var errMonitorProbeAccountBusy = errors.New("probe account is already at capacity")
 
-// Only a known capacity rejection may try another eligible account. Each
-// candidate goes through the same group, model, and gateway selection checks.
+// Try another eligible account only before dispatch, when an account fails
+// composite policy checks or has no capacity.
 func (s *monitorProbeGatewaySender) selectAndAcquireAccount(ctx context.Context, groupID int64, selectAccount func(map[int64]struct{}) (*Account, error)) (*Account, func(), error) {
 	excluded := map[int64]struct{}{}
 	for {
@@ -326,7 +386,22 @@ func (s *monitorProbeGatewaySender) selectAndAcquireAccount(ctx context.Context,
 		}
 		if account != nil {
 			if _, seen := excluded[account.ID]; seen {
-				return nil, nil, errMonitorProbeAccountBusy
+				return nil, nil, errors.New("probe selector returned an excluded account")
+			}
+			publicModel, _ := RequestedPublicModelFromContext(ctx)
+			source, _ := CompositeRouteSourceFromContext(ctx)
+			if (source == CompositeRouteSourceAccount || source == CompositeRouteSourceAccountPool) && !CompositeAccountMeetsClaimTier(ctx, account, publicModel) {
+				excluded[account.ID] = struct{}{}
+				continue
+			}
+			if GenericCompositePoolActive(ctx) {
+				scoped := WithResolvedTargetPlatform(ctx, account.Platform)
+				if !slices.Contains(CompositeCandidatePlatformsFromContext(ctx), account.Platform) ||
+					s.gateway.checkChannelPricingRestriction(scoped, &groupID, publicModel) ||
+					s.gateway.isStickyAccountUpstreamRestricted(ctx, &groupID, account, publicModel) {
+					excluded[account.ID] = struct{}{}
+					continue
+				}
 			}
 		}
 		release, err := s.acquireAccount(ctx, groupID, account)
@@ -365,19 +440,10 @@ func (s *monitorProbeGatewaySender) acquireAccount(ctx context.Context, groupID 
 	return slot.ReleaseFunc, nil
 }
 
-func (s *monitorProbeGatewaySender) probeOpenAI(ctx context.Context, groupID int64, platform, model string) (monitorProbeResponse, error) {
+func (s *monitorProbeGatewaySender) probeOpenAI(ctx context.Context, account *Account, model string) (monitorProbeResponse, error) {
 	if s.openai == nil {
 		return monitorProbeResponse{}, errors.New("OpenAI gateway is unavailable")
 	}
-	id := groupID
-	account, release, err := s.selectAndAcquireAccount(ctx, groupID, func(excluded map[int64]struct{}) (*Account, error) {
-		return s.openai.selectMonitorProbeAccount(ctx, &id, platform, model, excluded)
-	})
-	if err != nil {
-		return monitorProbeResponse{}, err
-	}
-	defer release()
-	ctx = context.WithValue(ctx, monitorProbeDispatchAccountKey{}, account.ID)
 	modelJSON, _ := json.Marshal(model)
 	body := []byte(fmt.Sprintf(`{"model":%s,"messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":1,"stream":false}`, modelJSON))
 	c, recorder := newMonitorProbeContext(ctx, "/v1/chat/completions", body)
@@ -389,22 +455,13 @@ func (s *monitorProbeGatewaySender) probeOpenAI(ctx context.Context, groupID int
 	return response, err
 }
 
-func (s *monitorProbeGatewaySender) probeAnthropicGateway(ctx context.Context, groupID int64, platform, model string) (monitorProbeResponse, error) {
+func (s *monitorProbeGatewaySender) probeAnthropicGateway(ctx context.Context, groupID int64, account *Account, platform, model string) (monitorProbeResponse, error) {
 	if s.gateway == nil {
 		return monitorProbeResponse{}, errors.New("gateway is unavailable")
 	}
 	if platform == PlatformTypeSafe && model != typesafe.JevLatestModel {
 		return monitorProbeResponse{}, fmt.Errorf("unsupported System One probe model %q", model)
 	}
-	id := groupID
-	account, release, err := s.selectAndAcquireAccount(ctx, groupID, func(excluded map[int64]struct{}) (*Account, error) {
-		return s.gateway.SelectAccountForModelWithExclusions(ctx, &id, "", model, excluded)
-	})
-	if err != nil {
-		return monitorProbeResponse{}, err
-	}
-	defer release()
-	ctx = context.WithValue(ctx, monitorProbeDispatchAccountKey{}, account.ID)
 	if platform == PlatformTypeSafe {
 		body, err := json.Marshal(typesafe.Request{
 			Model: model, State: "Connection test",
@@ -428,7 +485,7 @@ func (s *monitorProbeGatewaySender) probeAnthropicGateway(ctx context.Context, g
 	if err != nil {
 		return monitorProbeResponse{}, err
 	}
-	parsed.GroupID = &id
+	parsed.GroupID = &groupID
 	c, recorder := newMonitorProbeContext(ctx, "/v1/messages", body)
 	forward, err := s.gateway.Forward(ctx, c, account, parsed)
 	response := monitorProbeResponse{StatusCode: recorder.Code, Body: recorder.Body.Bytes(), AccountID: account.ID}
@@ -438,22 +495,14 @@ func (s *monitorProbeGatewaySender) probeAnthropicGateway(ctx context.Context, g
 	return response, err
 }
 
-func (s *monitorProbeGatewaySender) probeGemini(ctx context.Context, groupID int64, platform, model string) (monitorProbeResponse, error) {
+func (s *monitorProbeGatewaySender) probeGemini(ctx context.Context, account *Account, platform, model string) (monitorProbeResponse, error) {
 	if s.gemini == nil {
 		return monitorProbeResponse{}, errors.New("probe gateway is unavailable for Gemini")
 	}
-	id := groupID
-	account, release, err := s.selectAndAcquireAccount(ctx, groupID, func(excluded map[int64]struct{}) (*Account, error) {
-		return s.gemini.SelectAccountForModelWithExclusions(ctx, &id, "", model, excluded)
-	})
-	if err != nil {
-		return monitorProbeResponse{}, err
-	}
-	defer release()
-	ctx = context.WithValue(ctx, monitorProbeDispatchAccountKey{}, account.ID)
 	body := []byte(`{"contents":[{"role":"user","parts":[{"text":"Reply with OK."}]}],"generationConfig":{"maxOutputTokens":1,"temperature":0}}`)
 	c, recorder := newMonitorProbeContext(ctx, "/v1beta/models/"+url.PathEscape(model)+":generateContent", body)
 	var forward *ForwardResult
+	var err error
 	if account.Platform == PlatformAntigravity || platform == PlatformAntigravity {
 		if s.antigravity == nil {
 			return monitorProbeResponse{}, errors.New("probe gateway is unavailable for Antigravity")

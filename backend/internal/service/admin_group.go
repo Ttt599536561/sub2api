@@ -302,6 +302,8 @@ func defaultModelsListCandidateIDs(platform string) []string {
 		return []string{DefaultClineTestModel}
 	case PlatformTypeSafe:
 		return []string{typesafe.JevLatestModel}
+	case PlatformOllamaCloud:
+		return DefaultOllamaCloudModelIDs()
 	case PlatformComposite:
 		return compositeDefaultModelsListCandidateIDs()
 	default:

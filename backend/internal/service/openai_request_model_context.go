@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strconv"
 	"strings"
 )
 
@@ -12,13 +13,29 @@ type openAIMessagesModelRouting struct {
 	model         string
 	dispatchModel string
 }
-type openAIRequestModelResolver func(*Account, string, bool) string
+type openAIRequestModelResolver struct {
+	mode    string
+	resolve func(*Account, string, bool) string
+}
+
+func openAIRoutingDiagnosisContextKey(ctx context.Context) string {
+	resolver, _ := ctx.Value(openAIRequestModelResolverKey{}).(openAIRequestModelResolver)
+	transport, _ := ctx.Value(openAIRequestTransportKey{}).(OpenAIUpstreamTransport)
+	key := ";transport=" + strconv.Quote(string(transport)) + ";resolver=" + resolver.mode
+	if routing, ok := ctx.Value(openAIMessagesModelRoutingKey{}).(openAIMessagesModelRouting); ok {
+		key += ":" + strconv.Quote(routing.model) + ":" + strconv.Quote(routing.dispatchModel)
+	}
+	return key
+}
 
 // WithOpenAINativeModelMapping selects the mapping used by Messages and Chat
 // conversion. These paths apply account mappings even when Responses HTTP
 // passthrough is enabled on the same account.
 func WithOpenAINativeModelMapping(ctx context.Context) context.Context {
-	return context.WithValue(ctx, openAIRequestModelResolverKey{}, openAIRequestModelResolver(resolveOpenAINativeRequestModel))
+	return context.WithValue(ctx, openAIRequestModelResolverKey{}, openAIRequestModelResolver{
+		mode:    "native",
+		resolve: resolveOpenAINativeRequestModel,
+	})
 }
 
 // WithOpenAIMessagesModelRouting preserves the channel input separately from
@@ -31,9 +48,12 @@ func WithOpenAIMessagesModelRouting(ctx context.Context, model, dispatchModel st
 	}
 	routing := openAIMessagesModelRouting{model: NormalizeOpenAICompatRequestedModel(model), dispatchModel: dispatchModel}
 	ctx = context.WithValue(ctx, openAIMessagesModelRoutingKey{}, routing)
-	resolver := openAIRequestModelResolver(func(account *Account, _ string, _ bool) string {
-		return normalizeOpenAIModelForUpstream(account, resolveOpenAIForwardModel(account, routing.model, routing.dispatchModel))
-	})
+	resolver := openAIRequestModelResolver{
+		mode: "messages",
+		resolve: func(account *Account, _ string, _ bool) string {
+			return normalizeOpenAIModelForUpstream(account, resolveOpenAIForwardModel(account, routing.model, routing.dispatchModel))
+		},
+	}
 	return context.WithValue(ctx, openAIRequestModelResolverKey{}, resolver)
 }
 
@@ -46,15 +66,22 @@ func resolveOpenAINativeRequestModel(account *Account, model string, _ bool) str
 // not. The independent Responses HTTP passthrough switch has no effect here.
 func (s *OpenAIGatewayService) WithOpenAIWSModelRouting(ctx context.Context, firstMessage []byte) context.Context {
 	bridgeFirstMessage := s.shouldBridgeOpenAIWSPassthroughFirstMessage(nil, firstMessage)
-	resolver := openAIRequestModelResolver(func(account *Account, model string, compact bool) string {
-		forceBridge := account != nil && (account.IsGrok() ||
-			(s.pluginManager != nil && s.pluginManager.ShouldRouteOpenAIOAuth(account)))
-		if !forceBridge && s.cfg != nil && s.cfg.Gateway.OpenAIWS.ModeRouterV2Enabled && account != nil &&
-			account.ResolveOpenAIResponsesWebSocketV2Mode(s.cfg.Gateway.OpenAIWS.IngressModeDefault) == OpenAIWSIngressModePassthrough && !bridgeFirstMessage {
-			return strings.TrimSpace(model)
-		}
-		return resolveOpenAINativeRequestModel(account, model, compact)
-	})
+	mode := "ws"
+	if bridgeFirstMessage {
+		mode = "ws_bridge"
+	}
+	resolver := openAIRequestModelResolver{
+		mode: mode,
+		resolve: func(account *Account, model string, compact bool) string {
+			forceBridge := account != nil && (account.IsGrok() ||
+				(s.pluginManager != nil && s.pluginManager.ShouldRouteOpenAIOAuth(account)))
+			if !forceBridge && s.cfg != nil && s.cfg.Gateway.OpenAIWS.ModeRouterV2Enabled && account != nil &&
+				account.ResolveOpenAIResponsesWebSocketV2Mode(s.cfg.Gateway.OpenAIWS.IngressModeDefault) == OpenAIWSIngressModePassthrough && !bridgeFirstMessage {
+				return strings.TrimSpace(model)
+			}
+			return resolveOpenAINativeRequestModel(account, model, compact)
+		},
+	}
 	ctx = context.WithValue(ctx, openAIRequestTransportKey{}, OpenAIUpstreamTransportResponsesWebsocketV2Ingress)
 	return context.WithValue(ctx, openAIRequestModelResolverKey{}, resolver)
 }
@@ -75,7 +102,7 @@ func (s *OpenAIGatewayService) withOpenAISelectionModelRouting(ctx context.Conte
 func resolveOpenAIRequestModelWithContext(ctx context.Context, account *Account, model string, compact bool) string {
 	if ctx != nil {
 		if resolver, ok := ctx.Value(openAIRequestModelResolverKey{}).(openAIRequestModelResolver); ok {
-			return resolver(account, model, compact)
+			return resolver.resolve(account, model, compact)
 		}
 	}
 	return resolveOpenAIAccountUpstreamModelForRequest(account, model, compact)

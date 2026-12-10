@@ -37,11 +37,11 @@ func upstreamAC1B8F1Baseline(t *testing.T) fstest.MapFS {
 		if name > "250_qq_reply_templates.sql" || name == upstreamAC1B8F1Migration {
 			continue
 		}
-		// Upstream v0.2.19-v0.2.21 reused prefixes already present in the custom
+		// Later upstream releases reused prefixes already present in the custom
 		// release. Exclude its exact filenames without weakening the pinned
 		// count/digest or dropping our existing 247 and 248 migrations.
 		switch name {
-		case "247_scoped_admin_api_keys.sql", "248_group_image_count_billing.sql", "249_mcp_oauth.sql",
+		case "243_ollama_cloud_channel_monitor_provider.sql", "247_scoped_admin_api_keys.sql", "248_group_image_count_billing.sql", "249_mcp_oauth.sql",
 			"249_add_usage_logs_api_key_cost_index_notx.sql", "250_openai_cache_write_ttl.sql":
 			continue
 		}
