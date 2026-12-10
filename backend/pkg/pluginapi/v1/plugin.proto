@@ -133,6 +133,10 @@ message ForwardResponseStart {
 message ForwardResponseEnd {
   int64 bytes_received = 1;
   int64 duration_ms = 2;
+  // Measured from writing upstream HTTP request headers to completion of
+  // the upstream response. Excludes connection-pool waits, RPC and local
+  // post-processing. Leave zero when the transport cannot measure this.
+  int64 upstream_exchange_ns = 3;
 }
 
 message ForwardResponseError {

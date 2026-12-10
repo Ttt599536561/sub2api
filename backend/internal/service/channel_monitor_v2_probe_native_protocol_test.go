@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -141,6 +142,54 @@ func TestChannelMonitorV2ProbeChatViaNativeAnthropicTerminal(t *testing.T) {
 	}
 }
 
+// The opening frame reports one provisional token. Only the provider's terminal
+// cumulative count can be used to measure a completed probe.
+func TestChannelMonitorV2ProbeAnthropicFinalOutputTokens(t *testing.T) {
+	for _, tc := range []struct {
+		name, finalUsage       string
+		wantProbe, wantBilling int
+	}{
+		{"reported", `,"usage":{"output_tokens":5}`, 5, 5},
+		{"one", `,"usage":{"output_tokens":1}`, 1, 1},
+		{"zero", `,"usage":{"output_tokens":0}`, 0, 1},
+		{"missing output", `,"usage":{"input_tokens":10}`, 0, 1},
+		{"missing usage", "", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := nativeAnthropicTestAccount()
+			account.GroupIDs = []int64{42}
+			stream := strings.Replace(miniAnthropicSSEStream(), `,"usage":{"output_tokens":5}`, tc.finalUsage, 1)
+			gateway := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: &systemOneHTTPUpstream{do: func(req *http.Request) (*http.Response, error) {
+				require.Equal(t, "/anthropic/v1/messages", req.URL.Path)
+				require.NoError(t, MarkMonitorProbeDispatched(req.Context()))
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(stream))}, nil
+			}}}
+			executor := monitorProbeExecutor{
+				groups: monitorProbeGroupReaderStub{group: &Group{ID: 42, Platform: account.Platform, Status: StatusActive}},
+				sender: &monitorProbeGatewaySender{
+					openai:      measurementTestGateway{OpenAIGatewayService: gateway, account: account},
+					concurrency: &monitorProbeAccountSlotStub{allowed: true},
+				},
+			}
+			out := executor.run(t.Context(), monitorProbeJob{groupID: 42, model: "k3"}, []string{account.Platform})
+			require.Equal(t, "success", out.status, out.reason)
+			if tc.wantProbe == 0 {
+				require.Nil(t, out.OutputTokens)
+			} else {
+				require.NotNil(t, out.OutputTokens)
+				require.EqualValues(t, tc.wantProbe, *out.OutputTokens)
+			}
+
+			// Ordinary traffic keeps the gateway's existing partial-usage accounting.
+			body := []byte(`{"model":"k3","messages":[{"role":"user","content":"hello"}],"stream":false}`)
+			c, _ := newMonitorProbeContext(t.Context(), "/v1/chat/completions", body)
+			result, err := gateway.ForwardAsChatCompletions(t.Context(), c, account, body, "", "")
+			require.NoError(t, err)
+			require.Equal(t, tc.wantBilling, result.Usage.OutputTokens)
+		})
+	}
+}
+
 func TestChannelMonitorV2ProbeNativeTextMeasurements(t *testing.T) {
 	for _, tc := range []struct {
 		platform, model, promptPath, limitPath, response string
@@ -172,13 +221,19 @@ func TestChannelMonitorV2ProbeNativeTextMeasurements(t *testing.T) {
 					go func() {
 						time.Sleep(tc.duration)
 						_, _ = io.WriteString(w, tc.response)
+						// The final payload is complete. A later empty EOF must not
+						// extend that payload's exchange time.
+						time.Sleep(2 * time.Second)
 						_ = w.Close()
 					}()
 					contentType := "application/json"
 					if tc.platform == PlatformAntigravity {
 						contentType = "text/event-stream"
 					}
-					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {contentType}}, Body: r}, nil
+					return MeasureMonitorProbeHTTP(req, func(outbound *http.Request) (*http.Response, error) {
+						httptrace.ContextClientTrace(outbound.Context()).WroteHeaders()
+						return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {contentType}}, Body: r}, nil
+					})
 				}}
 				gateway := newSystemOneTestService(upstream)
 				gateway.accountRepo = repo

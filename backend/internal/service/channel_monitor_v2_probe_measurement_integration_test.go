@@ -3,7 +3,6 @@
 package service
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -15,16 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
-
-// Select the fixture account while exercising the real gateway's wire codec.
-type measurementTestGateway struct {
-	*OpenAIGatewayService
-	account *Account
-}
-
-func (g measurementTestGateway) selectMonitorProbeAccount(context.Context, *int64, string, string, map[int64]struct{}) (*Account, error) {
-	return g.account, nil
-}
 
 func TestChannelMonitorV2ScheduledDefaultProbeMeasurements(t *testing.T) {
 	ctx, db := t.Context(), testChannelMonitorProbeDB(t)
@@ -62,7 +51,7 @@ func TestChannelMonitorV2ScheduledDefaultProbeMeasurements(t *testing.T) {
 				if err := MarkMonitorProbeDispatched(req.Context()); err != nil {
 					return nil, err
 				}
-				return server.Client().Do(req)
+				return MeasureMonitorProbeHTTP(req, server.Client().Do)
 			}},
 		},
 		account: &Account{

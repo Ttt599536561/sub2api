@@ -463,7 +463,7 @@ func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter servi
 	if err != nil {
 		return nil, fmt.Errorf("load ignored error counts by matrix key: %w", err)
 	}
-	var averages map[int64]*float64
+	var averages map[int64]channelMonitorV2GroupTPS
 	if groupBy == service.ChannelMonitorV2GroupByPlatformGroup {
 		averages, err = r.matrixGroupAverageTPS(ctx, filter, cfg, groupInfo, accs)
 		if err != nil {
@@ -477,7 +477,7 @@ func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter servi
 			continue
 		}
 		metrics := acc.total.metric(minutes, admin)
-		metrics.AverageTPS = averages[key.groupID]
+		metrics.AverageTPS = averages[key.groupID].average
 		applyIgnoredErrors(&metrics, ignoredByDim[key])
 		row := service.ChannelMonitorV2MatrixRow{Platform: key.platform, GroupName: acc.groupName, Model: key.model, Metrics: metrics, Health: service.ChannelMonitorV2HealthForWithThresholds(metrics, cfg.HealthThresholds), Buckets: []service.ChannelMonitorV2TrendPoint{}}
 		if key.groupID > 0 {

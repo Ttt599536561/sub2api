@@ -118,6 +118,13 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 		}
 	}
 	checkWindows(false)
+
+	// Read a snapshot between two completions. The earlier probe contributes
+	// immediately; the later one stays out until its response has finished.
+	atCutoff, err := repo.loadGroupAverageTPS(ctx, f, cfg, []int64{a}, early.Add(1500*time.Millisecond))
+	require.NoError(t, err)
+	require.NotNil(t, atCutoff[a].average)
+	require.Equal(t, 22.0, *atCutoff[a].average)
 	addUsage := func(group int64, at time.Time, output int, duration any, kind service.RequestType, mode string) {
 		t.Helper()
 		_, err := tx.ExecContext(ctx, `INSERT INTO usage_logs (user_id,api_key_id,account_id,group_id,request_id,created_at,model,output_tokens,duration_ms,request_type,billing_mode)
@@ -132,6 +139,22 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 	real := 40.0
 	want[a] = &real
 	checkWindows(true)
+
+	// The 30-day window still prefers the old real request after a site's
+	// 7-day retention job removes its raw log. The 7-day card uses the probe.
+	addUsage(b, end.Add(-15*24*time.Hour), 80, 2000, service.RequestTypeSync, "token")
+	retained := f
+	retained.GroupIDs = []int64{b}
+	retained.Start, retained.Bucket = end.Add(-30*24*time.Hour), 24*time.Hour
+	check(retained, map[int64]*float64{b: &real})
+	_, err = tx.ExecContext(ctx, `UPDATE usage_group_rollup_state SET expired_before=$1 WHERE id=1`, end.Add(-7*24*time.Hour))
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, "DELETE FROM usage_logs WHERE group_id=$1 AND created_at<$2", b, end.Add(-7*24*time.Hour))
+	require.NoError(t, err)
+	check(retained, map[int64]*float64{b: &real})
+	retained.Start, retained.Bucket = end.Add(-7*24*time.Hour), 12*time.Hour
+	check(retained, map[int64]*float64{b: &short})
+
 	// The "other models" filter must use the display mapping on both sources.
 	cfg.Platforms[0].Models = []string{"selected-model"}
 	filtered := f
@@ -159,10 +182,35 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 	want[c] = &fallback
 	check(f, want)
 
+	// A composite group can have a metered result before any platform facts
+	// are rolled up. An OpenAI filter must emit an OpenAI row for that result.
+	openAIOnly := f
+	openAIOnly.Platforms = []string{"openai"}
+	openAIOnly.GroupIDs = []int64{c}
+	earlyMatrix, err := repo.GetMatrix(ctx, openAIOnly, cfg, service.ChannelMonitorV2GroupByPlatformGroup, false)
+	require.NoError(t, err)
+	require.Len(t, earlyMatrix.Items, 1)
+	require.Equal(t, "openai", earlyMatrix.Items[0].Platform)
+	assertCard(earlyMatrix.Items[0].Metrics, &fallback)
+
 	// Once the group has provider-specific matrix rows, a single real
 	// request on either provider takes precedence on all of its cards.
 	err = tx.QueryRowContext(ctx, "INSERT INTO accounts(name,platform,type) VALUES ('tps-composite-gemini','gemini','oauth') RETURNING id").Scan(&account)
 	require.NoError(t, err)
+	addProbe(c, 7, early, early.Add(time.Second), "success", 31, 1000)
+	compositeOnly := f
+	compositeOnly.GroupIDs = []int64{c}
+	compositeOnly.Platforms = []string{"gemini", "openai"}
+	probeMatrix, err := repo.GetMatrix(ctx, compositeOnly, cfg, service.ChannelMonitorV2GroupByPlatformGroup, false)
+	require.NoError(t, err)
+	combined := 24.0
+	var probeProviders []string
+	for _, item := range probeMatrix.Items {
+		probeProviders = append(probeProviders, item.Platform)
+		assertCard(item.Metrics, &combined)
+	}
+	require.ElementsMatch(t, []string{"openai", "gemini"}, probeProviders)
+
 	addUsage(c, early, 40, 1000, service.RequestTypeStream, "token")
 	_, err = tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_metrics_1m
 		(bucket_start,platform,group_id,model,success_requests) VALUES ($1,'openai',$2,'text',1),($1,'gemini',$2,'text',1)`, early, c)

@@ -66,6 +66,8 @@ my-plugin/
 
 `ForwardResponseError.request_sent` 必须准确：只有在能够确认尚未调用上游 HTTP Transport 时才返回 `false`；一旦已经调用，或无法确认上游是否收到请求，就返回 `true`。宿主会据此决定是否允许切换账号重试，避免重复执行同一个请求。
 
+渠道监控 V2 可从成功响应的 `ForwardResponseEnd.upstream_exchange_ns` 读取探测耗时（纳秒）。从向上游写入 HTTP 请求头计到收完上游响应，排除等候连接池、宿主与插件之间的 RPC 以及本地后处理。无法测量时省略该字段或填 0。仅返回旧字段 `duration_ms` 的插件仍可执行探测，该次探测没有 TPS 耗时样本。
+
 资源管理也属于运行时契约：复用 HTTP Transport 和连接池，配置切换时关闭旧空闲连接，沿用 gRPC stream 的 context 取消 DNS、连接、上传和响应读取，并始终关闭上游响应体。日志和错误消息不能包含 Token、代理凭据、完整请求体或敏感响应头。
 
 ## 4. 设计插件配置

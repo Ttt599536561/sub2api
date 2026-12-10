@@ -209,6 +209,12 @@ func (r *dashboardAggregationRepository) UpdateAggregationWatermark(ctx context.
 	return err
 }
 
+// CleanupMonitorTPS drops hourly speed totals after the monitor window and its retention margin.
+func (r *dashboardAggregationRepository) CleanupMonitorTPS(ctx context.Context, cutoff time.Time) error {
+	_, err := r.sql.ExecContext(ctx, "DELETE FROM channel_monitor_v2_tps_1h WHERE bucket_start < $1", cutoff.UTC().Truncate(time.Hour))
+	return err
+}
+
 func (r *dashboardAggregationRepository) CleanupAggregates(ctx context.Context, hourlyCutoff, dailyCutoff time.Time) error {
 	hourlyCutoffUTC := hourlyCutoff.UTC()
 	dailyCutoffUTC := dailyCutoff.UTC()

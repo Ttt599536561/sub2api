@@ -77,6 +77,10 @@ func (s *dashboardRepoStub) UpdateAggregationWatermark(ctx context.Context, aggr
 	return nil
 }
 
+func (s *dashboardRepoStub) CleanupMonitorTPS(ctx context.Context, cutoff time.Time) error {
+	return nil
+}
+
 func (s *dashboardRepoStub) CleanupAggregates(ctx context.Context, hourlyCutoff, dailyCutoff time.Time) error {
 	return nil
 }

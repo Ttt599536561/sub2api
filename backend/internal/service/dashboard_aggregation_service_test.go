@@ -15,6 +15,7 @@ type dashboardAggregationRepoTestStub struct {
 	recomputeCalls        int
 	cleanupUsageCalls     int
 	cleanupUsageCutoff    time.Time
+	cleanupTPSCutoff      time.Time
 	cleanupDedupCutoff    time.Time
 	cleanupAggregateCalls int
 	cleanupDedupCalls     int
@@ -70,6 +71,11 @@ func (s *dashboardAggregationRepoTestStub) GetAggregationWatermark(ctx context.C
 }
 
 func (s *dashboardAggregationRepoTestStub) UpdateAggregationWatermark(ctx context.Context, aggregatedAt time.Time) error {
+	return nil
+}
+
+func (s *dashboardAggregationRepoTestStub) CleanupMonitorTPS(ctx context.Context, cutoff time.Time) error {
+	s.cleanupTPSCutoff = cutoff
 	return nil
 }
 
@@ -213,6 +219,16 @@ func TestDashboardAggregationService_StartupGroupSyncUsesIndependentLongLivedLea
 	require.Len(t, cache.acquireTTLs, 1)
 	require.Greater(t, cache.acquireTTLs[0], defaultDashboardAggregationBackfillTimeout)
 	require.Equal(t, 1, repo.groupRollupCalls)
+}
+
+func TestDashboardAggregationService_CleanupTPSWithDashboardDisabled(t *testing.T) {
+	repo := &dashboardAggregationRepoTestStub{}
+	svc := &DashboardAggregationService{repo: repo}
+	now := time.Now().UTC()
+	svc.maybeCleanupRetention(t.Context(), now)
+	require.Equal(t, now.Add(-32*24*time.Hour), repo.cleanupTPSCutoff)
+	require.Zero(t, repo.cleanupAggregateCalls)
+	require.Zero(t, repo.cleanupUsageCalls)
 }
 
 func TestDashboardAggregationService_CleanupRetentionFailure_DoesNotRecord(t *testing.T) {

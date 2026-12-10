@@ -169,6 +169,7 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 	scanner.Split(newBoundedSSESplit(s.cfg, maxLineSize, nil))
 
 	var finalResp *apicompat.AnthropicResponse
+	var terminalUsage *apicompat.AnthropicUsage
 	var usage ClaudeUsage
 
 	// 读间隔上限：上游挂住 SSE 时中止组装（缓冲路径尚未提交响应头，可回 502）。
@@ -245,6 +246,7 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 			}
 			if event.Delta != nil && event.Delta.StopReason != "" && finalResp != nil {
 				finalResp.StopReason = apicompat.AnthropicStopReasonPtr(event.Delta.StopReason)
+				terminalUsage = event.Usage
 			}
 		}
 		if event.Type == "content_block_start" && event.ContentBlock != nil && finalResp != nil {
@@ -290,6 +292,12 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 	if c.Request != nil && isMonitorProbeContext(c.Request.Context()) {
 		if streamStatus.upstreamErrType != "" || !completedAnthropicMonitorProbe(finalResp.Type, finalResp.Content != nil, apicompat.AnthropicStopReasonString(finalResp.StopReason)) {
 			return nil, errMonitorProbeIncompleteResponse
+		}
+		// A probe measures the completed request. message_start can contain a
+		// provisional count even when the terminal delta reports no output usage.
+		usage.OutputTokens = 0
+		if terminalUsage != nil {
+			usage.OutputTokens = max(terminalUsage.OutputTokens, 0)
 		}
 	}
 

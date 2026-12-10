@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,6 +37,92 @@ func TestHTTPUpstreamMarksProbeDispatchedAtNetworkBoundary(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
 	require.True(t, service.MonitorProbeWasDispatched(ctx), "the actual HTTP upstream round-trip consumes the probe budget")
 	require.NoError(t, resp.Body.Close())
+}
+
+// Both transports can admit a probe while another request owns the only
+// connection. Throughput starts with the outgoing headers after that wait.
+func TestHTTPUpstreamProbeDurationExcludesConnectionWait(t *testing.T) {
+	for _, withTLS := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tls=%t", withTLS), func(t *testing.T) {
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/probe" {
+					time.Sleep(5 * time.Millisecond)
+				}
+				_, _ = io.WriteString(w, "OK")
+			}))
+			if withTLS {
+				server.StartTLS()
+			} else {
+				server.Start()
+			}
+			defer server.Close()
+			_, send := lifecycleClient(t, server, withTLS)
+			first, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+			require.NoError(t, err)
+			holding, err := send(first)
+			require.NoError(t, err)
+			defer func() { _ = holding.Body.Close() }()
+
+			waiting := make(chan struct{})
+			ctx := service.WithMonitorProbeContext(t.Context())
+			ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GetConn: func(string) { close(waiting) }})
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/probe", nil)
+			require.NoError(t, err)
+			finished := make(chan error, 1)
+			go func() {
+				resp, err := send(req)
+				if err == nil {
+					_, err = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
+				}
+				finished <- err
+			}()
+			select {
+			case <-waiting:
+			case <-time.After(5 * time.Second):
+				t.Fatal("probe did not reach connection pool")
+			}
+			require.True(t, service.MonitorProbeWasDispatched(ctx))
+			select {
+			case err := <-finished:
+				t.Fatalf("probe finished while the connection was held: %v", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			released := time.Now()
+			_, err = io.Copy(io.Discard, holding.Body)
+			require.NoError(t, err)
+			require.NoError(t, holding.Body.Close())
+			require.NoError(t, <-finished)
+			duration := service.MonitorProbeTransportDuration(ctx)
+			require.GreaterOrEqual(t, duration, 5*time.Millisecond)
+			require.LessOrEqual(t, duration, time.Since(released), "pool wait must be excluded")
+		})
+	}
+}
+
+func TestHTTPUpstreamProbeMeasuresHTTP2(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 {
+			http.Error(w, "expected HTTP/2", http.StatusBadRequest)
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+		_, _ = io.WriteString(w, "OK")
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	_, send := lifecycleClient(t, server, true)
+	ctx := service.WithMonitorProbeContext(t.Context())
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, nil)
+	require.NoError(t, err)
+	resp, err := send(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_, err = io.Copy(io.Discard, resp.Body)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, service.MonitorProbeTransportDuration(ctx), 5*time.Millisecond)
 }
 
 func TestHTTPUpstreamProbeDoesNotFollowRedirects(t *testing.T) {

@@ -330,7 +330,9 @@ func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeouts ...
 		// after an HTTP/2 REFUSED_STREAM. Each probe has one upstream attempt.
 		req.GetBody = nil
 	}
-	resp, err := servertiming.Do(client, req)
+	resp, err := service.MeasureMonitorProbeHTTP(req, func(r *http.Request) (*http.Response, error) {
+		return servertiming.Do(client, r)
+	})
 	if err != nil {
 		cancel()
 		return resp, err

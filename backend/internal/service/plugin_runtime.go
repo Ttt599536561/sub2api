@@ -343,8 +343,8 @@ func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, pr
 			RequestSent: true,
 		}
 	}
-	probe := isMonitorProbeContext(ctx)
-	if probe && (start.StatusCode < http.StatusOK || (start.StatusCode >= http.StatusMultipleChoices && start.StatusCode < http.StatusBadRequest)) {
+	probe := monitorProbeState(ctx)
+	if probe != nil && (start.StatusCode < http.StatusOK || (start.StatusCode >= http.StatusMultipleChoices && start.StatusCode < http.StatusBadRequest)) {
 		cancel()
 		return nil, &PluginTransportError{
 			Code:        "MONITOR_PROBE_HTTP_STATUS",
@@ -431,12 +431,12 @@ func sendPluginRequestBody(stream pluginv1.TransportPlugin_ForwardClient, body i
 	return stream.CloseSend()
 }
 
-func receivePluginResponseBody(stream pluginv1.TransportPlugin_ForwardClient, writer *io.PipeWriter, sendErr <-chan error, probe bool) {
+func receivePluginResponseBody(stream pluginv1.TransportPlugin_ForwardClient, writer *io.PipeWriter, sendErr <-chan error, probe *monitorProbeContextState) {
 	defer func() { _ = writer.Close() }()
 	for {
 		frame, err := stream.Recv()
 		if err == io.EOF {
-			if probe {
+			if probe != nil {
 				_ = writer.CloseWithError(io.ErrUnexpectedEOF)
 			}
 			return
@@ -451,13 +451,19 @@ func receivePluginResponseBody(stream pluginv1.TransportPlugin_ForwardClient, wr
 			}
 			continue
 		}
-		if frame.GetEnd() != nil {
+		if end := frame.GetEnd(); end != nil {
 			select {
 			case err := <-sendErr:
 				if err != nil {
 					_ = writer.CloseWithError(normalizePluginRPCError(stream.Context(), "发送插件请求体", err, true))
+					return
 				}
 			default:
+			}
+			// Only the plugin can observe its upstream HTTP exchange. Never use
+			// host-side gRPC latency when the end frame lacks a measurement.
+			if probe != nil && end.UpstreamExchangeNs > 0 {
+				probe.exchangeNanos.Store(end.UpstreamExchangeNs)
 			}
 			return
 		}

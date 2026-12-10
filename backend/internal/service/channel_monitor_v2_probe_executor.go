@@ -28,7 +28,8 @@ var errMonitorProbeIncompleteResponse = errors.New("monitor probe received an in
 type monitorProbeContextKey struct{}
 
 type monitorProbeContextState struct {
-	dispatchedAt atomic.Pointer[time.Time]
+	dispatched    atomic.Bool
+	exchangeNanos atomic.Int64
 }
 
 func withMonitorProbeContext(ctx context.Context) context.Context {
@@ -69,7 +70,7 @@ func MarkMonitorProbeDispatched(ctx context.Context) error {
 	if state == nil {
 		return nil
 	}
-	if state.dispatchedAt.Load() != nil {
+	if state.dispatched.Load() {
 		return errors.New("monitor probe already dispatched")
 	}
 	if err := checkMonitorProbeDispatchTime(ctx); err != nil {
@@ -84,8 +85,7 @@ func MarkMonitorProbeDispatched(ctx context.Context) error {
 			return err
 		}
 	}
-	now := time.Now()
-	if !state.dispatchedAt.CompareAndSwap(nil, &now) {
+	if !state.dispatched.CompareAndSwap(false, true) {
 		return errors.New("monitor probe already dispatched")
 	}
 	return nil
@@ -104,7 +104,7 @@ func checkMonitorProbeDispatchTime(ctx context.Context) error {
 // clearUndispatchedMonitorProbe is only for a transport that confirms it did not send.
 func clearUndispatchedMonitorProbe(ctx context.Context) {
 	if state := monitorProbeState(ctx); state != nil {
-		state.dispatchedAt.Store(nil)
+		state.dispatched.Store(false)
 	}
 }
 
@@ -120,7 +120,7 @@ func MonitorProbeWasDispatched(ctx context.Context) bool {
 
 func monitorProbeWasDispatched(ctx context.Context) bool {
 	state := monitorProbeState(ctx)
-	return state != nil && state.dispatchedAt.Load() != nil
+	return state != nil && state.dispatched.Load()
 }
 
 type monitorProbeGroupLookup interface {
@@ -146,7 +146,6 @@ type monitorProbeAccountSlots interface {
 
 type monitorProbeResponse struct {
 	OutputTokens int
-	CompletedAt  time.Time
 	StatusCode   int
 	Body         []byte
 	AccountID    int64
@@ -205,8 +204,8 @@ func (e *monitorProbeExecutor) run(ctx context.Context, job monitorProbeJob, ena
 		tokens := int64(response.OutputTokens)
 		result.OutputTokens = &tokens
 	}
-	if start := monitorProbeState(probeCtx).dispatchedAt.Load(); start != nil && response.CompletedAt.After(*start) {
-		ms := float64(response.CompletedAt.Sub(*start)) / float64(time.Millisecond)
+	if duration := MonitorProbeTransportDuration(probeCtx); duration > 0 {
+		ms := float64(duration) / float64(time.Millisecond)
 		result.DurationMs = &ms
 	}
 	return result
@@ -383,7 +382,7 @@ func (s *monitorProbeGatewaySender) probeOpenAI(ctx context.Context, groupID int
 	body := []byte(fmt.Sprintf(`{"model":%s,"messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":1,"stream":false}`, modelJSON))
 	c, recorder := newMonitorProbeContext(ctx, "/v1/chat/completions", body)
 	forward, err := s.openai.ForwardAsChatCompletions(ctx, c, account, body, "", "")
-	response := monitorProbeResponse{StatusCode: recorder.Code, Body: recorder.Body.Bytes(), AccountID: account.ID, CompletedAt: time.Now()}
+	response := monitorProbeResponse{StatusCode: recorder.Code, Body: recorder.Body.Bytes(), AccountID: account.ID}
 	if forward != nil {
 		response.OutputTokens = forward.Usage.OutputTokens
 	}
@@ -421,7 +420,7 @@ func (s *monitorProbeGatewaySender) probeAnthropicGateway(ctx context.Context, g
 		if err != nil {
 			return monitorProbeResponse{AccountID: account.ID}, err
 		}
-		return monitorProbeResponse{StatusCode: result.StatusCode, Body: result.Body, AccountID: account.ID, CompletedAt: time.Now(), OutputTokens: result.Usage.OutputTokens}, nil
+		return monitorProbeResponse{StatusCode: result.StatusCode, Body: result.Body, AccountID: account.ID, OutputTokens: result.Usage.OutputTokens}, nil
 	}
 	modelJSON, _ := json.Marshal(model)
 	body := []byte(fmt.Sprintf(`{"model":%s,"max_tokens":1,"messages":[{"role":"user","content":"Reply with OK."}],"stream":false}`, modelJSON))
@@ -432,7 +431,7 @@ func (s *monitorProbeGatewaySender) probeAnthropicGateway(ctx context.Context, g
 	parsed.GroupID = &id
 	c, recorder := newMonitorProbeContext(ctx, "/v1/messages", body)
 	forward, err := s.gateway.Forward(ctx, c, account, parsed)
-	response := monitorProbeResponse{StatusCode: recorder.Code, Body: recorder.Body.Bytes(), AccountID: account.ID, CompletedAt: time.Now()}
+	response := monitorProbeResponse{StatusCode: recorder.Code, Body: recorder.Body.Bytes(), AccountID: account.ID}
 	if forward != nil {
 		response.OutputTokens = forward.Usage.OutputTokens
 	}
@@ -463,7 +462,7 @@ func (s *monitorProbeGatewaySender) probeGemini(ctx context.Context, groupID int
 	} else {
 		forward, err = s.gemini.ForwardNative(ctx, c, account, model, "generateContent", false, body)
 	}
-	response := monitorProbeResponse{StatusCode: recorder.Code, Body: recorder.Body.Bytes(), AccountID: account.ID, CompletedAt: time.Now()}
+	response := monitorProbeResponse{StatusCode: recorder.Code, Body: recorder.Body.Bytes(), AccountID: account.ID}
 	if forward != nil {
 		response.OutputTokens = forward.Usage.OutputTokens
 	}

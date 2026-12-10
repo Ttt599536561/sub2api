@@ -138,13 +138,15 @@ func TestChannelMonitorV2ProbePluginUsesDispatchEvidence(t *testing.T) {
 func TestChannelMonitorV2ProbePluginRequiresACompleteSuccessfulResponse(t *testing.T) {
 	const payload = `{"choices":[{"finish_reason":"stop","message":{"content":"OK"}}]}`
 	for _, tc := range []struct {
-		name    string
-		status  int32
-		sendEnd bool
+		name     string
+		status   int32
+		sendEnd  bool
+		exchange time.Duration
 	}{
-		{"redirect is not a model response", http.StatusTemporaryRedirect, true},
-		{"EOF without end is truncated", http.StatusOK, false},
-		{"end frame completes the response", http.StatusOK, true},
+		{"redirect is not a model response", http.StatusTemporaryRedirect, true, 0},
+		{"EOF without end is truncated", http.StatusOK, false, 0},
+		{"end without a measured duration", http.StatusOK, true, 0},
+		{"end supplies upstream duration", http.StatusOK, true, 250 * time.Microsecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := WithMonitorProbeContext(t.Context())
@@ -155,7 +157,7 @@ func TestChannelMonitorV2ProbePluginRequiresACompleteSuccessfulResponse(t *testi
 				{Frame: &pluginv1.ForwardResponse_BodyChunk{BodyChunk: []byte(payload)}},
 			}
 			if tc.sendEnd {
-				frames = append(frames, &pluginv1.ForwardResponse{Frame: &pluginv1.ForwardResponse_End{End: &pluginv1.ForwardResponseEnd{}}})
+				frames = append(frames, &pluginv1.ForwardResponse{Frame: &pluginv1.ForwardResponse_End{End: &pluginv1.ForwardResponseEnd{DurationMs: 999, UpstreamExchangeNs: int64(tc.exchange)}}})
 			}
 			stream := &monitorProbePluginStream{responseFrames: frames}
 			runtime := &pluginRuntime{api: monitorProbePluginClient{stream: stream}}
@@ -175,6 +177,7 @@ func TestChannelMonitorV2ProbePluginRequiresACompleteSuccessfulResponse(t *testi
 			if tc.sendEnd {
 				require.NoError(t, err)
 				require.Equal(t, payload, string(data))
+				require.Equal(t, tc.exchange, MonitorProbeTransportDuration(ctx))
 			} else {
 				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 			}

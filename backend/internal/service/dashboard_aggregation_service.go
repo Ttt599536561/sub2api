@@ -47,6 +47,7 @@ type DashboardAggregationRepository interface {
 	GetAggregationWatermark(ctx context.Context) (time.Time, error)
 	UpdateAggregationWatermark(ctx context.Context, aggregatedAt time.Time) error
 	CleanupAggregates(ctx context.Context, hourlyCutoff, dailyCutoff time.Time) error
+	CleanupMonitorTPS(ctx context.Context, cutoff time.Time) error
 	CleanupUsageLogs(ctx context.Context, cutoff time.Time) error
 	CleanupUsageBillingDedup(ctx context.Context, cutoff time.Time) error
 	EnsureUsageLogsPartitions(ctx context.Context, now time.Time) error
@@ -386,6 +387,11 @@ func (s *DashboardAggregationService) maybeCleanupRetention(ctx context.Context,
 		dedupCutoff = usageCutoff
 	}
 
+	// TPS summaries are maintained by source-table triggers even when the dashboard is off.
+	tpsErr := s.repo.CleanupMonitorTPS(ctx, now.Add(-32*24*time.Hour))
+	if tpsErr != nil {
+		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] TPS 汇总保留清理失败: %v", tpsErr)
+	}
 	var aggErr, usageErr, dedupErr error
 	if s.cfg.Enabled {
 		aggErr = s.repo.CleanupAggregates(ctx, hourlyCutoff, dailyCutoff)
@@ -405,7 +411,7 @@ func (s *DashboardAggregationService) maybeCleanupRetention(ctx context.Context,
 	if dedupErr != nil {
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] usage_billing_dedup 保留清理失败: %v", dedupErr)
 	}
-	if aggErr == nil && usageErr == nil && dedupErr == nil {
+	if tpsErr == nil && aggErr == nil && usageErr == nil && dedupErr == nil {
 		s.lastRetentionCleanup.Store(now)
 	}
 }
