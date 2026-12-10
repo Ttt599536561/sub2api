@@ -81,6 +81,35 @@ func TestReserveInflightBalance_UnpricedFailOpenByDefaultFailClosedOptIn(t *test
 	require.ErrorIs(t, err, service.ErrInsufficientBalance)
 }
 
+func TestInflightPartialPoolQuoteAdmission(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Billing.InflightReservation.Enabled = true
+	cache := newHandlerInflightCache(10)
+	billing := service.NewBillingCacheService(cache, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billing.Stop)
+	group := &service.Group{ID: 7, Platform: service.PlatformComposite}
+	key := &service.APIKey{User: &service.User{ID: 1}, Group: group, GroupID: &group.ID}
+	partial := &countingEstimator{cost: 0.75, priced: false}
+	req := tokenInflightEstimate("shared-alias", nil)
+
+	ctx, done, err := reserveInflightBalanceCtx(context.Background(), billing, partial, key, nil, req)
+	require.NoError(t, err)
+	defer done()
+	require.Equal(t, partial.cost, service.InflightReservationFromContext(ctx).Amount())
+	done()
+
+	cfg.Billing.InflightReservation.FailClosedOnUnpriced = true
+	_, _, err = reserveInflightBalanceCtx(context.Background(), billing, partial, key, nil, req)
+	require.ErrorIs(t, err, service.ErrInsufficientBalance)
+
+	cfg.Billing.InflightReservation.FailClosedOnUnpriced = false
+	group.SubscriptionType = service.SubscriptionTypeSubscription
+	sub := &service.UserSubscription{SupplementGrantedUSD: 10}
+	_, _, err = reserveInflightBalanceCtx(context.Background(), billing, partial, key, sub, req)
+	require.ErrorIs(t, err, service.ErrBillingServiceUnavailable)
+	require.Zero(t, cache.count())
+}
+
 // handlerInflightCache 内存版余额缓存 + 在途预留（语义同 Redis Lua）。
 type handlerInflightCache struct {
 	service.BillingCache

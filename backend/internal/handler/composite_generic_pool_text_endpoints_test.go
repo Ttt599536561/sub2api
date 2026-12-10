@@ -415,3 +415,18 @@ func openAIResponsesOKResponse(model string, inputTokens, outputTokens int) *htt
 		Body:       io.NopCloser(strings.NewReader(body)),
 	}
 }
+
+func TestCompositePoolChatCompletionsSkipsEmbeddingsOnlyKey(t *testing.T) {
+	embeddings := poolKimiAccount(42601, 41011, 0)
+	embeddings.Platform = service.PlatformOpenAI
+	embeddings.Credentials["openai_capabilities"] = []any{"embeddings"}
+	peer := poolAnthropicAccount(42602, 41011, 5)
+	h := newCompositePoolMessagesHarness(t, []*service.Account{embeddings, peer})
+	h.gwUpstream.respond = func(compositePoolUpstreamCall, int) *http.Response { return anthropicMessagesSSEStreamResponse() }
+	c, rec := h.newRequest(t, "/v1/chat/completions", poolChatCompletionsBody(), service.PlatformAnthropic, service.PlatformOpenAI)
+	h.handler.ChatCompletions(c)
+	require.Empty(t, h.openAIUpstream.snapshot())
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Len(t, h.gwUpstream.snapshot(), 1)
+	require.Equal(t, peer.ID, h.usageRepo.snapshot()[0].AccountID)
+}

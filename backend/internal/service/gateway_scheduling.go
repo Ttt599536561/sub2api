@@ -78,6 +78,12 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 		// 无分组时只使用原生 anthropic 平台
 		platform = PlatformAnthropic
 	}
+	return s.selectAccountForResolvedGroup(ctx, groupID, sessionHash, requestedModel, excludedIDs, platform, !hasForcePlatform)
+}
+
+// The monitor resolves its exact group before selecting an account. Keeping that
+// group avoids following a client's fallback route during an internal probe.
+func (s *GatewayService) selectAccountForResolvedGroup(ctx context.Context, groupID *int64, sessionHash, requestedModel string, excludedIDs map[int64]struct{}, platform string, allowMixed bool) (*Account, error) {
 	ctx = s.withGatewayProfitControlGate(ctx, groupID)
 	ctx = s.withCompositePoolQuotaAutoPauseContext(ctx)
 
@@ -92,7 +98,7 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 
 	// anthropic/gemini 分组支持混合调度（包含启用了 mixed_scheduling 的 antigravity 账户）
 	// 注意：强制平台模式不走混合调度
-	if (platform == PlatformAnthropic || platform == PlatformGemini) && !hasForcePlatform {
+	if (platform == PlatformAnthropic || platform == PlatformGemini) && allowMixed {
 		account, err := s.selectAccountWithMixedScheduling(ctx, groupID, sessionHash, requestedModel, excludedIDs, platform)
 		if err != nil {
 			return nil, err

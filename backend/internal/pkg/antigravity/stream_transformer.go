@@ -53,7 +53,10 @@ type StreamingProcessor struct {
 	// visibleContent 表示已开始过 text 或 tool_use 块（思考块不算）。
 	visibleContent bool
 	// streamFailed 表示已发出 error 事件，之后不再输出任何事件。
-	streamFailed bool
+	streamFailed   bool
+	normalizeParts func([]GeminiPart, bool) ([]GeminiPart, bool)
+	upstreamDone   bool
+	malformedTool  bool
 }
 
 // NewStreamingProcessor 创建流式响应处理器
@@ -63,6 +66,15 @@ func NewStreamingProcessor(originalModel string) *StreamingProcessor {
 		originalModel: originalModel,
 	}
 }
+
+// SetPartNormalizer prepares provider-specific stream fragments for the Claude renderer.
+// A flush completes pending calls. The callback reports incomplete tool arguments.
+func (p *StreamingProcessor) SetPartNormalizer(fn func([]GeminiPart, bool) ([]GeminiPart, bool)) {
+	p.normalizeParts = fn
+}
+
+// UpstreamDone distinguishes the transport's [DONE] marker from a downstream stop.
+func (p *StreamingProcessor) UpstreamDone() bool { return p.upstreamDone }
 
 // SetThinkingSignaturePrefix sets a prefix for the signatures of thinking blocks.
 // tool_use signatures are not changed. An empty prefix keeps the output unchanged.
@@ -111,10 +123,11 @@ func (p *StreamingProcessor) ProcessLine(line string) []byte {
 	}
 
 	data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-	if data == "" || (p.messageStopSent && !p.streamFailed) {
+	if data == "" || p.upstreamDone {
 		return nil
 	}
 	if data == "[DONE]" {
+		p.upstreamDone = true
 		final, _ := p.Finish()
 		return final
 	}
@@ -168,15 +181,17 @@ func (p *StreamingProcessor) ProcessLine(line string) []byte {
 		_, _ = result.Write(p.emitMessageStart(&v1Resp))
 	}
 
-	if p.streamFailed {
-		return result.Bytes()
+	if p.messageStopSent {
+		return nil // Consume trailers for accounting, without reopening downstream output.
 	}
 
-	// 处理 parts
-	if len(geminiResp.Candidates) > 0 && geminiResp.Candidates[0].Content != nil {
-		for _, part := range geminiResp.Candidates[0].Content.Parts {
-			_, _ = result.Write(p.processPart(&part))
+	if len(geminiResp.Candidates) > 0 {
+		candidate := &geminiResp.Candidates[0]
+		var parts []GeminiPart
+		if candidate.Content != nil {
+			parts = candidate.Content.Parts
 		}
+		p.writeParts(&result, parts, candidate.FinishReason != "")
 	}
 
 	if len(geminiResp.Candidates) > 0 {
@@ -229,6 +244,7 @@ func (p *StreamingProcessor) Finish() ([]byte, *ClaudeUsage) {
 
 	var result bytes.Buffer
 	if !p.messageStopSent {
+		p.writeParts(&result, nil, true)
 		_, _ = result.Write(p.emitFinish(p.finishReason))
 	}
 
@@ -295,6 +311,17 @@ func (p *StreamingProcessor) emitMessageStart(v1Resp *V1InternalResponse) []byte
 
 	p.messageStartSent = true
 	return p.formatSSE("message_start", event)
+}
+
+func (p *StreamingProcessor) writeParts(result *bytes.Buffer, parts []GeminiPart, flush bool) {
+	if p.normalizeParts != nil {
+		var malformed bool
+		parts, malformed = p.normalizeParts(parts, flush)
+		p.malformedTool = p.malformedTool || malformed
+	}
+	for i := range parts {
+		_, _ = result.Write(p.processPart(&parts[i]))
+	}
 }
 
 // processPart 处理单个 part
@@ -401,6 +428,8 @@ func (p *StreamingProcessor) processText(text, signature string) []byte {
 		return result.Bytes()
 	}
 
+	p.hasContent = true
+
 	// 处理之前的 trailingSignature
 	if p.trailingSignature != "" {
 		_, _ = result.Write(p.endBlock())
@@ -430,7 +459,6 @@ func (p *StreamingProcessor) processText(text, signature string) []byte {
 		}))
 	}
 
-	p.hasContent = true
 	_, _ = result.Write(p.emitDelta("text_delta", map[string]any{
 		"text": text,
 	}))
@@ -573,6 +601,9 @@ func (p *StreamingProcessor) emitFinish(finishReason string) []byte {
 	}
 	// 模型产出无效且没有输出 text 或 tool_use：发可重试的 error 事件，Claude 客户端会重发请求。
 	// 思考块不算：开启思考时，无效调用之前几乎总有思考摘要。
+	if p.malformedTool && !p.visibleContent && !p.promptBlocked {
+		finishReason = "MALFORMED_FUNCTION_CALL"
+	}
 	if invalidOutputFinishReasons[finishReason] && !p.visibleContent {
 		p.streamFailed = true
 		p.messageStopSent = true
@@ -602,6 +633,7 @@ func (p *StreamingProcessor) emitFinish(finishReason string) []byte {
 			GroundingChunks:  p.groundingChunks,
 		})
 		if groundingText != "" {
+			p.hasContent = true
 			_, _ = result.Write(p.startBlock(BlockTypeText, map[string]any{
 				"type": "text",
 				"text": "",

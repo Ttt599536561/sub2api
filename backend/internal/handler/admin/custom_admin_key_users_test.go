@@ -38,6 +38,37 @@ func (s *scopedUserResponseService) UpdateUserBalance(context.Context, int64, fl
 	return s.user(), nil
 }
 
+func TestUserUsageSortRequiresUsageRead(t *testing.T) {
+	for _, tc := range []struct {
+		sort   string
+		policy adminaccess.Policy
+		want   int
+	}{
+		{"usage_total", adminaccess.Policy{GlobalPermissions: []string{"users.read"}}, 403},
+		{" USAGE_OPENAI_TODAY ", adminaccess.Policy{GlobalPermissions: []string{"users.read"}}, 403},
+		{"created_at", adminaccess.Policy{GlobalPermissions: []string{"users.read"}}, 200},
+		{"usage_total", adminaccess.Policy{GlobalPermissions: []string{"users.read", "usage.read"}}, 200},
+		{"usage_openai_today", adminaccess.Policy{FullAccess: true}, 200},
+	} {
+		svc := newStubAdminService()
+		h := NewUserHandler(svc, nil, nil, nil, nil, nil, nil)
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		req := httptest.NewRequest("GET", "/users", nil)
+		q := req.URL.Query()
+		q.Set("sort_by", tc.sort)
+		req.URL.RawQuery = q.Encode()
+		c.Request = req.WithContext(adminaccess.WithPrincipal(req.Context(), &adminaccess.Principal{Policy: tc.policy}))
+		h.List(c)
+		require.Equal(t, tc.want, w.Code, tc.sort)
+		if tc.want == 403 {
+			require.Empty(t, svc.lastListUsers.sortBy)
+		} else {
+			require.Equal(t, tc.sort, svc.lastListUsers.sortBy)
+		}
+	}
+}
+
 func TestScopedAdminUserResponsePreservesFullAdminResponses(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc := &scopedUserResponseService{}

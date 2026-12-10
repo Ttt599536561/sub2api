@@ -9,6 +9,44 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestInflightCompositePoolRequiresPricingForEveryEligiblePlatform(t *testing.T) {
+	const model = "shared-alias"
+	groupID := int64(707)
+	zero, paid := 0.0, 0.75
+	channel := Channel{
+		ID: 1, Status: StatusActive, GroupIDs: []int64{groupID},
+		ModelPricing: []ChannelModelPricing{
+			{Platform: PlatformAnthropic, Models: []string{model}, BillingMode: BillingModePerRequest, PerRequestPrice: &zero},
+			{Platform: PlatformOpenAI, Models: []string{model}, BillingMode: BillingModePerRequest, PerRequestPrice: &paid},
+			{Platform: PlatformGemini, Models: []string{model}, BillingMode: BillingModePerRequest, PerRequestPrice: &zero},
+		},
+	}
+	gateway := newInflightEstimateGateway(t, newTestChannelService(makeStandardRepo(channel, map[int64]string{groupID: PlatformComposite})))
+	key := &APIKey{GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformComposite, RateMultiplier: 1}, User: &User{ID: 1}}
+	req := InflightEstimateRequest{Model: model, MaxTokens: 100}
+	for _, tc := range []struct {
+		name               string
+		candidates, denied []string
+		wantCost           float64
+		wantPriced         bool
+	}{
+		{"all free", []string{PlatformAnthropic, PlatformGemini}, nil, 0, true},
+		{"free and paid", []string{PlatformAnthropic, PlatformOpenAI}, nil, paid, true},
+		{"free and unknown", []string{PlatformAnthropic, PlatformDeepseek}, nil, 0, false},
+		{"paid and unknown retains known estimate", []string{PlatformOpenAI, PlatformDeepseek}, nil, paid, false},
+		{"denied unknown", []string{PlatformAnthropic, PlatformDeepseek}, []string{PlatformDeepseek}, 0, true},
+		{"all denied", []string{PlatformAnthropic}, []string{PlatformAnthropic}, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := WithCompositeCandidatePlatforms(context.Background(), tc.candidates)
+			ctx = WithCompositePoolDeniedPlatforms(ctx, tc.denied)
+			cost, priced := gateway.EstimateInflightReservation(ctx, key, req)
+			require.Equal(t, tc.wantPriced, priced)
+			require.InDelta(t, tc.wantCost, cost, 1e-12)
+		})
+	}
+}
+
 func TestReviewInflightCompositeRouteUsesConcreteModel(t *testing.T) {
 	groupID := int64(703)
 	apiKey := &APIKey{User: &User{ID: 7}, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformComposite, RateMultiplier: 1}}

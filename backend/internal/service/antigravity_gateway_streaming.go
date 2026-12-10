@@ -982,15 +982,14 @@ func (s *AntigravityGatewayService) handleClaudeStreamToNonStreaming(c *gin.Cont
 
 // handleClaudeStreamingResponse 处理 Claude 流式响应（Gemini SSE → Claude SSE 转换）
 func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (*antigravityStreamResult, error) {
-	return streamGeminiSSEAsClaude(c, resp, startTime, originalModel, s.settingService.cfg, func(line string) {
+	return streamGeminiSSEAsClaude(c, resp, startTime, antigravity.NewStreamingProcessor(originalModel), s.settingService.cfg, func(line string) {
 		s.observeAntigravityGeminiSSELine(c, line)
-	}, antigravity.ResponseTransformOptions{})
+	})
 }
 
 // streamGeminiSSEAsClaude 把上游 Gemini SSE 转换为 Claude SSE 写给客户端。
 // 每读到一行上游 SSE 先交给 observeLine，由调用方记录它需要的上游信息。
-// opts 与非流式 antigravity.TransformGeminiToClaudeWithOptions 的选项含义相同；零值不改变输出。
-func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string, cfg *config.Config, observeLine func(line string), opts antigravity.ResponseTransformOptions) (*antigravityStreamResult, error) {
+func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time.Time, processor *antigravity.StreamingProcessor, cfg *config.Config, observeLine func(line string)) (*antigravityStreamResult, error) {
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")
@@ -1002,10 +1001,6 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 		return nil, errors.New("streaming not supported")
 	}
 
-	processor := antigravity.NewStreamingProcessor(originalModel)
-	processor.SetThinkingSignaturePrefix(opts.ThinkingSignaturePrefix)
-	processor.SetDropTextSignatures(opts.DropTextSignatures)
-	processor.SetDropInlineData(opts.DropInlineData)
 	var firstTokenMs *int
 	// 使用 Scanner 并限制单行大小，避免 ReadString 无上限导致 OOM
 	scanner := bufio.NewScanner(resp.Body)
@@ -1096,12 +1091,23 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 	// 仅发送一次错误事件，避免多次写入导致协议混乱
 	errorEventSent := false
 	sendErrorEvent := func(reason string) {
-		if errorEventSent || cw.Disconnected() {
+		if errorEventSent || cw.Disconnected() || processor.MessageStopSent() {
 			return
 		}
 		errorEventSent = true
 		_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: {\"error\":\"%s\"}\n\n", reason)
 		flusher.Flush()
+	}
+
+	writeEvents := func(events []byte) {
+		if len(events) == 0 {
+			return
+		}
+		if firstTokenMs == nil && processor.HasContent() {
+			ms := int(time.Since(startTime).Milliseconds())
+			firstTokenMs = &ms
+		}
+		cw.Write(events)
 	}
 
 	// finishUsage 是获取 processor 最终 usage 的辅助函数
@@ -1120,7 +1126,7 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 				// 上游完成，发送结束事件
 				finalEvents, agUsage := processor.Finish()
 				if len(finalEvents) > 0 {
-					cw.Write(finalEvents)
+					writeEvents(finalEvents)
 				} else if !processor.MessageStartSent() && !cw.Disconnected() {
 					// 整个流未收到任何可解析的上游数据（全部 SSE 行均无法被 JSON 解析），
 					// 触发 failover 在同账号重试，避免向客户端发出缺少 message_start 的残缺流
@@ -1134,6 +1140,9 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 				return &antigravityStreamResult{usage: convertUsage(agUsage), firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, nil
 			}
 			if ev.err != nil {
+				if processor.MessageStopSent() {
+					return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, nil
+				}
 				if disconnect, handled := handleStreamReadError(ev.err, cw.Disconnected(), "antigravity claude"); handled {
 					return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, clientDisconnect: disconnect}, nil
 				}
@@ -1151,14 +1160,8 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 
 			// 处理 SSE 行，转换为 Claude 格式
 			claudeEvents := processor.ProcessLine(strings.TrimRight(ev.line, "\r\n"))
-			if len(claudeEvents) > 0 {
-				if firstTokenMs == nil {
-					ms := int(time.Since(startTime).Milliseconds())
-					firstTokenMs = &ms
-				}
-				cw.Write(claudeEvents)
-			}
-			if processor.MessageStopSent() {
+			writeEvents(claudeEvents)
+			if processor.UpstreamDone() && processor.MessageStartSent() {
 				// [DONE] completes the message even if the HTTP body stays open.
 				// Closing it also releases the scanner's pending read.
 				_ = resp.Body.Close()
@@ -1170,6 +1173,9 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 			if time.Since(lastRead) < streamInterval {
 				continue
 			}
+			if processor.MessageStopSent() {
+				return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, nil
+			}
 			if cw.Disconnected() {
 				logger.LegacyPrintf("service.antigravity_gateway", "Upstream timeout after client disconnect (antigravity claude), returning collected usage")
 				return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
@@ -1179,7 +1185,7 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 			return &antigravityStreamResult{usage: convertUsage(nil), firstTokenMs: firstTokenMs}, fmt.Errorf("stream data interval timeout")
 
 		case <-keepaliveCh:
-			if cw.Disconnected() {
+			if cw.Disconnected() || processor.MessageStopSent() {
 				continue
 			}
 			if time.Since(lastDataAt) < keepaliveInterval {

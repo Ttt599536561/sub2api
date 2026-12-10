@@ -294,6 +294,24 @@ describe('admin AccountsView lite account list', () => {
     wrapper.unmount()
   })
 
+  it.each(['session', 'user', 'unmount'])('abandons a pending group sync after a %s change', async (change) => {
+    const account = { ...listRow, type: 'apikey' }
+    listAccounts.mockResolvedValue({ items: [account], total: 1, page: 1, page_size: 20, pages: 1 })
+    let resolvePreview!: (value: { name: string }) => void
+    previewUpstreamGroup.mockReturnValueOnce(new Promise((resolve) => { resolvePreview = resolve }))
+    updateAccount.mockReset().mockResolvedValue(account)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('button[aria-label="admin.accounts.upstreamBilling.saveGroup"]').trigger('click')
+    if (change === 'session') localStorage.setItem('auth_session_id', 'new-session')
+    if (change === 'user') localStorage.setItem('auth_user', JSON.stringify({ id: 10 }))
+    if (change === 'unmount') wrapper.unmount()
+    resolvePreview({ name: 'Previous login' })
+    await flushPromises()
+    if (change !== 'unmount') wrapper.unmount()
+    expect(updateAccount).not.toHaveBeenCalled()
+  })
+
   it('syncs the selected row without clearing notes missing from the upstream', async () => {
     const account = { ...listRow, type: 'apikey', notes: 'local notes' }
     listAccounts.mockResolvedValue({ items: [account], total: 1, page: 1, page_size: 20, pages: 1 })
@@ -307,8 +325,9 @@ describe('admin AccountsView lite account list', () => {
     expect(updateAccount).not.toHaveBeenCalled()
     await sync.trigger('click')
     await flushPromises()
-    expect(previewUpstreamGroup).toHaveBeenLastCalledWith({ account_id: account.id })
-    expect(updateAccount).toHaveBeenCalledWith(account.id, { name: 'New group' })
+    const owner = { authIdentity: { userID: null, sessionID: null } }
+    expect(previewUpstreamGroup).toHaveBeenLastCalledWith({ account_id: account.id }, undefined, owner)
+    expect(updateAccount).toHaveBeenCalledWith(account.id, { name: 'New group' }, owner)
     expect(wrapper.find('[data-account-name="New group"]').exists()).toBe(true)
     wrapper.unmount()
   })

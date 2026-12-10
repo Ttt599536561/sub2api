@@ -381,6 +381,9 @@ func openAISchedulingModelSupported(ctx context.Context, account *Account, reque
 			return false
 		}
 	}
+	if mapped := openAIWSPoolModelForAccount(ctx, account, requestedModel); mapped != requestedModel {
+		return supportsOpenAIRequestModelWithContext(ctx, account, mapped, requireCompact)
+	}
 	if claimModel != requestedModel && supportsOpenAIRequestModelWithContext(ctx, account, claimModel, requireCompact) {
 		return true
 	}

@@ -6,6 +6,35 @@ import (
 	"strings"
 )
 
+type openAIWSPoolChannelModelsKey struct{}
+
+// A WS pool is selected by public model, but each provider can map it to a
+// different model before account mapping. Freeze those inputs for this selection.
+func (s *OpenAIGatewayService) withOpenAIWSPoolChannelModels(ctx context.Context, groupID *int64, requestedModel string) context.Context {
+	transport, _ := ctx.Value(openAIRequestTransportKey{}).(OpenAIUpstreamTransport)
+	if transport != OpenAIUpstreamTransportResponsesWebsocketV2Ingress || !openAICompositePoolActive(ctx) || groupID == nil || s.channelService == nil {
+		return ctx
+	}
+	models := make(map[string]string)
+	for _, platform := range CompositeCandidatePlatformsFromContext(ctx) {
+		scoped := WithResolvedTargetPlatform(ctx, platform)
+		if mapping := s.channelService.ResolveChannelMapping(scoped, *groupID, requestedModel); mapping.Mapped {
+			models[platform] = mapping.MappedModel
+		}
+	}
+	return context.WithValue(ctx, openAIWSPoolChannelModelsKey{}, models)
+}
+
+func openAIWSPoolModelForAccount(ctx context.Context, account *Account, requestedModel string) string {
+	if ctx != nil && account != nil {
+		models, _ := ctx.Value(openAIWSPoolChannelModelsKey{}).(map[string]string)
+		if mapped := models[account.Platform]; mapped != "" {
+			return mapped
+		}
+	}
+	return requestedModel
+}
+
 type openAIRequestModelResolverKey struct{}
 type openAIRequestTransportKey struct{}
 type openAIMessagesModelRoutingKey struct{}

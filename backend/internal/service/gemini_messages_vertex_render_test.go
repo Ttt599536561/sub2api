@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -194,7 +195,11 @@ func TestGeminiCompatForward_VertexStreamRendersSignaturesAndCacheUsage(t *testi
 			require.Equal(t, tt.wantUsage.CacheReadInputTokens, result.Usage.CacheReadInputTokens)
 			require.Equal(t, tt.wantUsage.ImageOutputTokens, result.Usage.ImageOutputTokens)
 			require.Zero(t, result.ImageCount)
-			require.NotNil(t, result.FirstTokenMs)
+			if tt.wantUsage.ImageOutputTokens > 0 {
+				require.Nil(t, result.FirstTokenMs, "omitted attachment has no content delta")
+			} else {
+				require.NotNil(t, result.FirstTokenMs)
+			}
 
 			if tt.check != nil {
 				tt.check(t, events)
@@ -296,4 +301,119 @@ func TestGeminiCompatForward_VertexClientGoneBeforeUsageStaysUnbilled(t *testing
 	result, err := svc.Forward(context.Background(), c, geminiVertexAPIKeyTestAccount(""), reqBody)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, result)
+}
+
+const vertexStreamTestRequest = `{"model":"gemini-4-neon","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hello"}]}`
+
+func TestVertexMessagesTerminalDrainsUsage(t *testing.T) {
+	for name, terminal := range map[string]string{
+		"invalid tool": `{"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL"}]}`,
+		"blocked":      `{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, _, c, rec := newGeminiVertexMessagesTestForward(t, geminiTestSSE(`{"usageMetadata":{"promptTokenCount":40}}`, terminal,
+				`{"candidates":[{"content":{"parts":[{"text":"late content"}]}}],"usageMetadata":{"candidatesTokenCount":2}}`, "[DONE]"))
+			result, err := svc.Forward(t.Context(), c, geminiVertexAPIKeyTestAccount(""), []byte(vertexStreamTestRequest))
+			require.NoError(t, err)
+			require.Equal(t, 40, result.Usage.InputTokens)
+			require.Equal(t, 2, result.Usage.OutputTokens)
+			require.Nil(t, result.FirstTokenMs)
+			require.NotContains(t, rec.Body.String(), "late content")
+			events := claudeTestSSEEvents(t, rec.Body.String())
+			if name == "blocked" {
+				require.Equal(t, "message_stop", events[len(events)-1].Get("type").String())
+			} else {
+				require.Equal(t, "error", events[len(events)-1].Get("type").String())
+			}
+		})
+	}
+}
+
+func TestVertexMessagesStreamSnapshots(t *testing.T) {
+	const text1 = `{"candidates":[{"content":{"parts":[{"text":"Hel"}]}}]}`
+	const text2 = `{"candidates":[{"content":{"parts":[{"text":"Hello"}]}}]}`
+	const calls = `{"candidates":[{"content":{"parts":[{"functionCall":{"id":"a","name":"read","args":"{\"path\":"}},{"functionCall":{"id":"b","name":"read","args":{"path":"b"}}}]}}]}`
+	const complete = `{"candidates":[{"content":{"parts":[{"functionCall":{"id":"a","name":"read","args":{"path":"a"}},"thoughtSignature":"signed-a"}]},"finishReason":"STOP"}]}`
+	svc, _, c, rec := newGeminiVertexMessagesTestForward(t, geminiTestSSE(text1, text2, calls, complete, "[DONE]"))
+	r, err := svc.Forward(t.Context(), c, geminiVertexAPIKeyTestAccount(""), []byte(vertexStreamTestRequest))
+	require.NoError(t, err)
+	require.NotNil(t, r.FirstTokenMs)
+	events := claudeTestSSEEvents(t, rec.Body.String())
+	var text strings.Builder
+	for _, ev := range claudeTestDeltas(events, "text_delta") {
+		text.WriteString(ev.Get("text").String())
+	}
+	require.Equal(t, "Hello", text.String())
+	var ids, signatures []string
+	for _, ev := range claudeTestEventsOfType(events, "content_block_start") {
+		if ev.Get("content_block.type").String() == "tool_use" {
+			ids = append(ids, ev.Get("content_block.id").String())
+			signatures = append(signatures, ev.Get("content_block.signature").String())
+		}
+	}
+	require.Equal(t, []string{"a", "b"}, ids)
+	require.Equal(t, []string{"signed-a", ""}, signatures)
+	args := claudeTestDeltas(events, "input_json_delta")
+	require.Len(t, args, 2)
+	require.JSONEq(t, `{"path":"a"}`, args[0].Get("partial_json").String())
+	require.JSONEq(t, `{"path":"b"}`, args[1].Get("partial_json").String())
+}
+
+func TestVertexMessagesFirstTokenFollowsContent(t *testing.T) {
+	svc, stub, c, _ := newGeminiVertexMessagesTestForward(t, "data: {}")
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	stub.response.Body = reader
+	const delay = 60 * time.Millisecond
+	go func() {
+		defer writer.Close()
+		_, _ = io.WriteString(writer, geminiTestSSE(`{"usageMetadata":{"promptTokenCount":1}}`))
+		time.Sleep(delay)
+		_, _ = io.WriteString(writer, geminiTestSSE(`{"candidates":[{"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}]}`, "[DONE]"))
+	}()
+	r, err := svc.Forward(t.Context(), c, geminiVertexAPIKeyTestAccount(""), []byte(vertexStreamTestRequest))
+	require.NoError(t, err)
+	require.NotNil(t, r.FirstTokenMs)
+	require.GreaterOrEqual(t, *r.FirstTokenMs, int(delay.Milliseconds()))
+}
+
+func TestVertexMessagesPreservesNativeTextDeltas(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		frames []string
+		want   string
+	}{
+		{"parts in one frame", []string{`{"candidates":[{"content":{"parts":[{"text":"go"},{"text":"going"}]},"finishReason":"STOP"}]}`}, "gogoing"},
+		{"incremental indentation", []string{`{"candidates":[{"content":{"parts":[{"text":" "}]}}]}`, `{"candidates":[{"content":{"parts":[{"text":"  return"}]},"finishReason":"STOP"}]}`}, "   return"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, c, rec := newGeminiVertexMessagesTestForward(t, geminiTestSSE(tc.frames...))
+			_, err := svc.Forward(t.Context(), c, geminiVertexAPIKeyTestAccount(""), []byte(vertexStreamTestRequest))
+			require.NoError(t, err)
+			var text strings.Builder
+			for _, ev := range claudeTestDeltas(claudeTestSSEEvents(t, rec.Body.String()), "text_delta") {
+				text.WriteString(ev.Get("text").String())
+			}
+			require.Equal(t, tc.want, text.String())
+		})
+	}
+}
+
+func TestVertexMessagesDoesNotEmitIncompleteTool(t *testing.T) {
+	const part = `{"candidates":[{"content":{"parts":[{"functionCall":{"id":"t","name":"read","args":"{\"path\":"}}]}}]}`
+	for _, reason := range []string{"MALFORMED_FUNCTION_CALL", ""} {
+		t.Run("finish="+reason, func(t *testing.T) {
+			frames := []string{part}
+			if reason != "" {
+				frames = append(frames, `{"candidates":[{"finishReason":"`+reason+`"}]}`, "[DONE]")
+			}
+			svc, _, c, rec := newGeminiVertexMessagesTestForward(t, geminiTestSSE(frames...))
+			result, err := svc.Forward(t.Context(), c, geminiVertexAPIKeyTestAccount(""), []byte(vertexStreamTestRequest))
+			require.NoError(t, err)
+			require.Nil(t, result.FirstTokenMs)
+			events := claudeTestSSEEvents(t, rec.Body.String())
+			require.Empty(t, claudeTestDeltas(events, "input_json_delta"))
+			require.Equal(t, "error", events[len(events)-1].Get("type").String())
+		})
+	}
 }

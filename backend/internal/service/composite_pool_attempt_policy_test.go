@@ -12,6 +12,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -375,4 +376,90 @@ func TestCompositePoolListGateFiltersDeniedPlatforms(t *testing.T) {
 		platforms[account.Platform] = true
 	}
 	require.True(t, platforms[PlatformDeepseek] && platforms[PlatformOpenAI])
+}
+
+func TestCompositePoolProbeSelectsEligibleTextAccount(t *testing.T) {
+	const model = "gpt-5.4"
+	group := newGenericPoolTestGroup(poolAttemptGroupID)
+	platforms := []string{PlatformOpenAI, PlatformKimi}
+	for _, test := range []struct {
+		name         string
+		pricing      []ChannelModelPricing
+		capabilities []any
+	}{
+		{name: "price only on Kimi", pricing: []ChannelModelPricing{{Platform: PlatformKimi, Models: []string{model}}}},
+		{name: "OpenAI key only permits embeddings", capabilities: []any{"embeddings"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			openai := genericPoolTestAccount(1, PlatformOpenAI, group.ID, 0, map[string]any{"model_mapping": map[string]any{model: model}}, nil)
+			if test.capabilities != nil {
+				openai.Credentials["openai_capabilities"] = test.capabilities
+			}
+			kimi := genericPoolTestAccount(2, PlatformKimi, group.ID, 10, map[string]any{"model_mapping": map[string]any{model: "kimi-k3"}}, nil)
+			gw, _ := newGenericPoolTestService([]Account{openai, kimi}, group, &compositePoolTestCache{}, nil)
+			gw.channelService = newPoolAttemptChannelService(t, Channel{
+				ID: 1, Status: StatusActive, GroupIDs: []int64{group.ID}, RestrictModels: len(test.pricing) != 0,
+				BillingModelSource: BillingModelSourceRequested, ModelPricing: test.pricing,
+			})
+			forward := &compositeProbeForwardFixture{}
+			slots := &monitorProbeAccountSlotStub{allowed: true}
+			executor := monitorProbeExecutor{
+				groups: monitorProbeGroupReaderStub{group: group},
+				resolver: monitorProbeRouteResolverStub{decision: CompositeRouteDecision{Matched: true, PublicModel: model,
+					GroupID: group.ID, Source: CompositeRouteSourceAccountPool, CandidatePlatforms: platforms, RequiredClaimStrength: CompositeClaimExplicit}},
+				sender: &monitorProbeGatewaySender{gateway: gw, openai: forward, concurrency: slots},
+			}
+			result := executor.run(t.Context(), monitorProbeJob{groupID: group.ID, model: model}, platforms)
+			require.Equal(t, "success", result.status)
+			require.Equal(t, []int64{2}, forward.selected)
+			require.True(t, slots.released)
+		})
+	}
+}
+
+func TestCompositePoolWSSelectsByProviderMappedModel(t *testing.T) {
+	const public = "gpt-5.4"
+	groupID := poolAttemptGroupID
+	preferred := compositePoolTestAccount(1, PlatformOpenAI, groupID, 0, nil)
+	preferred.Type = AccountTypeOAuth
+	preferred.Extra = map[string]any{"openai_oauth_responses_websockets_v2_mode": "ctx_pool"}
+	peer := compositePoolTestAccount(2, PlatformGrok, groupID, 10, map[string]any{public: "grok-4.3"})
+	channel := newPoolAttemptChannelService(t, Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{groupID},
+		ModelMapping: map[string]map[string]string{PlatformOpenAI: {public: "gpt-5.5"}}})
+	for _, advanced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("advanced=%t", advanced), func(t *testing.T) {
+			resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			defer resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			accounts := []Account{preferred, peer}
+			svc := newCompositePoolTestService(accounts, &compositePoolTestCache{})
+			if advanced {
+				svc = newCompositePoolAdvancedTestService(t, accounts, &compositePoolTestCache{})
+			}
+			svc.channelService = channel
+			svc.cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
+			svc.cfg.Gateway.OpenAIWS.Enabled = true
+			svc.cfg.Gateway.OpenAIWS.OAuthEnabled = true
+			svc.cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+			ctx := WithCompositeRouteDecision(t.Context(), CompositeRouteDecision{Matched: true, GroupID: groupID,
+				PublicModel: public, Source: CompositeRouteSourceAccountPool, RequiredClaimStrength: CompositeClaimExplicit,
+				CandidatePlatforms: []string{PlatformOpenAI, PlatformGrok}})
+			ctx = svc.WithOpenAIWSModelRouting(ctx, nil)
+			const responseID = "resp_pool_mapped_model"
+			store := svc.getOpenAIWSStateStore()
+			require.NoError(t, store.BindResponseAccount(ctx, groupID, responseID, preferred.ID, time.Hour))
+			for _, previous := range []string{"", responseID} {
+				selected, decision, err := svc.SelectAccountWithSchedulerForCapability(ctx, &groupID, previous, "", public, nil,
+					OpenAIUpstreamTransportResponsesWebsocketV2Ingress, OpenAIEndpointCapabilityChatCompletions, false, false, false)
+				require.NoError(t, err)
+				if selected.ReleaseFunc != nil {
+					selected.ReleaseFunc()
+				}
+				require.Equal(t, peer.ID, selected.Account.ID)
+				require.False(t, decision.StickyPreviousHit, "a strict continuation must not treat the fallback as the owner")
+			}
+			bound, err := store.GetResponseAccount(ctx, groupID, responseID)
+			require.NoError(t, err)
+			require.Equal(t, preferred.ID, bound)
+		})
+	}
 }

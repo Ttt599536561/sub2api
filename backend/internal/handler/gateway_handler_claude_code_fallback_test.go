@@ -5,8 +5,10 @@ package handler
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -178,4 +180,56 @@ func TestGatewayOpenAICompatibleHandlersClaudeCodeOnlyFallback(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestResponsesFallbackKeepsReservationUntilQueuedBillingCompletes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	fallback := &service.Group{ID: 2, Hydrated: true, Status: service.StatusActive, Platform: service.PlatformAnthropic}
+	primary := &service.Group{
+		ID: 1, Hydrated: true, Status: service.StatusActive, Platform: service.PlatformAnthropic,
+		ClaudeCodeOnly: true, FallbackGroupID: &fallback.ID, RateMultiplier: 1,
+	}
+	account := &service.Account{
+		ID: 3, Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey,
+		Status: service.StatusActive, Schedulable: true, Concurrency: 1, Credentials: map[string]any{"api_key": "test-key"},
+		AccountGroups: []service.AccountGroup{{AccountID: 3, GroupID: fallback.ID}},
+	}
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	cfg.Billing.InflightReservation.Enabled = true
+	cache := newHandlerInflightCache(100)
+	billing := service.NewBillingCacheService(cache, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billing.Stop)
+	price := service.NewBillingService(cfg, nil)
+	snapshot := service.NewSchedulerSnapshotService(&groupScopedSchedulerCache{fakeSchedulerCache: &fakeSchedulerCache{accounts: []*service.Account{account}}}, nil, nil, nil, nil)
+	groups := &groupMapRepo{groups: map[int64]*service.Group{primary.ID: primary, fallback.ID: fallback}}
+	charges := &compatStreamUsageBillingRepo{}
+	upstream := &compatStreamUsageUpstream{response: &http.Response{
+		StatusCode: http.StatusOK, Header: http.Header{"X-Request-Id": []string{"fallback-responses"}},
+		Body: io.NopCloser(strings.NewReader(compatStreamUsagePartialStream + compatStreamUsageCompletion)),
+	}}
+	gateway := service.NewGatewayService(nil, groups, &compositePoolUsageLogRepo{}, charges, nil, nil, nil, nil, cfg, snapshot,
+		nil, price, nil, nil, nil, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+
+	pool := service.NewUsageRecordWorkerPoolWithOptions(service.UsageRecordWorkerPoolOptions{WorkerCount: 1, QueueSize: 4})
+	unblock := make(chan struct{})
+	drain := sync.OnceFunc(func() {
+		close(unblock)
+		pool.Stop()
+	})
+	t.Cleanup(drain)
+	require.Equal(t, service.UsageRecordSubmitModeEnqueued, pool.Submit(func(context.Context) { <-unblock }))
+	h := &GatewayHandler{
+		gatewayService: gateway, billingCacheService: billing, usageRecordWorkerPool: pool, cfg: cfg,
+		concurrencyHelper: NewConcurrencyHelper(service.NewConcurrencyService(&fakeConcurrencyCache{}), SSEPingFormatClaude, 0),
+	}
+	fixture := &compositePoolMessagesHarness{group: primary}
+	c, rec := fixture.newRequest(t, "/v1/responses", `{"model":"claude-sonnet-4-5","input":"hello"}`)
+	h.Responses(c)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, account.ID, c.GetInt64(opsAccountIDKey))
+	require.Equal(t, 1, cache.count(), "billing must retain the reservation after the fallback handler returns")
+	drain()
+	require.Len(t, charges.commands, 1)
+	require.Positive(t, charges.commands[0].BalanceCost)
+	require.Zero(t, cache.count())
 }

@@ -848,6 +848,7 @@
             </div>
 
             <RiskControlExcludedAccountsSelector
+              v-if="supportsAccountExclusions"
               v-model="configForm.excluded_accounts"
               :all-groups="configForm.all_groups"
               :group-ids="configForm.group_ids"
@@ -1546,6 +1547,7 @@ const modelFilterPreviewModels = computed(() => configForm.model_filter_models.s
 
 const hiddenModelFilterModelCount = computed(() => Math.max(0, configForm.model_filter_models.length - modelFilterPreviewModels.value.length))
 
+const supportsAccountExclusions = ref(false)
 const excludedAccountsCount = computed(() => configForm.excluded_accounts.length)
 
 const excludedAccountsSummary = computed(() =>
@@ -1854,7 +1856,9 @@ function applyConfig(config: ContentModerationConfig) {
   configForm.sample_rate = config.sample_rate ?? 100
   configForm.all_groups = config.all_groups
   configForm.group_ids = Array.isArray(config.group_ids) ? [...config.group_ids] : []
-  configForm.excluded_accounts = config.excluded_accounts.map((item) => ({ ...item }))
+  const excludedAccounts = Array.isArray(config.excluded_accounts) ? config.excluded_accounts : null
+  supportsAccountExclusions.value = excludedAccounts !== null
+  configForm.excluded_accounts = excludedAccounts?.map((item) => ({ ...item })) ?? []
   configForm.record_non_hits = config.record_non_hits
   configForm.worker_count = config.worker_count || 4
   configForm.queue_size = config.queue_size || 32768
@@ -1948,7 +1952,6 @@ async function saveConfig() {
       sample_rate: Number(configForm.sample_rate) || 0,
       all_groups: configForm.all_groups,
       group_ids: configForm.all_groups ? [] : [...configForm.group_ids],
-      excluded_account_ids: configForm.excluded_accounts.map((item) => item.id),
       record_non_hits: configForm.record_non_hits,
       clear_api_key: configForm.clear_api_key,
       worker_count: Number(configForm.worker_count) || 4,
@@ -1983,6 +1986,9 @@ async function saveConfig() {
     }
 
     engineDrafts.value[configForm.engine] = captureEngineDraft()
+    if (supportsAccountExclusions.value) {
+      payload.excluded_account_ids = configForm.excluded_accounts.map((item) => item.id)
+    }
     payload.engine_configs = Object.fromEntries(Object.entries(engineDrafts.value).map(([engine, draft]) => [engine, engineDraftPayload(draft)]))
     const updated = await adminAPI.riskControl.updateConfig(payload)
     applyConfig(updated)

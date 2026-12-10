@@ -1,10 +1,29 @@
 package service
 
 import (
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
+
+// ParseUserUsageSort recognizes the aggregates used by the admin user list and its access check.
+func ParseUserUsageSort(key string) (platform, metric string, ok bool) {
+	key = strings.ToLower(strings.TrimSpace(key))
+	for _, period := range []string{"today", "total"} {
+		column, found := strings.CutSuffix(key, "_"+period)
+		if !found {
+			continue
+		}
+		switch column {
+		case "usage":
+			return "", period, true
+		case "usage_anthropic", "usage_openai", "usage_gemini", "usage_antigravity":
+			return strings.TrimPrefix(column, "usage_"), period, true
+		}
+	}
+	return "", "", false
+}
 
 type User struct {
 	ID             int64

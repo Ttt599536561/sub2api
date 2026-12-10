@@ -2416,9 +2416,15 @@ const handleAccountUpdated = (updatedAccount: Account) => {
 }
 const syncUpstreamGroup = async (account: AccountListItem) => {
   if (syncingUpstreamGroup.has(account.id)) return
+  const owner = ownedAuthRequestConfig()
+  const isCurrent = () => {
+    const current = ownedAuthRequestConfig().authIdentity
+    return !disposed && current.sessionID === owner.authIdentity.sessionID && current.userID === owner.authIdentity.userID
+  }
   syncingUpstreamGroup.add(account.id)
   try {
-    const fields = await adminAPI.accounts.previewUpstreamGroup({ account_id: account.id })
+    const fields = await adminAPI.accounts.previewUpstreamGroup({ account_id: account.id }, undefined, owner)
+    if (!isCurrent()) return
     if (!fields.name && !fields.notes) {
       appStore.showInfo(t('admin.accounts.upstreamBilling.groupUnavailable'))
       return
@@ -2426,11 +2432,13 @@ const syncUpstreamGroup = async (account: AccountListItem) => {
     if (fields.name === account.name) delete fields.name
     if (fields.notes === account.notes) delete fields.notes
     if (fields.name || fields.notes) {
-      handleAccountUpdated(await adminAPI.accounts.update(account.id, fields))
+      const updated = await adminAPI.accounts.update(account.id, fields, owner)
+      if (!isCurrent()) return
+      handleAccountUpdated(updated)
     }
     appStore.showSuccess(t('admin.accounts.upstreamBilling.groupSynced'))
   } catch (error) {
-    appStore.showError(extractApiErrorMessage(error, t('admin.accounts.upstreamBilling.groupFailed')))
+    if (isCurrent()) appStore.showError(extractApiErrorMessage(error, t('admin.accounts.upstreamBilling.groupFailed')))
   } finally {
     syncingUpstreamGroup.delete(account.id)
   }

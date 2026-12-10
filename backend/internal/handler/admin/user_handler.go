@@ -153,6 +153,10 @@ func (h *UserHandler) List(c *gin.Context) {
 	}
 	principal := adminaccess.RestrictedFromContext(c.Request.Context())
 	if principal != nil {
+		if _, _, usageSort := service.ParseUserUsageSort(sortBy); usageSort && scopedAdminWriteOnly(c, "usage.read") {
+			response.Forbidden(c, "Sorting users by usage requires usage.read")
+			return
+		}
 		includeSubscriptions := false
 		filters.IncludeSubscriptions = &includeSubscriptions
 	}

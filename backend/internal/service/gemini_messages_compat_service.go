@@ -2194,8 +2194,6 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 // handleStreamingResponseWithAntigravity 用 antigravity 的流式处理器把上游 SSE 渲染为 Claude SSE。
 // 计费所需的用量（含图片输出 token）与结束标记，按 handleStreamingResponse 的口径逐行取自上游。
 func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (*geminiStreamResult, error) {
-	var usage *ClaudeUsage
-	var statsMetadata antigravity.GeminiUsageMetadata
 	finished := false
 	observeLine := func(line string) {
 		payload := strings.TrimSpace(line)
@@ -2215,27 +2213,26 @@ func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *
 			observer = beginUpstreamResponseModelObservation(c)
 		}
 		observer.ObserveGemini(unwrappedBytes)
-		if u := extractGeminiUsageWithStats(unwrappedBytes, &statsMetadata); u != nil {
-			usage = u
-		}
 		if gjson.GetBytes(unwrappedBytes, "candidates.0.finishReason").String() != "" {
 			finished = true
 		}
 	}
 
-	streamRes, err := streamGeminiSSEAsClaude(c, resp, startTime, originalModel, s.cfg, observeLine, geminiVertexResponseOptions)
+	processor := antigravity.NewStreamingProcessor(originalModel)
+	processor.SetThinkingSignaturePrefix(geminiVertexResponseOptions.ThinkingSignaturePrefix)
+	processor.SetDropTextSignatures(geminiVertexResponseOptions.DropTextSignatures)
+	processor.SetDropInlineData(geminiVertexResponseOptions.DropInlineData)
+	processor.SetPartNormalizer((&vertexStreamParts{}).normalize)
+	streamRes, err := streamGeminiSSEAsClaude(c, resp, startTime, processor, s.cfg, observeLine)
 	if err != nil {
 		return nil, err
 	}
 	// 与 handleStreamingResponse 一致：客户端断开前没有可计费输出时按读取失败返回，不记零用量。
-	if streamRes.clientDisconnect && !usage.hasObservedTokens() {
+	if streamRes.clientDisconnect && !streamRes.usage.hasObservedTokens() {
 		return nil, fmt.Errorf("stream read error: %w", context.Canceled)
 	}
-	if usage == nil {
-		usage = &ClaudeUsage{}
-	}
 	return &geminiStreamResult{
-		usage:            usage,
+		usage:            streamRes.usage,
 		firstTokenMs:     streamRes.firstTokenMs,
 		clientDisconnect: streamRes.clientDisconnect,
 		finished:         finished,

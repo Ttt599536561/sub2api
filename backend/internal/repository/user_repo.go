@@ -675,7 +675,7 @@ func userListOrder(params pagination.PaginationParams) []func(*entsql.Selector) 
 	if sortBy == "last_used_at" {
 		return userLastUsedAtOrder(sortOrder)
 	}
-	if platform, metric, ok := parseUserUsageSort(sortBy); ok {
+	if platform, metric, ok := service.ParseUserUsageSort(sortBy); ok {
 		return userUsageOrder(platform, metric, sortOrder, time.Now())
 	}
 
@@ -734,24 +734,6 @@ func userListOrder(params pagination.PaginationParams) []func(*entsql.Selector) 
 		}
 	}
 	return []func(*entsql.Selector){dbent.Desc(field), dbent.Desc(dbuser.FieldID)}
-}
-
-// Only known usage columns may select an aggregate; arbitrary sort keys retain
-// the existing ID fallback. "total" matches the displayed rolling 30-day cost.
-func parseUserUsageSort(key string) (platform, metric string, ok bool) {
-	for _, period := range []string{"today", "total"} {
-		column, found := strings.CutSuffix(key, "_"+period)
-		if !found {
-			continue
-		}
-		switch column {
-		case "usage":
-			return "", period, true
-		case "usage_anthropic", "usage_openai", "usage_gemini", "usage_antigravity":
-			return strings.TrimPrefix(column, "usage_"), period, true
-		}
-	}
-	return "", "", false
 }
 
 func userUsageOrder(platform, metric, sortOrder string, now time.Time) []func(*entsql.Selector) {

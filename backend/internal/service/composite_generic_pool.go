@@ -81,6 +81,10 @@ func genericCompositePoolAccountServable(account *Account) bool {
 	case PlatformAnthropic, PlatformGemini, PlatformAntigravity:
 		return true
 	}
+	// An embeddings-only OpenAI-compatible key cannot serve the pool's text requests.
+	if account.IsOpenAICompatible() && !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions) {
+		return false
+	}
 	if account.RequiresOpenAIProtocolChain() {
 		// 由 handler 层委派 OpenAI 网关链转发（按模型分流 / 协议转换），不要求
 		// Anthropic 协议上游 base。

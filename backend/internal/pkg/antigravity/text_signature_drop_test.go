@@ -135,3 +135,9 @@ func TestDropTextSignatures(t *testing.T) {
 		}
 	}
 }
+
+func TestSignedTextCountsAsContentForFirstToken(t *testing.T) {
+	p := NewStreamingProcessor("gemini")
+	p.ProcessLine(`data: {"candidates":[{"content":{"parts":[{"text":"hello","thoughtSignature":"signed"}]}}]}`)
+	require.True(t, p.HasContent())
+}

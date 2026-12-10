@@ -13,6 +13,7 @@ vi.mock('@/api/client', () => ({
 import {
   getUpstreamBillingProbeSettings,
   previewUpstreamGroup,
+  update,
   probeUpstreamBilling,
   probeUpstreamBillingBatch,
   setUpstreamBillingProbeEnabled,
@@ -50,6 +51,16 @@ describe('admin account upstream billing probe API', () => {
     expect(put).toHaveBeenCalledWith('/admin/accounts/7/upstream-billing-probe', { enabled: true })
     expect(post).toHaveBeenNthCalledWith(1, '/admin/accounts/7/upstream-billing-probe')
     expect(post).toHaveBeenNthCalledWith(2, '/admin/accounts/upstream-billing-probe/batch', { account_ids: [7] })
+  })
+
+  it('binds both requests of a list sync to the captured login', async () => {
+    const owner = { authIdentity: { sessionID: 'first', userID: 9 } }
+    post.mockResolvedValueOnce({ data: { group_name: 'group' } })
+    put.mockResolvedValueOnce({ data: {} })
+    const fields = await previewUpstreamGroup({ account_id: 7 }, undefined, owner)
+    await update(7, fields, owner)
+    expect(post).toHaveBeenCalledWith('/admin/accounts/upstream-billing-probe/group-preview', { account_id: 7 }, expect.objectContaining(owner))
+    expect(put).toHaveBeenCalledWith('/admin/accounts/7', { name: 'group' }, owner)
   })
 
   it('maps upstream group text to editable fields and skips empty values', async () => {

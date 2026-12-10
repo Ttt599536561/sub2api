@@ -306,8 +306,10 @@ func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, pl
 	}
 	platform = strings.ToLower(strings.TrimSpace(platform))
 	model = strings.TrimSpace(model)
-	ctx = context.WithValue(ctx, ctxkey.ForcePlatform, platform)
 	pool := platform == PlatformComposite && GenericCompositePoolActive(ctx)
+	if !pool {
+		ctx = context.WithValue(ctx, ctxkey.ForcePlatform, platform)
+	}
 	account, release, err := s.selectAndAcquireAccount(ctx, groupID, func(excluded map[int64]struct{}) (*Account, error) {
 		if pool {
 			if s.gateway == nil {
@@ -315,7 +317,7 @@ func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, pl
 			}
 			// No sticky key or user session. The ordinary group selector applies
 			// pool membership, model claims, pricing and account eligibility.
-			return s.gateway.SelectAccountForModelWithExclusions(ctx, &groupID, "", model, excluded)
+			return s.gateway.selectAccountForResolvedGroup(ctx, &groupID, "", model, excluded, platform, false)
 		}
 		spec, _ := domain.LookupPlatform(platform)
 		switch spec.Gateway {

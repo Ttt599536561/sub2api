@@ -33,6 +33,7 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
 	}
 
+	ctx = s.withOpenAIWSPoolChannelModels(ctx, groupID, requestedModel)
 	poolActive := openAICompositePoolActive(ctx)
 	var platforms []string
 	cachePlatform := NormalizeOpenAICompatiblePlatform(platform)
@@ -89,12 +90,13 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 				continue
 			}
 			diag.HasAccountsInPool = true
-			if isRetiredOpenAISubscriptionModel(&accounts[i], resolveOpenAIRequestModelWithContext(ctx, &accounts[i], requestedModel, false)) {
+			channelModel := openAIWSPoolModelForAccount(ctx, &accounts[i], requestedModel)
+			if isRetiredOpenAISubscriptionModel(&accounts[i], resolveOpenAIRequestModelWithContext(ctx, &accounts[i], channelModel, false)) {
 				diag.HasRetiredSubscriptionModel = true
 			}
 			if openAISchedulingModelSupported(ctx, &accounts[i], requestedModel, false) {
 				diag.HasModelSupport = true
-				if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {
+				if remaining := accountCooldownRemaining(ctx, &accounts[i], channelModel); remaining > 0 {
 					if earliestRecovery == 0 || remaining < earliestRecovery {
 						earliestRecovery = remaining
 					}

@@ -241,8 +241,12 @@ export async function duplicate(id: number): Promise<Account> {
  * @param updates - Fields to update
  * @returns Updated account
  */
-export async function update(id: number, updates: UpdateAccountRequest): Promise<Account> {
-  const { data } = await apiClient.put<Account>(`/admin/accounts/${id}`, updates)
+export async function update(
+  id: number,
+  updates: UpdateAccountRequest,
+  owner?: ReturnType<typeof ownedAuthRequestConfig>
+): Promise<Account> {
+  const { data } = await apiClient.put<Account>(`/admin/accounts/${id}`, updates, owner)
   return data
 }
 
@@ -1079,9 +1083,13 @@ export type UpstreamGroupSource = { account_id: number } | {
   proxy_id?: number | null
 }
 
-export async function previewUpstreamGroup(source: UpstreamGroupSource, signal?: AbortSignal) {
+export async function previewUpstreamGroup(
+  source: UpstreamGroupSource,
+  signal?: AbortSignal,
+  owner?: ReturnType<typeof ownedAuthRequestConfig>
+) {
   const { data } = await apiClient.post<{ group_name?: string; group_description?: string }>(
-    '/admin/accounts/upstream-billing-probe/group-preview', source, { signal }
+    '/admin/accounts/upstream-billing-probe/group-preview', source, { ...owner, signal }
   )
   const fields: { name?: string; notes?: string } = {}
   if (data.group_name?.trim()) fields.name = data.group_name

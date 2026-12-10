@@ -186,6 +186,8 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	defer inflightRelease()
+	// Fallback selection derives the context later handed to async billing.
+	requestCtx = c.Request.Context()
 
 	// Parse request for session hash
 	// body 已在本函数开头用 gjson.ValidBytes 校验过，之后只经过 sjson 改写

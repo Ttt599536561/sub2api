@@ -498,6 +498,7 @@ func (s *OpenAIGatewayService) isOpenAIAccountModelRuntimeBlockedWithContext(ctx
 	if state == nil {
 		return false
 	}
+	requestedModel = openAIWSPoolModelForAccount(ctx, account, requestedModel)
 	canonicalModel := canonicalOpenAIAccountSchedulingModelWithContext(ctx, account, requestedModel, requireCompact)
 	return state.isBlocked(account.ID, openAIAccountModelTransientModel(canonicalModel), time.Now())
 }

@@ -547,7 +547,7 @@ func logInflightUnpriced(model string, groupID *int64) {
 	if groupID != nil {
 		gid = *groupID
 	}
-	logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation cannot price model=%q group=%d; request admitted without reservation (fail-open, throttled log)", model, gid)
+	logger.LegacyPrintf("service.billing_cache", "Warning: incomplete inflight pricing for model=%q group=%d (throttled log)", model, gid)
 }
 
 // inflightBillingModelCandidates 与计费路径一致地挑选计费模型：
@@ -859,7 +859,7 @@ func (d inflightEstimateDeps) searchCost(apiKey *APIKey, calls int, rate float64
 	return 0
 }
 
-// estimate 返回保守的单请求费用（USD，已乘倍率）；无法定价返回 (0,false)。
+// estimate 返回已知候选的最高预估费用（USD，已乘倍率）及定价是否完整。
 func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req InflightEstimateRequest) (float64, bool) {
 	if apiKey == nil || apiKey.User == nil {
 		return 0, false
@@ -877,19 +877,23 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 	if composite {
 		if _, resolved := ResolvedTargetPlatformFromContext(ctx); !resolved {
 			if candidates := CompositeCandidatePlatformsFromContext(ctx); len(candidates) > 0 {
-				best, priced := 0.0, false
+				best := 0.0
+				anyEligible, allPriced := false, true
 				for _, candPlatform := range candidates {
 					if compositePoolPlatformDenied(ctx, candPlatform) {
 						continue
 					}
 					candCtx := WithResolvedTargetPlatform(ctx, candPlatform)
 					c, ok := d.estimateForContext(candCtx, apiKey, req, textRate, imageRate, true)
-					priced = priced || ok
+					anyEligible = true
+					allPriced = allPriced && ok
 					best = math.Max(best, c)
 				}
-				if !priced {
+				if !anyEligible || !allPriced {
 					logInflightUnpriced(req.Model, apiKey.GroupID)
-					return 0, false
+					// Strict admission requires a quote for every selectable platform.
+					// Fail-open balances can still reserve the highest known amount.
+					return best, false
 				}
 				return best, true
 			}
