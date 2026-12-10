@@ -1,6 +1,6 @@
 # DeepSeek 经 Sub2 转发时的稳定缓存键
 
-状态：需求草案，待评审 ｜ 2026-12-05 ｜ 首个验证对象：国模组的 StraitAPI 账号、`deepseek-v4.1-flash`
+状态：2026-12-10 已移出本轮开发，以下保留 2026-12-05 的调研与草案。本轮交付见[分组卡片平均 TPS](prd-channel-monitor-v2-average-tps.md)。
 
 ## 要解决的问题
 
