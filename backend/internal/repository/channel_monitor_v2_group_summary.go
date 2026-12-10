@@ -160,6 +160,7 @@ func (r *channelMonitorV2Repository) populateGroupSummaries(ctx context.Context,
 		g := groups[id]
 		m, h, signals := g.total.result(cfg.HealthThresholds, cfg.LowTrafficDisplay.MinimumRealRequests)
 		m.AverageTPS = averages[id].average
+		m.TPSReferenceRange = averages[id].reference
 		if g.total.input.Real.RequestCount == 0 {
 			switch g.latestProbeStatus {
 			case "success":

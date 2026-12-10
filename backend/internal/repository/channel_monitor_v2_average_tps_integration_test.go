@@ -86,45 +86,25 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 	_, err = tx.ExecContext(ctx, `INSERT INTO ops_error_logs (user_id,api_key_id,account_id,group_id,created_at,platform,model,error_phase,error_type,status_code)
 	    VALUES ($1,$2,$3,$4,$5,'openai','text','upstream','upstream_error',502)`, user, key, account, a, early)
 	require.NoError(t, err)
-	// Distinct older samples prove both card queries use the selected window.
-	for i, sample := range []struct {
-		age    time.Duration
-		tokens int
-	}{{3 * time.Hour, 38}, {3 * 24 * time.Hour, 42}, {15 * 24 * time.Hour, 48}} {
-		start := end.Add(-sample.age)
-		addProbe(a, i+3, start, start.Add(time.Second), "success", sample.tokens, 1000)
-	}
-	short := 2.0
-	want[b] = &short
-	checkWindows := func(hasReal bool) {
+	// Probe-only groups must have no measured TPS in any selectable window.
+	checkWindows := func() {
 		t.Helper()
 		for _, window := range []struct {
 			name             string
 			duration, bucket time.Duration
-			probeTPS         float64
 		}{
-			{"90m", 90 * time.Minute, 5 * time.Minute, 26},
-			{"24h", 24 * time.Hour, time.Hour, 30},
-			{"7d", 7 * 24 * time.Hour, 12 * time.Hour, 33},
-			{"30d", 30 * 24 * time.Hour, 24 * time.Hour, 36},
+			{"90m", 90 * time.Minute, 5 * time.Minute},
+			{"24h", 24 * time.Hour, time.Hour},
+			{"7d", 7 * 24 * time.Hour, 12 * time.Hour},
+			{"30d", 30 * 24 * time.Hour, 24 * time.Hour},
 		} {
 			filter := f
 			filter.Range, filter.Start, filter.Bucket = window.name, end.Add(-window.duration), window.bucket
-			expected := window.probeTPS
-			if hasReal {
-				expected = 40
-			}
-			check(filter, map[int64]*float64{a: &expected, b: &short, c: nil})
+			check(filter, want)
 		}
 	}
-	checkWindows(false)
+	checkWindows()
 
-	// Read a snapshot between two completions. The earlier probe contributes
-	// immediately; the later one stays out until its response has finished.
-	atCutoff, err := repo.loadGroupAverageTPS(ctx, f, cfg, []int64{a}, early.Add(1500*time.Millisecond))
-	require.NoError(t, err)
-	require.NotNil(t, atCutoff[a].average)
-	require.Equal(t, 22.0, *atCutoff[a].average)
 	addUsage := func(group int64, at time.Time, output int, duration any, kind service.RequestType, mode string) {
 		t.Helper()
 		_, err := tx.ExecContext(ctx, `INSERT INTO usage_logs (user_id,api_key_id,account_id,group_id,request_id,created_at,model,output_tokens,duration_ms,request_type,billing_mode)
@@ -138,10 +118,10 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 	addUsage(c, end, 999, 100, service.RequestTypeSync, "token")
 	real := 40.0
 	want[a] = &real
-	checkWindows(true)
+	checkWindows()
 
 	// The 30-day window still prefers the old real request after a site's
-	// 7-day retention job removes its raw log. The 7-day card uses the probe.
+	// 7-day retention job removes its raw log. The probe-only 7-day card stays empty.
 	addUsage(b, end.Add(-15*24*time.Hour), 80, 2000, service.RequestTypeSync, "token")
 	retained := f
 	retained.GroupIDs = []int64{b}
@@ -153,9 +133,14 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 	require.NoError(t, err)
 	check(retained, map[int64]*float64{b: &real})
 	retained.Start, retained.Bucket = end.Add(-7*24*time.Hour), 12*time.Hour
-	check(retained, map[int64]*float64{b: &short})
+	check(retained, map[int64]*float64{b: nil})
 
-	// The "other models" filter must use the display mapping on both sources.
+	// A single real output token is eligible.
+	addUsage(b, early, 1, 500, service.RequestTypeSync, "token")
+	short := 2.0
+	want[b] = &short
+
+	// The "other models" filter must use the display mapping for actual usage.
 	cfg.Platforms[0].Models = []string{"selected-model"}
 	filtered := f
 	filtered.Models = []string{service.ChannelMonitorV2OtherModel}
@@ -173,13 +158,13 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 	check(shorter, map[int64]*float64{a: nil, b: nil, c: nil})
 
 	// An idle composite group has no per-provider matrix rows yet. Its
-	// public card still carries its own probe speed.
+	// public card still carries its own measured speed.
 	_, err = tx.ExecContext(ctx, "UPDATE groups SET platform='composite' WHERE id=$1", c)
 	require.NoError(t, err)
 	cfg.Platforms = append(cfg.Platforms, service.ChannelMonitorV2PlatformConfig{Platform: "gemini", Enabled: true})
-	addProbe(c, 6, early, early.Add(time.Second), "success", 17, 1000)
-	fallback := 17.0
-	want[c] = &fallback
+	addUsage(c, early, 17, 1000, service.RequestTypeStream, "token")
+	openAIRate := 17.0
+	want[c] = &openAIRate
 	check(f, want)
 
 	// A composite group can have a metered result before any platform facts
@@ -191,26 +176,27 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, earlyMatrix.Items, 1)
 	require.Equal(t, "openai", earlyMatrix.Items[0].Platform)
-	assertCard(earlyMatrix.Items[0].Metrics, &fallback)
+	assertCard(earlyMatrix.Items[0].Metrics, &openAIRate)
 
-	// Once the group has provider-specific matrix rows, a single real
-	// request on either provider takes precedence on all of its cards.
+	// Once the group has provider-specific matrix rows, real
+	// requests on both providers contribute to the shared group rate.
 	err = tx.QueryRowContext(ctx, "INSERT INTO accounts(name,platform,type) VALUES ('tps-composite-gemini','gemini','oauth') RETURNING id").Scan(&account)
 	require.NoError(t, err)
-	addProbe(c, 7, early, early.Add(time.Second), "success", 31, 1000)
+	addUsage(c, early, 31, 1000, service.RequestTypeStream, "token")
 	compositeOnly := f
 	compositeOnly.GroupIDs = []int64{c}
 	compositeOnly.Platforms = []string{"gemini", "openai"}
-	probeMatrix, err := repo.GetMatrix(ctx, compositeOnly, cfg, service.ChannelMonitorV2GroupByPlatformGroup, false)
+	compositeMatrix, err := repo.GetMatrix(ctx, compositeOnly, cfg, service.ChannelMonitorV2GroupByPlatformGroup, false)
 	require.NoError(t, err)
 	combined := 24.0
-	var probeProviders []string
-	for _, item := range probeMatrix.Items {
-		probeProviders = append(probeProviders, item.Platform)
+	var earlyProviders []string
+	for _, item := range compositeMatrix.Items {
+		earlyProviders = append(earlyProviders, item.Platform)
 		assertCard(item.Metrics, &combined)
 	}
-	require.ElementsMatch(t, []string{"openai", "gemini"}, probeProviders)
+	require.ElementsMatch(t, []string{"openai", "gemini"}, earlyProviders)
 
+	combined = 29.3
 	addUsage(c, early, 40, 1000, service.RequestTypeStream, "token")
 	_, err = tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_metrics_1m
 		(bucket_start,platform,group_id,model,success_requests) VALUES ($1,'openai',$2,'text',1),($1,'gemini',$2,'text',1)`, early, c)
@@ -224,7 +210,7 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 	for _, item := range matrix.Items {
 		if *item.GroupID == c {
 			providers = append(providers, item.Platform)
-			assertCard(item.Metrics, &real)
+			assertCard(item.Metrics, &combined)
 		}
 	}
 	require.ElementsMatch(t, []string{"openai", "gemini"}, providers)
@@ -232,7 +218,7 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 	require.NoError(t, repo.populateGroupSummaries(ctx, f, cfg, f.End, published))
 	for _, item := range published.Items {
 		if item.GroupID == c {
-			assertCard(item.Metrics, &real)
+			assertCard(item.Metrics, &combined)
 		}
 	}
 	f.Platforms = []string{"openai"}
@@ -241,7 +227,7 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 	for _, item := range matrix.Items {
 		if *item.GroupID == c {
 			require.Equal(t, "openai", item.Platform)
-			assertCard(item.Metrics, &fallback)
+			assertCard(item.Metrics, &openAIRate)
 		}
 	}
 	f.RestrictGroups = false
@@ -250,4 +236,123 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 	matrix, err = repo.GetMatrix(ctx, f, cfg, service.ChannelMonitorV2GroupByPlatformGroup, true)
 	require.NoError(t, err)
 	require.Empty(t, matrix.Items)
+}
+
+func TestChannelMonitorV2ReferenceTPSOnIdleGroups(t *testing.T) {
+	ctx := t.Context()
+	tx := testTx(t)
+	repo := &channelMonitorV2Repository{snapshot: tx}
+	user, account, a, key := createMonitorUsageFixture(t, ctx, tx, "reference-tps", service.PlatformOpenAI)
+	var b, c int64
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO groups(name,platform) VALUES ('probe only','openai') RETURNING id").Scan(&b))
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO groups(name,platform) VALUES ('idle composite','composite') RETURNING id").Scan(&c))
+	firstRange := service.ChannelMonitorV2TPSRange{Min: 20, Max: 30}
+	secondRange := service.ChannelMonitorV2TPSRange{Min: 0, Max: 4.5}
+	cfg := service.ChannelMonitorV2Config{
+		Platforms:          []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}},
+		TPSReferenceRanges: map[int64]service.ChannelMonitorV2TPSRange{a: firstRange, c: secondRange},
+		LowTrafficDisplay:  &service.ChannelMonitorV2LowTrafficConfig{Enabled: true},
+	}
+	ids := []int64{a, b, c}
+	for _, id := range ids {
+		cfg.LowTrafficDisplay.PublishedGroups = append(cfg.LowTrafficDisplay.PublishedGroups, service.ChannelMonitorV2PublishedGroup{GroupID: id})
+	}
+	asOf := time.Now().UTC().Truncate(time.Microsecond)
+	for _, id := range []int64{a, b} {
+		_, err := tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_display_rounds
+			(group_id,round_start,round_end,config_version,minimum_real_requests,probes_per_round,cache_tenths,ttft_ms,probe_model)
+			VALUES($1,$2,$2::timestamptz+interval '1 minute',1,1,1,0,0,'text')`, id, asOf.Add(-time.Minute))
+		require.NoError(t, err)
+		_, err = tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_probe_attempts
+			(group_id,round_start,ordinal,planned_at,started_at,finished_at,status,account_id,output_tokens,duration_ms)
+			VALUES ($1,$2,1,$2,$2,$2::timestamptz+interval '1 second','success',$3,26,1000)`, id, asOf.Add(-time.Minute), account)
+		require.NoError(t, err)
+	}
+	addUsage := func(at time.Time) {
+		t.Helper()
+		_, err := tx.ExecContext(ctx, `INSERT INTO usage_logs (user_id,api_key_id,account_id,group_id,request_id,created_at,model,output_tokens,duration_ms,request_type,billing_mode)
+			VALUES ($1,$2,$3,$4,$5,$6,'text',80,2000,$7,'token')`, user, key, account, a, fmt.Sprintf("ref-%d", at.UnixNano()), at, service.RequestTypeStream)
+		require.NoError(t, err)
+	}
+	checkCards := func(window string, wantAverage *float64, wantRange *service.ChannelMonitorV2TPSRange) {
+		t.Helper()
+		f, err := service.NewChannelMonitorV2Service(repo).ParseFilter(window, nil, nil, nil)
+		require.NoError(t, err)
+		f.RestrictGroups, f.AllowedGroupIDs = true, ids
+		matrix, err := repo.GetMatrix(ctx, f, cfg, service.ChannelMonitorV2GroupByPlatformGroup, false)
+		require.NoError(t, err)
+		published := &service.ChannelMonitorV2GroupSummaries{}
+		require.NoError(t, repo.populateGroupSummaries(ctx, f, cfg, asOf, published))
+		assertValues := func(id int64, avg *float64, ref *service.ChannelMonitorV2TPSRange) {
+			t.Helper()
+			switch id {
+			case a:
+				require.Equal(t, wantAverage, avg)
+				require.Equal(t, wantRange, ref)
+			case b:
+				require.Nil(t, avg)
+				require.Nil(t, ref)
+			case c:
+				require.Nil(t, avg)
+				require.Equal(t, &secondRange, ref)
+			default:
+				t.Fatalf("unexpected group %d", id)
+			}
+		}
+		var ordinaryIDs, publishedIDs []int64
+		for _, item := range matrix.Items {
+			ordinaryIDs = append(ordinaryIDs, *item.GroupID)
+			assertValues(*item.GroupID, item.Metrics.AverageTPS, item.Metrics.TPSReferenceRange)
+		}
+		for _, item := range published.Items {
+			publishedIDs = append(publishedIDs, item.GroupID)
+			assertValues(item.GroupID, item.Metrics.AverageTPS, item.Metrics.TPSReferenceRange)
+		}
+		require.ElementsMatch(t, ids, ordinaryIDs)
+		require.ElementsMatch(t, ids, publishedIDs)
+	}
+
+	for _, window := range []string{"90m", "24h", "7d", "30d"} {
+		checkCards(window, nil, &firstRange)
+	}
+	real := 40.0
+	addUsage(asOf.Add(-3 * 24 * time.Hour))
+	checkCards("90m", nil, &firstRange)
+	checkCards("24h", nil, &firstRange)
+	checkCards("7d", &real, nil)
+	checkCards("30d", &real, nil)
+
+	// The first user request today can fail. It ends the zero-request state
+	// without inventing either a speed or a fallback from the successful probe.
+	_, err := tx.ExecContext(ctx, `INSERT INTO ops_error_logs (user_id,api_key_id,account_id,group_id,created_at,platform,model,error_phase,error_type,status_code)
+			VALUES ($1,$2,$3,$4,$5,'openai','text','upstream','upstream_error',502)`, user, key, account, a, asOf)
+	require.NoError(t, err)
+	checkCards("90m", nil, nil)
+	addUsage(asOf)
+	for _, window := range []string{"90m", "24h", "7d", "30d"} {
+		checkCards(window, &real, nil)
+	}
+
+	// Across Beijing midnight the same measured request remains in the short
+	// window, but the group's new day is idle. Only the short view changes.
+	midnight := asOf.Add(8 * time.Hour).Truncate(24 * time.Hour).Add(-8 * time.Hour)
+	_, err = tx.ExecContext(ctx, `INSERT INTO usage_logs
+		(user_id,api_key_id,account_id,group_id,created_at,request_id,model,output_tokens,duration_ms,request_type,billing_mode)
+		VALUES ($1,$2,$3,$4,$5,'reference-midnight','text',80,2000,$6,'token')`,
+		user, key, account, b, midnight.Add(-30*time.Minute), service.RequestTypeStream)
+	require.NoError(t, err)
+	cfg.TPSReferenceRanges[b] = firstRange
+	for _, stamp := range []time.Time{midnight.Add(-10 * time.Minute), midnight.Add(10 * time.Minute)} {
+		end := stamp.Truncate(5 * time.Minute).Add(5 * time.Minute)
+		f := service.ChannelMonitorV2Filter{Range: "90m", Start: end.Add(-90 * time.Minute), End: end, Bucket: 5 * time.Minute}
+		got, err := repo.loadGroupAverageTPS(ctx, f, cfg, []int64{b}, stamp)
+		require.NoError(t, err)
+		if stamp.Before(midnight) {
+			require.Equal(t, &real, got[b].average)
+			require.Nil(t, got[b].reference)
+		} else {
+			require.Nil(t, got[b].average)
+			require.Equal(t, &firstRange, got[b].reference)
+		}
+	}
 }

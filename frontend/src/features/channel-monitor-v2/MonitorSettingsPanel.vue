@@ -17,7 +17,7 @@
       <button
         type="button"
         class="btn btn-primary"
-        :disabled="saving || !dirty || !lowTrafficValid"
+        :disabled="saving || !dirty || !lowTrafficValid || !referenceRangesToSave"
         @click="save"
       >
         <Icon name="check" size="sm" />
@@ -172,6 +172,30 @@
             </label>
           </div>
           <p v-if="groups.length === 0" class="empty-state py-8 text-sm text-gray-400">{{ t('channelMonitorV2.settings.groupsEmpty') }}</p>
+        </div>
+      </div>
+
+      <div v-if="referenceGroups.length" class="card overflow-hidden !rounded-3xl !border-0 shadow-sm ring-1 ring-gray-900/5 dark:!bg-dark-800 dark:ring-dark-700">
+        <div class="card-header !py-3">
+          <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('channelMonitorV2.settings.tpsRanges') }}</h3>
+          <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">{{ t('channelMonitorV2.settings.tpsRangesHint') }}</p>
+        </div>
+        <div class="max-h-80 divide-y divide-gray-100 overflow-y-auto px-5 dark:divide-dark-700">
+          <div v-for="group in referenceGroups" :key="group.id" class="grid gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_9rem_9rem] sm:items-center" role="group" :aria-label="group.name">
+            <span class="min-w-0 break-words text-sm font-medium">{{ group.name }} <small class="text-gray-500">#{{ group.id }}</small></span>
+            <label v-for="bound in tpsBounds" :key="bound" class="min-w-0">
+              <span class="input-label">{{ t(bound === 'min' ? 'channelMonitorV2.settings.tpsRangeMin' : 'channelMonitorV2.settings.tpsRangeMax') }}</span>
+              <input
+                class="input" type="number" min="0" step="0.1" :name="`tps_${bound}_${group.id}`"
+                :value="referenceRange(group.id)?.[bound]" :disabled="saving"
+                :aria-invalid="invalidReferenceRange(group.id)" :aria-describedby="invalidReferenceRange(group.id) ? `tps-error-${group.id}` : undefined"
+                @input="editReferenceRange(group.id, bound, $event)"
+              />
+            </label>
+            <p v-if="invalidReferenceRange(group.id)" :id="`tps-error-${group.id}`" class="text-xs text-red-600 sm:col-span-3">
+              {{ t('channelMonitorV2.settings.tpsRangeInvalid') }}
+            </p>
+          </div>
         </div>
       </div>
 
@@ -394,6 +418,7 @@ import {
   MONITOR_ERROR_CATEGORIES,
   type MonitorConfig,
   type MonitorPublishedGroup,
+  type MonitorTPSReferenceRange,
 } from '@/api/channelMonitorV2'
 import { getAuthSessionID } from '@/api/authSession'
 import { adminAPI } from '@/api/admin'
@@ -406,6 +431,50 @@ const saving = ref(false)
 const draft = ref<MonitorConfig | null>(null)
 const original = ref<MonitorConfig | null>(null)
 const groups = ref<AdminGroup[]>([])
+const tpsBounds = ['min', 'max'] as const
+const referenceEdits = ref<Record<string, Partial<MonitorTPSReferenceRange>>>({})
+const referenceGroups = computed(() => groups.value.filter(group =>
+  group.status === 'active' || original.value?.tps_reference_ranges?.[group.id]
+))
+
+function referenceRange(id: number) {
+  return referenceEdits.value[id] ?? original.value?.tps_reference_ranges?.[id]
+}
+
+function validBound(value: number | undefined): value is number {
+  return value !== undefined && Number.isFinite(value) && value >= 0 &&
+    (Number.isInteger(value) || Number.isInteger(value * 10))
+}
+
+function validReferenceRange(range: Partial<MonitorTPSReferenceRange>): range is MonitorTPSReferenceRange {
+  return validBound(range.min) && validBound(range.max) && range.min <= range.max
+}
+
+function invalidReferenceRange(id: number) {
+  const range = referenceEdits.value[id]
+  return !!range && Object.keys(range).length > 0 && !validReferenceRange(range)
+}
+
+function editReferenceRange(id: number, bound: keyof MonitorTPSReferenceRange, event: Event) {
+  const input = event.target as HTMLInputElement
+  const range = { ...referenceRange(id) }
+  if (!input.value && !input.validity.badInput) delete range[bound]
+  else range[bound] = input.valueAsNumber
+
+  const saved = original.value?.tps_reference_ranges?.[id]
+  if (range.min === saved?.min && range.max === saved?.max) delete referenceEdits.value[id]
+  else referenceEdits.value[id] = range
+}
+
+const referenceRangesToSave = computed(() => {
+  const ranges = { ...original.value?.tps_reference_ranges }
+  for (const [id, range] of Object.entries(referenceEdits.value)) {
+    if (Object.keys(range).length === 0) delete ranges[id]
+    else if (validReferenceRange(range)) ranges[id] = range
+    else return null
+  }
+  return ranges
+})
 const monitoredGroups = computed(() => {
   const scope = draft.value?.group_ids
   if (!scope) return []
@@ -460,7 +529,9 @@ function addPlatform() {
   selectedPlatform.value = ''
 }
 
-const dirty = computed(() => (draft.value ? JSON.stringify(draft.value) !== JSON.stringify(original.value) : false))
+const dirty = computed(() => Object.keys(referenceEdits.value).length > 0 ||
+  (draft.value != null && JSON.stringify(draft.value) !== JSON.stringify(original.value))
+)
 const namedModelCount = computed(
   () => draft.value?.platforms.filter((p) => p.enabled).reduce((sum, p) => sum + p.models.length, 0) || 0
 )
@@ -678,6 +749,7 @@ async function load() {
     const normalized = normalizeConfig(value)
     draft.value = structuredClone(normalized)
     original.value = normalized
+    referenceEdits.value = {}
   } catch (error) {
     appStore.showError(extractApiErrorMessage(error, t('channelMonitorV2.settings.loadFailed')))
   } finally {
@@ -760,17 +832,20 @@ async function probeSavedGroup(groupID: number) {
 }
 
 async function save() {
-  if (!draft.value || saving.value || !lowTrafficValid.value) return
+  if (!draft.value || saving.value || !lowTrafficValid.value || !referenceRangesToSave.value) return
   saving.value = true
   try {
     const payload = normalizeConfig(draft.value)
     const policy = policyToSave.value
     if (policy) payload.low_traffic_display = policy
     else delete payload.low_traffic_display
+    if (Object.keys(referenceEdits.value).length) payload.tps_reference_ranges = referenceRangesToSave.value
+    else delete payload.tps_reference_ranges
     const value = await updateConfig(payload)
     const normalized = normalizeConfig(value)
     draft.value = structuredClone(normalized)
     original.value = normalized
+    referenceEdits.value = {}
     appStore.showSuccess(t('channelMonitorV2.settings.saveSuccess'))
   } catch (error) {
     appStore.showError(extractApiErrorMessage(error, t('channelMonitorV2.settings.saveFailed')))

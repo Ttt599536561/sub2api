@@ -78,6 +78,58 @@ beforeEach(() => {
 })
 
 describe('MonitorSettingsPanel platform configuration', () => {
+  it('saves a reference range without publishing, preserves other groups and clears both limits', async () => {
+    mocks.groups.mockResolvedValue([
+      { id: 42, name: 'Group A', status: 'active' },
+      { id: 43, name: 'Group B', status: 'active' },
+    ])
+    const wrapper = await panel({ ...config(), tps_reference_ranges: { '43': { min: 12, max: 15 } } })
+    expect(wrapper.find('[data-publish-group="42"]').exists()).toBe(false)
+    const min = wrapper.get('input[name=tps_min_42]')
+    const max = wrapper.get('input[name=tps_max_42]')
+    await min.setValue('0')
+    expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+    await max.setValue('4.5')
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig.mock.lastCall?.[0].tps_reference_ranges).toEqual({
+      '42': { min: 0, max: 4.5 }, '43': { min: 12, max: 15 },
+    })
+    await min.setValue('')
+    expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+    await max.setValue('')
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig.mock.lastCall?.[0].tps_reference_ranges).toEqual({ '43': { min: 12, max: 15 } })
+    await wrapper.get('input[name=tps_min_43]').setValue('')
+    await wrapper.get('input[name=tps_max_43]').setValue('')
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig.mock.lastCall?.[0].tps_reference_ranges).toEqual({})
+    wrapper.unmount()
+  })
+
+  it('validates edited bounds and omits untouched ranges when saving an older config', async () => {
+    mocks.groups.mockResolvedValue([{ id: 42, name: 'Group A', status: 'active' }])
+    const wrapper = await panel()
+    const min = wrapper.get('input[name=tps_min_42]')
+    const max = wrapper.get('input[name=tps_max_42]')
+    for (const [low, high] of [['20.01', '30'], ['20', '19.9'], ['-1', '30']]) {
+      await min.setValue(low)
+      await max.setValue(high)
+      expect(min.attributes('aria-invalid')).toBe('true')
+      expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+    }
+    await min.setValue('')
+    await max.setValue('')
+    expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+    await wrapper.findAll('button').find(item => item.text() === '5 min')!.trigger('click')
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig.mock.lastCall?.[0]).not.toHaveProperty('tps_reference_ranges')
+    wrapper.unmount()
+  })
+
   it('probes only the saved group and preserves the operation across duplicate clicks and uncertain results', async () => {
     mocks.groups.mockResolvedValue([{ id: 42, name: 'Group A', platform: 'custom-provider', status: 'active' }])
     localStorage.setItem('auth_session_id', 'probe-admin')

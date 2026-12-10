@@ -14,6 +14,7 @@ vi.mock('vue-i18n', async (importOriginal) => ({
     locale: { value: 'en' },
     t: (key: string, params?: Record<string, unknown>) => {
       const labels: Record<string, string> = {
+        averageTps: 'Average TPS', referenceTps: 'Reference TPS',
         cacheRate: 'Cache rate', availability: 'Availability', ttft: 'First token',
         recentBuckets: 'Recent {count} intervals', refreshIn: 'Refresh in {seconds}s',
         rateMultiplier: 'User rate {rate}×', rateHint: 'Base or user rate; excludes extra adjustments',
@@ -74,6 +75,28 @@ describe('MonitorCard', () => {
       }], pricing)
       await wrapper.setProps({ card: published })
       expect(wrapper.get('[data-metric="tps"] dd').text()).toBe(expected)
+    }
+  })
+
+  it('labels the server-selected reference range separately from measured averages in both modes', async () => {
+    const pricing = { groups: [], userRates: {}, ratesAvailable: false }
+    const reference = { tps_reference_range: { min: 0, max: 4.5 }, average_tps: null }
+    const [regular] = buildCards({ ...pricing, range: '90m', coverage, dimensionGroups: [],
+      rows: [row({ metrics: { ...zeroMetrics, ...reference }, buckets: [] })],
+    })
+    const [published] = buildPublishedCards([{ group_id: 7, platform: 'openai', name: 'Published', health: 'no-data',
+      metric_health: { availability: 'unknown', cache: 'unknown', ttft: 'unknown' }, buckets: [],
+      metrics: { cache_rate: null, availability: null, ttft_p50_ms: null, ...reference },
+    }], pricing)
+    const wrapper = mount(MonitorCard, { props: { card: regular, countdownSeconds: 60 } })
+    mounted.push(wrapper)
+    for (const card of [regular, published]) {
+      await wrapper.setProps({ card })
+      expect(wrapper.get('[data-metric="tps"] dt').text()).toBe('Reference TPS')
+      expect(wrapper.get('[data-metric="tps"] dd').text()).toBe('0–4.5 tok/s')
+      await wrapper.setProps({ card: { ...card, tpsReferenceRange: null, averageTps: 40 } })
+      expect(wrapper.get('[data-metric="tps"] dt').text()).toBe('Average TPS')
+      expect(wrapper.get('[data-metric="tps"] dd').text()).toBe('40.0 tok/s')
     }
   })
 

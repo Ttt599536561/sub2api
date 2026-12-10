@@ -18,7 +18,6 @@ const metricValues = computed(() => {
   return {
     cache: metrics?.cache_rate == null ? '—' : formatMonitorCacheRate(metrics.cache_rate, locale.value),
     availability: metrics?.availability == null ? '—' : formatMonitorPercent(metrics.availability, locale.value),
-    tps: props.card.averageTps == null ? '—' : props.card.averageTps.toFixed(1) + ' tok/s',
     ttft: metrics?.ttft_p50_ms == null ? '—' : formatMonitorMs(metrics.ttft_p50_ms),
   }
 })
@@ -57,8 +56,14 @@ function statusLabel(health: CardHealth) {
         <dd :aria-label="metricValues.ttft + ', ' + statusLabel(card.metricHealth.ttft)" :title="card.metrics && metricValues.ttft === '—' ? t('channelMonitorV2.cards.ttftUnavailable') : undefined">{{ metricValues.ttft }}</dd>
       </div>
       <div data-metric="tps">
-        <dt>{{ t('channelMonitorV2.cards.averageTps') }}</dt>
-        <dd>{{ metricValues.tps }}</dd>
+        <template v-if="card.tpsReferenceRange">
+          <dt>{{ t('channelMonitorV2.cards.referenceTps') }}</dt>
+          <dd class="monitor-card-tps-range">{{ card.tpsReferenceRange.min }}–{{ card.tpsReferenceRange.max }} tok/s</dd>
+        </template>
+        <template v-else>
+          <dt>{{ t('channelMonitorV2.cards.averageTps') }}</dt>
+          <dd>{{ card.averageTps == null ? '—' : card.averageTps.toFixed(1) + ' tok/s' }}</dd>
+        </template>
       </div>
     </dl>
 
@@ -93,6 +98,7 @@ function statusLabel(health: CardHealth) {
 .monitor-card-metrics > div { min-width: 0; border: 1px solid rgb(226 232 240 / .8); border-radius: .875rem; padding: .65rem .7rem; background: rgb(248 250 252 / .7); }
 .monitor-card-metrics dt { color: rgb(100 116 139); font-size: .625rem; line-height: 1.4; min-height: .875rem; }
 .monitor-card-metrics dd { margin: .4rem 0 0; color: rgb(100 116 139); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace; font-size: clamp(.75rem, 5.5cqw, 1.125rem); font-weight: 700; line-height: 1.35; letter-spacing: normal; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.monitor-card-metrics dd.monitor-card-tps-range { white-space: normal; overflow-wrap: anywhere; }
 .monitor-card-metrics [data-health="healthy"] dd { color: #059669; }
 .monitor-card-metrics [data-health="warning"] dd { color: #d97706; }
 .monitor-card-metrics [data-health="critical"] dd { color: #e11d48; }

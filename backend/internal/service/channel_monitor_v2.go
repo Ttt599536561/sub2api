@@ -37,6 +37,8 @@ type ChannelMonitorV2PlatformConfig struct {
 }
 
 type ChannelMonitorV2Config struct {
+	TPSReferenceRanges ChannelMonitorV2TPSReferenceRanges `json:"tps_reference_ranges,omitzero"`
+
 	LowTrafficDisplay      *ChannelMonitorV2LowTrafficConfig `json:"low_traffic_display,omitempty"`
 	Version                int                               `json:"version"`
 	Enabled                bool                              `json:"enabled"`
@@ -90,7 +92,9 @@ type ChannelMonitorV2Filter struct {
 }
 
 type ChannelMonitorV2Metric struct {
-	AverageTPS               *float64                `json:"average_tps"`
+	TPSReferenceRange *ChannelMonitorV2TPSRange `json:"tps_reference_range,omitempty"`
+	AverageTPS        *float64                  `json:"average_tps"`
+
 	SuccessRequests          int64                   `json:"success_requests"`
 	ErrorRequests            int64                   `json:"error_requests"`
 	RequestCount             int64                   `json:"request_count"`
@@ -628,6 +632,7 @@ func redactChannelMonitorV2PublicConfig(cfg *ChannelMonitorV2Config) {
 	}
 	cfg.GroupIDs = nil
 	cfg.LowTrafficDisplay = nil
+	cfg.TPSReferenceRanges = nil
 	cfg.IgnoredErrorCategories = nil
 	cfg.UpdatedBy = nil
 	for i := range cfg.Platforms {
@@ -806,6 +811,9 @@ func normalizeChannelMonitorV2ConfigFields(cfg *ChannelMonitorV2Config, validate
 	var monitored []int64
 	if validatePublicationScope {
 		monitored = cfg.GroupIDs
+	}
+	if err := cfg.TPSReferenceRanges.validate(); err != nil {
+		return err
 	}
 	return cfg.LowTrafficDisplay.validate(monitored)
 }

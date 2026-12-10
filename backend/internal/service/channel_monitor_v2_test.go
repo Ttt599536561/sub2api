@@ -521,6 +521,7 @@ func TestSnapshotRedactsPublicConfigPolicyFields(t *testing.T) {
 					{Platform: "openai", Enabled: true, Models: []string{"gpt-5"}},
 				},
 				GroupIDs:               []int64{1, 2},
+				TPSReferenceRanges:     ChannelMonitorV2TPSReferenceRanges{2: {Min: 20, Max: 30}},
 				IgnoredErrorCategories: []string{"timeout"},
 				UpdatedBy:              &updatedBy,
 			},
@@ -534,6 +535,8 @@ func TestSnapshotRedactsPublicConfigPolicyFields(t *testing.T) {
 	snap, err := svc.Snapshot(context.Background(), ChannelMonitorV2Filter{}, false)
 	require.NoError(t, err)
 	require.Empty(t, snap.Config.GroupIDs)
+	require.Nil(t, snap.Config.TPSReferenceRanges)
+	require.NotEmpty(t, repo.snap.Config.TPSReferenceRanges)
 	require.Empty(t, snap.Config.IgnoredErrorCategories)
 	require.Nil(t, snap.Config.UpdatedBy)
 	require.Empty(t, snap.Config.Platforms[0].Models)

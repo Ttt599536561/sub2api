@@ -102,8 +102,8 @@ func TestChannelMonitorV2LegacyScopeUpdateKeepsPublishedPolicyReadable(t *testin
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT to_jsonb(c) FROM channel_monitor_v2_config c WHERE id=1`).Scan(&original))
 	t.Cleanup(func() {
 		_, err := integrationDB.Exec(`UPDATE channel_monitor_v2_config AS c
-SET (version,enabled,refresh_interval_seconds,platforms,group_ids,ignored_error_categories,health_thresholds,updated_at,updated_by,low_traffic_display) =
-    (old.version,old.enabled,old.refresh_interval_seconds,old.platforms,old.group_ids,old.ignored_error_categories,old.health_thresholds,old.updated_at,old.updated_by,old.low_traffic_display)
+SET (version,enabled,refresh_interval_seconds,platforms,group_ids,ignored_error_categories,health_thresholds,updated_at,updated_by,low_traffic_display,tps_reference_ranges) =
+    (old.version,old.enabled,old.refresh_interval_seconds,old.platforms,old.group_ids,old.ignored_error_categories,old.health_thresholds,old.updated_at,old.updated_by,old.low_traffic_display,old.tps_reference_ranges)
 FROM jsonb_populate_record(NULL::channel_monitor_v2_config,$1::jsonb) AS old WHERE c.id=1`, string(original))
 		require.NoError(t, err)
 	})
@@ -124,6 +124,7 @@ FROM jsonb_populate_record(NULL::channel_monitor_v2_config,$1::jsonb) AS old WHE
 	cfg.Enabled = true
 	cfg.Platforms = []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}}
 	cfg.GroupIDs = []int64{published, retained}
+	cfg.TPSReferenceRanges = service.ChannelMonitorV2TPSReferenceRanges{retained: {Min: 15, Max: 25.5}}
 	cfg.LowTrafficDisplay = &service.ChannelMonitorV2LowTrafficConfig{
 		Enabled: true, MinimumRealRequests: 20,
 		PublishedGroups: []service.ChannelMonitorV2PublishedGroup{{GroupID: published, ProbesPerRound: 1, ProbeModel: "probe"}},
@@ -165,10 +166,12 @@ VALUES ($1,$2,$2::timestamptz + interval '1 minute',$3,20,1,853,420,'probe')`, p
 	legacy := *configured
 	legacy.GroupIDs = []int64{retained}
 	legacy.LowTrafficDisplay = nil
+	legacy.TPSReferenceRanges = nil
 	updated, err := repo.UpdateConfig(ctx, legacy, configured.Version)
 	require.NoError(t, err)
 	require.Equal(t, configured.Version+1, updated.Version)
 	require.Equal(t, configured.LowTrafficDisplay, updated.LowTrafficDisplay)
+	require.Equal(t, cfg.TPSReferenceRanges, updated.TPSReferenceRanges)
 	require.Equal(t, []int64{retained}, updated.GroupIDs)
 	_, err = repo.UpdateConfig(ctx, legacy, configured.Version)
 	require.ErrorIs(t, err, service.ErrChannelMonitorV2ConfigConflict)
@@ -180,6 +183,11 @@ VALUES ($1,$2,$2::timestamptz + interval '1 minute',$3,20,1,853,420,'probe')`, p
 	require.NoError(t, err)
 	require.Equal(t, "published", summary.Mode)
 	require.Empty(t, summary.Items, "stored policy cannot override the narrowed monitoring scope")
+	legacy.TPSReferenceRanges = service.ChannelMonitorV2TPSReferenceRanges{}
+	cleared, err := repo.UpdateConfig(ctx, legacy, updated.Version)
+	require.NoError(t, err)
+	require.NotNil(t, cleared.TPSReferenceRanges)
+	require.Empty(t, cleared.TPSReferenceRanges)
 }
 
 func TestChannelMonitorV2ReadSummaryRealClipsPartialRollupsToCoverage(t *testing.T) {

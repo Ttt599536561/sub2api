@@ -4,8 +4,14 @@ export type MonitorRange = '90m' | '24h' | '7d' | '30d'
 export type HealthState = 'unknown' | 'healthy' | 'warning' | 'critical'
 export type SummaryHealth = HealthState | 'no-data'
 
+export interface MonitorTPSReferenceRange {
+  min: number
+  max: number
+}
+
 export interface MonitorSummaryMetrics {
   average_tps?: number | null
+  tps_reference_range?: MonitorTPSReferenceRange | null
   cache_rate: number | null
   availability: number | null
   ttft_p50_ms: number | null
@@ -80,6 +86,7 @@ export interface LatencyMetric {
 
 export interface MonitorMetric {
   average_tps?: number | null
+  tps_reference_range?: MonitorTPSReferenceRange | null
   success_requests: number
   error_requests: number
   request_count: number
@@ -155,6 +162,7 @@ export interface MonitorConfig {
   platforms: Array<{ platform: string; enabled: boolean; models: string[] }>
   group_ids: number[]
   low_traffic_display?: MonitorLowTrafficDisplay | null
+  tps_reference_ranges?: Record<string, MonitorTPSReferenceRange>
   health_thresholds: {
     minimum_sample: number
     warning_error_rate: number

@@ -24,13 +24,13 @@ func NewChannelMonitorV2Repository(db *sql.DB) service.ChannelMonitorV2Repositor
 
 const channelMonitorV2ConfigColumns = `version, enabled, refresh_interval_seconds, platforms, group_ids,
     COALESCE(ignored_error_categories, '{}'), COALESCE(health_thresholds, '{}'::jsonb),
-    updated_at, updated_by, low_traffic_display`
+    updated_at, updated_by, low_traffic_display, tps_reference_ranges`
 
 func scanChannelMonitorV2Config(row *sql.Row) (*service.ChannelMonitorV2Config, error) {
 	var cfg service.ChannelMonitorV2Config
-	var platforms, thresholds, policy []byte
+	var platforms, thresholds, policy, tpsRanges []byte
 	err := row.Scan(&cfg.Version, &cfg.Enabled, &cfg.RefreshIntervalSeconds, &platforms, pq.Array(&cfg.GroupIDs),
-		pq.Array(&cfg.IgnoredErrorCategories), &thresholds, &cfg.UpdatedAt, &cfg.UpdatedBy, &policy)
+		pq.Array(&cfg.IgnoredErrorCategories), &thresholds, &cfg.UpdatedAt, &cfg.UpdatedBy, &policy, &tpsRanges)
 	if err != nil {
 		return nil, err
 	}
@@ -51,6 +51,9 @@ func scanChannelMonitorV2Config(row *sql.Row) (*service.ChannelMonitorV2Config, 
 		if err = json.Unmarshal(policy, &cfg.LowTrafficDisplay); err != nil {
 			return nil, fmt.Errorf("decode monitor display policy: %w", err)
 		}
+	}
+	if err := json.Unmarshal(tpsRanges, &cfg.TPSReferenceRanges); err != nil {
+		return nil, fmt.Errorf("decode monitor TPS reference ranges: %w", err)
 	}
 	if err := service.NormalizeChannelMonitorV2Config(&cfg); err != nil {
 		return nil, fmt.Errorf("normalize channel monitor config: %w", err)
@@ -96,13 +99,23 @@ func (r *channelMonitorV2Repository) UpdateConfig(ctx context.Context, cfg servi
 			}
 		}
 	}
+	// Preserve independently configured ranges when a legacy client omits them.
+	var tpsRanges any
+	if cfg.TPSReferenceRanges != nil {
+		encoded, err := json.Marshal(cfg.TPSReferenceRanges)
+		if err != nil {
+			return nil, err
+		}
+		tpsRanges = string(encoded)
+	}
 	updated, err := scanChannelMonitorV2Config(r.db.QueryRowContext(ctx, `
         UPDATE channel_monitor_v2_config SET version=version+1, enabled=$1, refresh_interval_seconds=$2,
           platforms=$3, group_ids=$4, ignored_error_categories=$5, health_thresholds=$6, updated_by=$7,
-          updated_at=NOW(), low_traffic_display=COALESCE($9::jsonb,low_traffic_display)
+          updated_at=NOW(), low_traffic_display=COALESCE($9::jsonb,low_traffic_display),
+          tps_reference_ranges=COALESCE($10::jsonb,tps_reference_ranges)
         WHERE id=1 AND version=$8 RETURNING `+channelMonitorV2ConfigColumns,
 		cfg.Enabled, cfg.RefreshIntervalSeconds, platforms, pq.Array(cfg.GroupIDs), pq.Array(cfg.IgnoredErrorCategories),
-		thresholds, cfg.UpdatedBy, expectedVersion, policy))
+		thresholds, cfg.UpdatedBy, expectedVersion, policy, tpsRanges))
 	if err == sql.ErrNoRows {
 		return nil, service.ErrChannelMonitorV2ConfigConflict
 	}
@@ -478,6 +491,7 @@ func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter servi
 		}
 		metrics := acc.total.metric(minutes, admin)
 		metrics.AverageTPS = averages[key.groupID].average
+		metrics.TPSReferenceRange = averages[key.groupID].reference
 		applyIgnoredErrors(&metrics, ignoredByDim[key])
 		row := service.ChannelMonitorV2MatrixRow{Platform: key.platform, GroupName: acc.groupName, Model: key.model, Metrics: metrics, Health: service.ChannelMonitorV2HealthForWithThresholds(metrics, cfg.HealthThresholds), Buckets: []service.ChannelMonitorV2TrendPoint{}}
 		if key.groupID > 0 {

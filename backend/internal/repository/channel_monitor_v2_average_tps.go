@@ -12,26 +12,26 @@ import (
 
 type channelMonitorV2GroupTPS struct {
 	average   *float64
+	reference *service.ChannelMonitorV2TPSRange
 	platforms []string
 }
 
-// All rates are sums of individual requests' speeds, rounded only after selecting
-// the preferred source. A single statement keeps the edge reads and totals in
-// one snapshot even as attempts finish or retention removes old usage logs.
+// Cards measure real user requests only. Use the retained hourly sums when the
+// whole bucket is visible and read raw usage only for a partial edge.
 var channelMonitorV2GroupTPSBucketsSQL = `
 WITH buckets AS MATERIALIZED (
 	SELECT h.*,
 		bucket_start >= $2 AND bucket_start + interval '1 hour' <= $3
-		AND max(latest_finish) OVER (PARTITION BY group_id, bucket_start, source) <= LEAST($3, $4) AS complete
+		AND max(latest_finish) OVER (PARTITION BY group_id, bucket_start) <= LEAST($3, $4) AS complete
 	FROM channel_monitor_v2_tps_1h h
-	WHERE group_id = ANY($1) AND bucket_start >= date_trunc('hour', $2::timestamptz, 'UTC')
+	WHERE source = 'usage' AND group_id = ANY($1) AND bucket_start >= date_trunc('hour', $2::timestamptz, 'UTC')
 		AND bucket_start < $3 AND bucket_start <= $4
 ), edges AS (
-	SELECT DISTINCT group_id, bucket_start, source FROM buckets WHERE NOT complete
+	SELECT DISTINCT group_id, bucket_start FROM buckets WHERE NOT complete
 ), samples AS (
-	SELECT group_id, account_id, model, source, rate_sum, sample_count FROM buckets WHERE complete
+	SELECT group_id, account_id, model, rate_sum, sample_count FROM buckets WHERE complete
 	UNION ALL
-	SELECT e.group_id, u.account_id, u.model, e.source, u.rate_sum, u.sample_count
+	SELECT e.group_id, u.account_id, u.model, u.rate_sum, u.sample_count
 	FROM edges e
 	CROSS JOIN LATERAL (
 		SELECT COALESCE(ul.account_id, 0) AS account_id, ` + channelMonitorV2ModelSQL + ` AS model,
@@ -41,26 +41,13 @@ WITH buckets AS MATERIALIZED (
 			AND ul.created_at < LEAST($3, e.bucket_start + interval '1 hour') AND ul.created_at <= $4
 			AND ` + usageOutputTPSEligibleSQL + `
 		GROUP BY 1, 2
-	) u WHERE e.source = 'usage'
-	UNION ALL
-	SELECT e.group_id, p.account_id, p.model, e.source, p.rate_sum, p.sample_count
-	FROM edges e
-	CROSS JOIN LATERAL (
-		SELECT COALESCE(a.account_id, 0) AS account_id, r.probe_model AS model,
-			sum(a.output_tokens * 1000.0 / NULLIF(a.duration_ms, 0)) AS rate_sum, count(*) AS sample_count
-		FROM channel_monitor_v2_probe_attempts a
-		JOIN channel_monitor_v2_display_rounds r USING (group_id, round_start)
-		WHERE a.group_id = e.group_id AND a.started_at >= GREATEST($2, e.bucket_start)
-			AND a.started_at < LEAST($3, e.bucket_start + interval '1 hour')
-			AND a.finished_at <= LEAST($3, $4) AND a.status = 'success' AND a.output_tokens > 0 AND a.duration_ms > 0
-		GROUP BY 1, 2
-	) p WHERE e.source = 'probe'
+	) u
 ), scoped AS (
 	SELECT s.*, ` + channelMonitorV2PlatformSQL + ` AS platform
 	FROM samples s JOIN groups g ON g.id = s.group_id
 	LEFT JOIN accounts a ON g.platform = 'composite' AND a.id = s.account_id
 )
-SELECT DISTINCT ON (group_id) group_id, round(sum(rate_sum) / sum(sample_count), 1),
+SELECT group_id, round(sum(rate_sum) / sum(sample_count), 1),
 	array_agg(DISTINCT platform ORDER BY platform)
 FROM scoped WHERE platform = ANY($5)`
 
@@ -72,6 +59,9 @@ func (r *channelMonitorV2Repository) loadGroupAverageTPS(ctx context.Context, f 
 	platforms := channelMonitorV2EnabledPlatforms(cfg)
 	if len(f.Platforms) != 0 {
 		platforms = intersectStrings(platforms, f.Platforms)
+	}
+	if len(platforms) == 0 {
+		return values, nil
 	}
 	args := []any{pq.Array(ids), f.Start, f.End, asOf, pq.Array(platforms)}
 	query := channelMonitorV2GroupTPSBucketsSQL
@@ -90,7 +80,7 @@ func (r *channelMonitorV2Repository) loadGroupAverageTPS(ctx context.Context, f 
 		query += ` AND (CASE WHEN ($6::jsonb -> platform) IS NULL OR ($6::jsonb -> platform) ? model
 			THEN model ELSE '` + service.ChannelMonitorV2OtherModel + `' END) = ANY($7)`
 	}
-	query += ` GROUP BY group_id, source ORDER BY group_id, (source = 'usage') DESC`
+	query += ` GROUP BY group_id`
 	rows, err := r.readDB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read channel monitor group average TPS: %w", err)
@@ -104,10 +94,40 @@ func (r *channelMonitorV2Repository) loadGroupAverageTPS(ctx context.Context, f 
 		}
 		values[id] = result
 	}
-	return values, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Only configured, visible groups need an activity check. A real request
+	// without a usable speed still counts as activity and suppresses the range.
+	longWindow := f.Range == "7d" || f.Range == "30d"
+	var configured []int64
+	for _, id := range ids {
+		_, hasRange := cfg.TPSReferenceRanges[id]
+		if hasRange && !(longWindow && values[id].average != nil) {
+			configured = append(configured, id)
+		}
+	}
+	if len(configured) == 0 {
+		return values, nil
+	}
+	active, err := r.hasChannelMonitorV2TPSActivity(ctx, configured, f, asOf)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range configured {
+		if active[id] {
+			continue
+		}
+		result := values[id]
+		reference := cfg.TPSReferenceRanges[id]
+		result.reference = &reference
+		result.average = nil
+		values[id] = result
+	}
+	return values, nil
 }
 
-// Dimension facts may lag behind a metered request or probe. Materialize
+// Dimension facts may lag behind a metered request. Materialize
 // the contributing provider rows even while a composite group has no facts.
 func (r *channelMonitorV2Repository) matrixGroupAverageTPS(ctx context.Context, f service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, groups map[int64]channelMonitorV2GroupInfo, accs map[channelMonitorV2MatrixKey]*channelMonitorV2MatrixAccumulator) (map[int64]channelMonitorV2GroupTPS, error) {
 	ids := make([]int64, 0, len(groups))
@@ -131,6 +151,12 @@ func (r *channelMonitorV2Repository) matrixGroupAverageTPS(ctx context.Context, 
 		group := groups[id]
 		if group.platform != service.PlatformComposite {
 			continue
+		}
+		// An entirely idle composite group has no contributing provider. Its
+		// unfiltered group card can still display the configured reference.
+		if result.reference != nil && !seen[id] && len(result.platforms) == 0 && len(f.Platforms) == 0 && len(f.Models) == 0 {
+			key := channelMonitorV2MatrixKey{groupID: id, platform: service.PlatformComposite}
+			accs[key] = &channelMonitorV2MatrixAccumulator{groupName: group.name, total: newMetricAccumulator()}
 		}
 		for _, platform := range result.platforms {
 			key := channelMonitorV2MatrixKey{groupID: id, platform: platform}
