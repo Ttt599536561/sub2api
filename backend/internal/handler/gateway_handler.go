@@ -282,8 +282,8 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		h.handleConcurrencyError(c, err, "user", streamStarted)
 		return
 	}
-	// 在请求结束或 Context 取消时确保释放槽位，避免客户端断开造成泄漏
-	userReleaseFunc = wrapReleaseOnDone(c.Request.Context(), userReleaseFunc)
+	// 保留槽位到上游转发结束，包括断连后的用量收尾。
+	userReleaseFunc = forwardSlotRelease(userReleaseFunc)
 	if userReleaseFunc != nil {
 		defer userReleaseFunc()
 	}
@@ -516,8 +516,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					reqLog.Warn("gateway.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				}
 			}
-			// 账号槽位/等待计数需要在超时或断开时安全回收
-			accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
+			// 切换账号前显式释放，异常退出由 defer 兜底。
+			accountReleaseFunc = forwardSlotRelease(accountReleaseFunc)
+			if accountReleaseFunc != nil {
+				defer accountReleaseFunc()
+			}
 
 			// 转发请求 - 根据账号平台分流
 			if err := revalidateGatewaySubscription(c, h.billingCacheService); err != nil {
@@ -988,8 +991,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					reqLog.Warn("gateway.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				}
 			}
-			// 账号槽位/等待计数需要在超时或断开时安全回收
-			accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
+			// 切换账号前显式释放，异常退出由 defer 兜底。
+			accountReleaseFunc = forwardSlotRelease(accountReleaseFunc)
+			if accountReleaseFunc != nil {
+				defer accountReleaseFunc()
+			}
 
 			// ===== 用户消息串行队列 START =====
 			var queueRelease func()

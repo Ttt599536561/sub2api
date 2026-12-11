@@ -233,8 +233,8 @@ type reviewCancelRefundDeductionRepository struct {
 	cancel context.CancelFunc
 }
 
-func (r *reviewCancelRefundDeductionRepository) DeductAvailableBalance(ctx context.Context, id int64, amount float64) (float64, error) {
-	deducted, err := r.postMergeRefundUserRepository.DeductAvailableBalance(ctx, id, amount)
+func (r *reviewCancelRefundDeductionRepository) AdjustBalance(ctx context.Context, id int64, delta float64) (BalanceChange, error) {
+	deducted, err := r.postMergeRefundUserRepository.AdjustBalance(ctx, id, delta)
 	if err == nil {
 		r.cancel()
 	}

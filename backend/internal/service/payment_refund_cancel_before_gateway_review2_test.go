@@ -17,8 +17,9 @@ type review2CanceledRefundDeductor struct {
 	deduct func(context.Context, int64, float64) (float64, error)
 }
 
-func (r *review2CanceledRefundDeductor) DeductAvailableBalance(ctx context.Context, id int64, amount float64) (float64, error) {
-	return r.deduct(ctx, id, amount)
+func (r *review2CanceledRefundDeductor) AdjustBalance(ctx context.Context, id int64, delta float64) (BalanceChange, error) {
+	_, err := r.deduct(ctx, id, -delta)
+	return BalanceChange{}, err
 }
 
 func TestReview2RefundCancellationBeforeGatewayRestoresOrder(t *testing.T) {

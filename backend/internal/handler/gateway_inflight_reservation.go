@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"math"
+	"strings"
 	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -18,6 +19,18 @@ type inflightReservationEstimator interface {
 // requestMaxOutputTokens 从请求体中提取输出 token 上限（兼容 Anthropic / OpenAI Chat / Responses / Gemini），
 // 单遍零拷贝遍历顶层键，保持 max_tokens → max_completion_tokens → max_output_tokens → generationConfig.maxOutputTokens → generation_config.max_output_tokens 优先级。
 func requestMaxOutputTokens(body []byte) int {
+	return readInflightTokenFields(body, nil)
+}
+
+// Read the post-policy effort and token limit in one pass. Don't retain the body
+// behind gjson's zero-copy view after the synchronous estimate.
+func readInflightTokenFields(body []byte, req *service.InflightEstimateRequest) int {
+	text := func(field gjson.Result) string {
+		if field.Type != gjson.String || len(strings.TrimSpace(field.Str)) > 64 {
+			return ""
+		}
+		return strings.Clone(strings.TrimSpace(field.Str))
+	}
 	if len(body) == 0 {
 		return 0
 	}
@@ -36,13 +49,31 @@ func requestMaxOutputTokens(body []byte) int {
 		return 0
 	}
 	root.ForEach(func(key, value gjson.Result) bool {
+		if req != nil {
+			switch key.Str {
+			case "reasoning":
+				if v := text(value.Get("effort")); v != "" {
+					req.ReasoningEffort = v
+					req.NestedReasoning = true
+				}
+				req.ReasoningMode = text(value.Get("mode"))
+			case "reasoning_effort":
+				if req.ReasoningEffort == "" {
+					req.ReasoningEffort = text(value)
+				}
+			case "output_config":
+				req.OutputEffort = text(value.Get("effort"))
+			case "thinking":
+				req.ThinkingType = text(value.Get("type"))
+			}
+		}
 		switch key.Str {
 		case "max_tokens":
 			if seen&maxTokensBit == 0 {
 				seen |= maxTokensBit
 				if value.Type == gjson.Number && value.Int() > 0 {
 					vals[0] = int(value.Int())
-					return false
+					return req != nil
 				}
 			}
 		case "max_completion_tokens":
@@ -78,7 +109,7 @@ func requestMaxOutputTokens(body []byte) int {
 				}
 			}
 		}
-		return seen != allMaxTokenBits
+		return req != nil || seen != allMaxTokenBits
 	})
 	for _, v := range vals {
 		if v > 0 {
@@ -90,13 +121,14 @@ func requestMaxOutputTokens(body []byte) int {
 
 // tokenInflightEstimate 文本类请求的估算输入。
 func tokenInflightEstimate(model string, body []byte) service.InflightEstimateRequest {
-	return service.InflightEstimateRequest{
+	req := service.InflightEstimateRequest{
 		Model:                    model,
 		BodyBytes:                len(body),
-		MaxTokens:                requestMaxOutputTokens(body),
 		Kind:                     service.InflightEstimateToken,
 		OpenAICompactionFallback: service.HasCompactionTriggerInInput(body),
 	}
+	req.MaxTokens = readInflightTokenFields(body, &req)
+	return req
 }
 
 // Only HTTP Responses uses the image-only model bridge inspected by the estimator.

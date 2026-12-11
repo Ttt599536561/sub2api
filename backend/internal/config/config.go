@@ -1065,6 +1065,8 @@ type GatewayConfig struct {
 	// 等待上游响应头的超时时间（秒），0表示无超时
 	// 注意：这不影响流式数据传输，只控制等待响应头的时间
 	ResponseHeaderTimeout int `mapstructure:"response_header_timeout"`
+	// Optional HTTP transport diagnostics. Zero disables tracing.
+	UpstreamTimingSamplePercent int `mapstructure:"upstream_timing_sample_percent"`
 	// OpenAIResponseHeaderTimeout: OpenAI/Codex 上游等待响应头的超时时间（秒），0表示无超时
 	// OpenAI/Codex 请求可能在上游排队较久；默认不使用通用响应头超时截断。
 	OpenAIResponseHeaderTimeout         int  `mapstructure:"openai_response_header_timeout"`
@@ -2555,6 +2557,7 @@ func setDefaults() {
 	// Gateway
 	viper.SetDefault("gateway.upstream_gzip_request_hosts", []string{})
 	viper.SetDefault("gateway.response_header_timeout", 600) // 600秒(10分钟)等待上游响应头，LLM高负载时可能排队较久
+	viper.SetDefault("gateway.upstream_timing_sample_percent", 0)
 	viper.SetDefault("gateway.openai_response_header_timeout", 0)
 	viper.SetDefault("gateway.disable_openai_transport_error_cooldown", false)
 	viper.SetDefault("gateway.grok_response_header_timeout", 120)
@@ -3522,6 +3525,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.ResponseHeaderTimeout < 0 {
 		return fmt.Errorf("gateway.response_header_timeout must be non-negative")
+	}
+	if c.Gateway.UpstreamTimingSamplePercent < 0 || c.Gateway.UpstreamTimingSamplePercent > 100 {
+		return fmt.Errorf("gateway.upstream_timing_sample_percent must be between 0 and 100")
 	}
 	if c.Gateway.OpenAIResponseHeaderTimeout < 0 {
 		return fmt.Errorf("gateway.openai_response_header_timeout must be non-negative")

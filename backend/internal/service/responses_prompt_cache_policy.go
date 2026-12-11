@@ -52,7 +52,11 @@ func (s *OpenAIGatewayService) captureResponsesPromptCachePolicy(ctx context.Con
 		return ctx
 	}
 	policy := responsesPromptCachePolicy{groupID: *key.GroupID, apiKeyID: key.ID}
-	if s != nil && s.responsesPromptCacheReader != nil {
+	// Authentication already joined this group on the primary. A WS frame,
+	// a changed binding or an unauthenticated internal request needs its own read.
+	if !frame && policy.groupID > 0 && key.authResponsesCacheGroupID == policy.groupID {
+		policy.enabled = key.authResponsesCacheEnabled
+	} else if s != nil && s.responsesPromptCacheReader != nil {
 		var err error
 		policy.enabled, err = s.responsesPromptCacheReader.GetResponsesPromptCacheKeyEnabled(ctx, policy.groupID)
 		if err != nil {

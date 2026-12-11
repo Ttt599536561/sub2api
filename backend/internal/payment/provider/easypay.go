@@ -534,9 +534,15 @@ func (e *EasyPay) Refund(ctx context.Context, req payment.RefundRequest) (*payme
 	for i, attempt := range attempts {
 		body, status, err := e.postRaw(ctx, e.apiBase()+"/api.php?act=refund", attempt.params)
 		if err != nil {
-			return nil, fmt.Errorf("easypay refund request: %w", err)
+			return &payment.RefundResponse{RefundID: attempt.refundID, Status: payment.ProviderStatusPending}, fmt.Errorf("easypay refund request: %w", err)
 		}
 		if err := parseEasyPayRefundResponse(status, body, successCode); err != nil {
+			// Only a parsed business rejection can justify releasing funds or
+			// trying a different identifier. A proxy error page cannot.
+			var rejected *easyPayRefundRejection
+			if !errors.As(err, &rejected) {
+				return &payment.RefundResponse{RefundID: attempt.refundID, Status: payment.ProviderStatusPending}, err
+			}
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -593,6 +599,8 @@ func isEasyPayRefundOrderNotFound(err error) bool {
 		strings.Contains(lower, "not exist")
 }
 
+type easyPayRefundRejection struct{ error }
+
 func parseEasyPayRefundResponse(status int, body []byte, successCode int) error {
 	summary := summarizeEasyPayResponse(body)
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
@@ -618,11 +626,14 @@ func parseEasyPayRefundResponse(status int, body []byte, successCode int) error 
 		return fmt.Errorf("easypay refund non-JSON response (HTTP %d): %s", status, summary)
 	}
 	if !easyPayResponseCodeIsSuccess(resp.Code, successCode) {
+		if _, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(resp.Code))); err != nil {
+			return fmt.Errorf("easypay refund missing or invalid response code (HTTP %d)", status)
+		}
 		msg := strings.TrimSpace(resp.Msg)
 		if msg == "" {
 			msg = summary
 		}
-		return fmt.Errorf("easypay refund failed (HTTP %d): %s", status, msg)
+		return &easyPayRefundRejection{fmt.Errorf("easypay refund failed (HTTP %d): %s", status, msg)}
 	}
 	return nil
 }

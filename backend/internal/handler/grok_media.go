@@ -273,7 +273,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		// Own an eagerly acquired slot before any rejection or eligibility probe.
 		// Forwarding takes over the same once-only release after admission.
 		if selection != nil && selection.Acquired {
-			selection.ReleaseFunc = wrapReleaseOnDone(requestCtx, selection.ReleaseFunc)
+			selection.ReleaseFunc = forwardSlotRelease(selection.ReleaseFunc)
 			accountReleaseFunc = selection.ReleaseFunc
 		}
 		if err != nil {
@@ -346,7 +346,15 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 
 		account := selection.Account
 		if endpoint.IsGenerationRequest() && !endpoint.IsSeedance() {
-			eligible, eligibilityReason, eligibilityErr := h.ensureGrokMediaAccountEligibility(requestCtx, account)
+			eligible, eligibilityReason, eligibilityErr := func() (bool, string, error) {
+				// A canceled eligibility probe has no generation to drain. Stop
+				// the callback before handing the slot to the actual forward.
+				if accountReleaseFunc != nil {
+					stop := context.AfterFunc(requestCtx, accountReleaseFunc)
+					defer stop()
+				}
+				return h.ensureGrokMediaAccountEligibility(requestCtx, account)
+			}()
 			if !eligible {
 				releaseAccount()
 				mediaEligibilityRejected = true

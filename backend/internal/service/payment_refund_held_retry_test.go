@@ -23,6 +23,11 @@ type heldRetryUserRepository struct {
 	returns    int
 }
 
+func (r *heldRetryUserRepository) AdjustBalance(ctx context.Context, id int64, delta float64) (BalanceChange, error) {
+	r.deductions++
+	return r.postMergeRefundUserRepository.AdjustBalance(ctx, id, delta)
+}
+
 func (r *heldRetryUserRepository) DeductAvailableBalance(ctx context.Context, id int64, amount float64) (float64, error) {
 	r.deductions++
 	return r.postMergeRefundUserRepository.DeductAvailableBalance(ctx, id, amount)

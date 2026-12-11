@@ -207,6 +207,9 @@ type RefundQueryRequest struct {
 type RefundResponse struct {
 	RefundID string
 	Status   string // "success", "pending", "failed"
+	// RequestID preserves a client-generated reference when the gateway
+	// has not returned a queryable refund ID.
+	RequestID string
 }
 
 // InstanceSelection holds the selected provider instance and its decrypted config.

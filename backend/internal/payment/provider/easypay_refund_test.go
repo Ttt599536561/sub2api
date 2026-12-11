@@ -209,6 +209,10 @@ func TestEasyPayRefundSuccessCode(t *testing.T) {
 						if err != nil || resp == nil || resp.Status != payment.ProviderStatusSuccess {
 							t.Fatalf("Refund() = %+v, %v; want success", resp, err)
 						}
+					} else if code == "1.5" || code == "0.5" || code == "null" || code == "false" || code == `""` {
+						if err == nil || resp == nil || resp.Status != payment.ProviderStatusPending {
+							t.Fatalf("Refund() = %+v, %v; invalid reply must stay pending", resp, err)
+						}
 					} else if err == nil || resp != nil {
 						t.Fatalf("Refund() = %+v, %v; want rejection", resp, err)
 					}

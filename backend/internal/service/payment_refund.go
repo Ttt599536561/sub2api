@@ -375,9 +375,19 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 	// accepted after this plan was prepared.
 	p.Order = current
 	if !p.deductionHeld && p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0 {
-		deducted, err := s.deductAvailableBalance(ctx, p.Order.UserID, p.BalanceToDeduct)
+		// Preparation only observed a snapshot. A concurrent spend must not
+		// turn an ordinary refund into a partial deduction plus full cash back.
+		deducted := p.BalanceToDeduct
+		if p.Force {
+			deducted, err = s.deductAvailableBalance(ctx, p.Order.UserID, deducted)
+		} else {
+			_, err = s.userRepo.AdjustBalance(ctx, p.Order.UserID, -deducted)
+		}
 		if err != nil {
 			s.restoreStatus(ctx, p)
+			if !p.Force && errors.Is(err, ErrBalanceNegative) {
+				return &RefundResult{Warning: "user balance is insufficient for deduction, use force", RequireForce: true}, nil
+			}
 			return nil, fmt.Errorf("deduction: %w", err)
 		}
 		p.BalanceToDeduct = deducted
@@ -411,11 +421,6 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 }
 
 func (s *PaymentService) gwRefund(ctx context.Context, p *RefundPlan) (*payment.RefundResponse, error) {
-	if p.Order.PaymentTradeNo == "" {
-		s.writeAuditLog(ctx, p.Order.ID, "REFUND_NO_TRADE_NO", "admin", map[string]any{"detail": "skipped"})
-		return &payment.RefundResponse{Status: payment.ProviderStatusSuccess}, nil
-	}
-
 	// Use the exact provider instance that created this order, not a random one
 	// from the registry. Each instance has its own merchant credentials.
 	prov, err := s.getRefundProvider(ctx, p.Order)
@@ -428,10 +433,27 @@ func (s *PaymentService) gwRefund(ctx context.Context, p *RefundPlan) (*payment.
 		})
 		return nil, err
 	}
+	// Redirect checkouts can complete with only the merchant order number.
+	// Never manufacture a successful refund for a missing gateway reference.
+	tradeNo, orderID := strings.TrimSpace(p.Order.PaymentTradeNo), strings.TrimSpace(p.Order.OutTradeNo)
+	switch prov.ProviderKey() {
+	case payment.TypeAlipay, payment.TypeWxpay:
+		if orderID == "" {
+			return nil, errors.New("refund requires a merchant order number")
+		}
+	case payment.TypeEasyPay:
+		if orderID == "" && tradeNo == "" {
+			return nil, errors.New("refund requires a merchant or gateway order number")
+		}
+	default:
+		if tradeNo == "" {
+			return nil, errors.New("refund requires a gateway transaction number")
+		}
+	}
 	finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
 	resp, err := prov.Refund(ctx, payment.RefundRequest{
-		TradeNo: p.Order.PaymentTradeNo,
-		OrderID: p.Order.OutTradeNo,
+		TradeNo: tradeNo,
+		OrderID: orderID,
 		Amount:  formatGatewayRefundAmount(p.GatewayAmount, p.Order),
 		Reason:  p.Reason,
 	})
@@ -508,6 +530,11 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 		// The gateway outcome is already known. Only local compensation and
 		// its audit need retrying; do not send or query another gateway request.
 		return s.finalizeRefundFailure(ctx, s.refundFailurePlan(o, pendingDetail), errors.New(pendingDetail.GatewayFailure), true)
+	}
+	if pendingDetail.GatewayRequestID != "" && pendingDetail.RefundID == "" {
+		// A client idempotency key is not a provider refund ID. Looking up
+		// the latest refund on the same payment could settle another attempt.
+		return nil, infraerrors.Conflict("REFUND_MANUAL_VERIFICATION_REQUIRED", "gateway refund ID is unavailable; verify the recorded refund request with the provider")
 	}
 
 	prov, err := s.getRefundProvider(ctx, o)
@@ -854,6 +881,7 @@ type refundPendingAuditDetail struct {
 	GatewayFailure                     string                        `json:"gatewayFailure,omitempty"`
 	DeductBalance                      *bool                         `json:"deductBalance,omitempty"`
 	RefundID                           string                        `json:"refundID"`
+	GatewayRequestID                   string                        `json:"gatewayRequestID,omitempty"`
 	RefundAmount                       float64                       `json:"refundAmount"`
 	Reason                             string                        `json:"reason"`
 	Force                              bool                          `json:"force"`
@@ -1258,6 +1286,9 @@ func (s *PaymentService) preserveConfirmedRefund(ctx context.Context, p *RefundP
 func (s *PaymentService) markRefundPending(ctx context.Context, p *RefundPlan, resp *payment.RefundResponse) (_ *RefundResult, err error) {
 	detail := refundHeldAuditDetail(p)
 	detail.RefundID = refundResponseID(resp)
+	if resp != nil {
+		detail.GatewayRequestID = strings.TrimSpace(resp.RequestID)
+	}
 	result, err := s.saveRefundPending(ctx, p, detail)
 	if err == nil {
 		return result, nil
@@ -1318,7 +1349,11 @@ func (s *PaymentService) saveRefundPending(ctx context.Context, p *RefundPlan, p
 	if err = tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit mark refund pending: %w", err)
 	}
-	return &RefundResult{Success: false, Warning: "gateway refund is pending confirmation"}, nil
+	warning := "gateway refund is pending confirmation"
+	if pendingDetail.GatewayRequestID != "" && pendingDetail.RefundID == "" {
+		warning = "gateway refund is pending confirmation; verify the recorded refund request with the provider"
+	}
+	return &RefundResult{Success: false, Warning: warning}, nil
 }
 
 func refundResponseID(resp *payment.RefundResponse) string {
@@ -1500,10 +1535,9 @@ func (s *PaymentService) restoreStatus(ctx context.Context, p *RefundPlan) {
 	// call. Releasing that claim must survive cancellation and stay bounded.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	rs := OrderStatusCompleted
-	if p.Order.Status == OrderStatusRefundRequested {
-		rs = OrderStatusRefundRequested
-	}
+	// ExecuteRefund records the exact state claimed, including a retry
+	// from REFUND_FAILED. No gateway request was submitted on this path.
+	rs := p.Order.Status
 	updated, err := s.entClient.PaymentOrder.Update().Where(
 		paymentorder.IDEQ(p.OrderID), paymentorder.StatusEQ(OrderStatusRefunding),
 	).SetStatus(rs).Save(ctx)

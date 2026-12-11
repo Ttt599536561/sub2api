@@ -70,6 +70,26 @@ func TestUserKeyFastFailedReadDoesNotAuthorizeOrPoisonConnection(t *testing.T) {
 	}
 }
 
+func TestUserKeyFastStrictReadValidatesStoredRules(t *testing.T) {
+	repo := &recoveringKeyFastSettings{}
+	svc := NewSettingService(repo, nil)
+	for _, raw := range []string{
+		" null ",
+		`{"rules":[{"scope":"all","action":"bad"}]}`,
+		`{"rules":[{"scope":"wrong","action":"filter"}]}`,
+		`{"rules":[{"scope":"all","action":"pass","fallback_action":"oops"}]}`,
+	} {
+		repo.values = map[string]string{SettingKeyOpenAIFastPolicySettings: raw}
+		policy, err := svc.readOpenAIFastPolicySettings(t.Context(), true)
+		require.Error(t, err, raw)
+		require.Nil(t, policy)
+	}
+	repo.values[SettingKeyOpenAIFastPolicySettings] = `{"rules":[]}`
+	policy, err := svc.readOpenAIFastPolicySettings(t.Context(), true)
+	require.NoError(t, err)
+	require.Empty(t, policy.Rules)
+}
+
 func TestUserKeyFastAuditMatchesLedger(t *testing.T) {
 	var buf bytes.Buffer
 	previous := slog.Default()

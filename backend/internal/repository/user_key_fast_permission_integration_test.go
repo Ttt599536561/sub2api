@@ -66,9 +66,13 @@ func TestUserKeyFastPermission_Repository(t *testing.T) {
 	p1, err := keys.GetAPIKeyFastPolicy(ctx, k1.ID)
 	require.NoError(t, err)
 	require.True(t, p1.AllowUserKeyFast && p1.UserFastEnabled)
+	require.False(t, p1.ResponsesPromptCacheKeyEnabled)
+	_, err = integrationDB.ExecContext(ctx, "UPDATE groups SET responses_prompt_cache_key_enabled=true WHERE id=$1", group.ID)
+	require.NoError(t, err)
 	p2, err := keys.GetAPIKeyFastPolicy(ctx, k2.ID)
 	require.NoError(t, err)
 	require.True(t, p2.AllowUserKeyFast)
+	require.True(t, p2.ResponsesPromptCacheKeyEnabled)
 	require.False(t, p2.UserFastEnabled)
 
 	// A revoke holding the group row lock must win against an in-flight

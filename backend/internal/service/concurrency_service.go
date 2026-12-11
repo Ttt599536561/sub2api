@@ -51,8 +51,28 @@ type ConcurrencyCache interface {
 	CleanupExpiredAccountSlots(ctx context.Context, accountID int64) error
 	CleanupExpiredAccountSlotKeys(ctx context.Context) error
 
-	// 启动时清理旧进程遗留槽位与等待计数
+	// 启动时回收已过期的槽位，不得假设其他进程已经退出
 	CleanupStaleProcessSlots(ctx context.Context, activeRequestPrefix string) error
+}
+
+// RequestSlotKind identifies one dimension of a request's concurrency usage.
+type RequestSlotKind uint8
+
+const (
+	RequestSlotRefreshInterval = 20 * time.Second
+	RequestSlotRecoveryWindow  = 3 * RequestSlotRefreshInterval
+)
+
+const (
+	RequestSlotAccount RequestSlotKind = iota
+	RequestSlotUser
+	RequestSlotAPIKey
+)
+
+// RequestSlotLeaseCache supports renewable slots. A queue context can be
+// cancelled as soon as admission succeeds. ReleaseFunc owns the actual lifetime.
+type RequestSlotLeaseCache interface {
+	AcquireRequestSlot(ctx context.Context, kind RequestSlotKind, id int64, limit int, requestID string) (*AcquireResult, error)
 }
 
 type APIKeyConcurrencyCache interface {
@@ -351,6 +371,9 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 	// Generate unique request ID for this slot
 	requestID := generateRequestID()
 
+	if leases, ok := s.cache.(RequestSlotLeaseCache); ok {
+		return leases.AcquireRequestSlot(ctx, RequestSlotAccount, accountID, maxConcurrency, requestID)
+	}
 	acquired, err := s.cache.AcquireAccountSlot(ctx, accountID, maxConcurrency, requestID)
 	if err != nil {
 		return nil, err
@@ -390,6 +413,9 @@ func (s *ConcurrencyService) AcquireUserSlot(ctx context.Context, userID int64, 
 	// Generate unique request ID for this slot
 	requestID := generateRequestID()
 
+	if leases, ok := s.cache.(RequestSlotLeaseCache); ok {
+		return leases.AcquireRequestSlot(ctx, RequestSlotUser, userID, maxConcurrency, requestID)
+	}
 	acquired, err := s.cache.AcquireUserSlot(ctx, userID, maxConcurrency, requestID)
 	if err != nil {
 		return nil, err
@@ -432,6 +458,15 @@ func (s *ConcurrencyService) TrackAPIKeySlot(ctx context.Context, apiKeyID int64
 		baseCtx = context.WithoutCancel(ctx)
 	}
 	trackCtx, cancel := context.WithTimeout(baseCtx, apiKeySlotTrackTimeout)
+	if leases, ok := cache.(RequestSlotLeaseCache); ok {
+		result, err := leases.AcquireRequestSlot(trackCtx, RequestSlotAPIKey, apiKeyID, 0, requestID)
+		cancel()
+		if err != nil || result == nil || !result.Acquired || result.ReleaseFunc == nil {
+			logger.LegacyPrintf("service.concurrency", "Warning: failed to track api key lease for %d: %v", apiKeyID, err)
+			return func() {}
+		}
+		return result.ReleaseFunc
+	}
 	err := cache.TrackAPIKeySlot(trackCtx, apiKeyID, requestID)
 	cancel()
 	if err != nil {

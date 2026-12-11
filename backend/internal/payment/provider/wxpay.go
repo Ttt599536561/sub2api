@@ -3,6 +3,7 @@ package provider
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -479,10 +480,20 @@ func (w *Wxpay) Refund(ctx context.Context, req payment.RefundRequest) (*payment
 		Amount:      &refunddomestic.AmountReq{Refund: core.Int64(rf), Total: core.Int64(tf), Currency: &cur},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("wxpay refund: %w", err)
+		wrapped := fmt.Errorf("wxpay refund: %w", err)
+		var apiErr *core.APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 {
+			switch apiErr.Code {
+			case "PARAM_ERROR", "INVALID_REQUEST", "NOT_ENOUGH", "ORDER_NOT_EXIST", "SIGN_ERROR", "NO_AUTH":
+				return nil, wrapped
+			}
+		}
+		// A transport error after Create does not prove rejection. The
+		// deterministic out_refund_no can be queried even without a reply.
+		return &payment.RefundResponse{RefundID: outRefundNo, Status: payment.ProviderStatusPending}, wrapped
 	}
 	st := payment.ProviderStatusPending
-	if res.Status != nil && *res.Status == refunddomestic.STATUS_SUCCESS {
+	if res != nil && res.Status != nil && *res.Status == refunddomestic.STATUS_SUCCESS {
 		st = payment.ProviderStatusSuccess
 	}
 	return &payment.RefundResponse{RefundID: outRefundNo, Status: st}, nil

@@ -416,6 +416,13 @@ type InflightEstimateRequest struct {
 	BodyBytes int
 	MaxTokens int
 	Kind      InflightEstimateKind
+	// Reasoning fields are captured after ingress rewriting and before any
+	// account-specific conversion. Do not substitute the client's audit value.
+	ReasoningEffort string
+	NestedReasoning bool
+	ReasoningMode   string
+	OutputEffort    string
+	ThinkingType    string
 	// SkipForcedServiceTier retains standard token estimates for dedicated non-generation endpoints.
 	SkipForcedServiceTier bool
 	// OpenAIHTTPResponses distinguishes HTTP body transformations from WS and Chat routes.
@@ -776,7 +783,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		costRequest := TokenCostRequest{
 			Ctx: ctx, Model: model,
 			Tokens:         UsageTokens{InputTokens: inputTokens, OutputTokens: outputTokens},
-			RateMultiplier: textRate, PricingAt: pricingAt,
+			RateMultiplier: textRate, PricingAt: pricingAt, ReasoningEffort: req.ReasoningEffort,
 			Resolver: d.resolver, Resolved: resolved,
 		}
 		if apiKey != nil {
@@ -845,6 +852,9 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 				rate = imageRate
 			}
 			cost = maxPerRequestPrice(resolved) * float64(units) * rate
+			if req.Kind == InflightEstimateToken && resolved.channelPricing != nil {
+				cost *= reasoningEffortBillingMultiplier(req.ReasoningEffort, resolved.channelPricing.ReasoningEffortMultipliers)
+			}
 			if forceGroupUltrafast && resolved.Mode == BillingModePerRequest {
 				cost *= 8
 			}
@@ -1026,15 +1036,19 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		searchCost = d.searchCost(key, req.SearchCalls, textRate)
 		req.SearchCalls = 0
 	}
-	cache := make(map[string]inflightPoolQuote)
+	type quoteKey struct{ model, effort string }
+	cache := make(map[quoteKey]inflightPoolQuote)
 	forceGroupUltrafast := inflightForceGroupUltrafast(ctx, key, req)
-	quoteModel := func(model string) inflightPoolQuote {
-		if q, ok := cache[model]; ok {
+	quoteModel := func(model, effort string) inflightPoolQuote {
+		id := quoteKey{model, effort}
+		if q, ok := cache[id]; ok {
 			return q
 		}
-		cost, priced := d.estimateOne(ctx, key, model, req, textRate, imageRate, forceGroupUltrafast)
+		routeReq := req
+		routeReq.ReasoningEffort = effort
+		cost, priced := d.estimateOne(ctx, key, model, routeReq, textRate, imageRate, forceGroupUltrafast)
 		q := inflightPoolQuote{cost: cost + searchCost, priced: priced, eligible: true}
-		cache[model] = q
+		cache[id] = q
 		return q
 	}
 	pool := len(CompositeCandidatePlatformsFromContext(ctx)) > 0
@@ -1047,7 +1061,8 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 	}
 	keyFast := platform == PlatformOpenAI && req.Kind == InflightEstimateToken && !req.SkipForcedServiceTier && key.IsUserFastEnabled()
 	quoteRoute := func(model string, account *Account, wireModel string, flatImage bool) inflightPoolQuote {
-		q := quoteModel(model)
+		effort := req.forwardedEffort(selectionCtx, key, account, endpoint, platform, mapping.MappedModel, wireModel)
+		q := quoteModel(model, effort)
 		if flatImage {
 			cost, confirmed := d.flatImageEstimate(ctx, key, model, max(1, req.Units), imageRate)
 			// A Spark host can strip the image tool and settle as text. When
@@ -1067,17 +1082,22 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		}
 		return q
 	}
+	// Even when the public price is fixed, the account can change the
+	// billable effort (for example, max becomes xhigh on some wire models).
+	fixedPricing := resolvePrice(fixed)
+	fixedEffort := req.Kind == InflightEstimateToken && !req.SkipForcedServiceTier &&
+		fixedPricing != nil && fixedPricing.channelPricing != nil && len(fixedPricing.channelPricing.ReasoningEffortMultipliers) > 0
 	ordinaryMessages := d.openAI != nil && endpoint == CompositeRouteEndpointMessages && (key.Group == nil || key.Group.Platform != PlatformComposite)
 	if fixed != "" && ordinaryMessages {
 		// A configured source can fix the ordinary group's charge even at
 		// catalog pricing. Hosted providers may still discard a Claude alias.
 		allowed := d.openAI.filterCNProviderBillingModelCandidates(ctx, &Account{Platform: platform}, key, []string{fixed})
-		if len(allowed) == 0 || !quoteModel(fixed).priced {
+		if len(allowed) == 0 || !quoteModel(fixed, "").priced {
 			fixed = ""
-		} else if d.snapshot == nil && !keyFast {
-			return quoteModel(fixed)
+		} else if d.snapshot == nil && !keyFast && !fixedEffort {
+			return quoteRoute(fixed, nil, mapping.MappedModel, false)
 		}
-	} else if fixed != "" && !compositeAliasHasExplicitChannelPrice(resolvePrice(fixed), fixed) {
+	} else if fixed != "" && !compositeAliasHasExplicitChannelPrice(fixedPricing, fixed) {
 		fixed = ""
 	}
 	if d.openAI != nil {
@@ -1087,7 +1107,7 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 	}
 	var accounts []Account
 	var err error
-	hasRepository := (ordinaryMessages || keyFast) && d.openAI != nil && d.openAI.accountRepo != nil
+	hasRepository := (ordinaryMessages || keyFast || fixedEffort) && d.openAI != nil && d.openAI.accountRepo != nil
 	if d.snapshot != nil {
 		// The generic pool forces single-platform buckets. A pinned native
 		// route may also select a mixed-scheduling Antigravity account.
@@ -1149,8 +1169,8 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 				continue
 			}
 		}
-		if fixed != "" && !keyFast {
-			return quoteModel(fixed)
+		if fixed != "" && !keyFast && !fixedEffort {
+			return quoteModel(fixed, "")
 		}
 
 		include := func(billingModel, wireModel string, flatImage bool) {
@@ -1296,6 +1316,7 @@ func inflightForceGroupUltrafast(ctx context.Context, apiKey *APIKey, req Inflig
 func (d inflightEstimateDeps) estimateForContext(ctx context.Context, apiKey *APIKey, req InflightEstimateRequest, textRate, imageRate float64, composite bool) (float64, bool) {
 	primary, fallbacks, upstreamInput, fixedBillingModel := inflightBillingModelCandidates(ctx, d, apiKey, req.Model)
 	forceGroupUltrafast := inflightForceGroupUltrafast(ctx, apiKey, req)
+	req.ReasoningEffort = req.forwardedEffort(ctx, apiKey, nil, "", QuotaPlatform(ctx, apiKey), upstreamInput, upstreamInput)
 	// A price alias is not proof of an image route. The request must remain
 	// explicitly image-only after channel and every possible account mapping.
 	// Compact routes and unknown snapshots keep the conservative text estimate.

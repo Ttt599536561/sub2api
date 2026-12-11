@@ -161,7 +161,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		h.handleConcurrencyError(c, err, "user", streamStarted)
 		return
 	}
-	userReleaseFunc = wrapReleaseOnDone(c.Request.Context(), userReleaseFunc)
+	userReleaseFunc = forwardSlotRelease(userReleaseFunc)
 	if userReleaseFunc != nil {
 		defer userReleaseFunc()
 	}
@@ -451,7 +451,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				reqLog.Warn("gateway.responses.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}
-		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
+		accountReleaseFunc = forwardSlotRelease(accountReleaseFunc)
+		if accountReleaseFunc != nil {
+			defer accountReleaseFunc()
+		}
 
 		// 5. Forward request
 		if err := revalidateGatewaySubscription(c, h.billingCacheService); err != nil {

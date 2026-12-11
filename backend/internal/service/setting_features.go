@@ -1019,11 +1019,19 @@ func (s *SettingService) readOpenAIFastPolicySettings(ctx context.Context, stric
 		return DefaultOpenAIFastPolicySettings(), nil
 	}
 
+	if strict {
+		// The admin API can persist an empty rule set, but never a null policy.
+		if strings.TrimSpace(value) == "null" {
+			return nil, fmt.Errorf("openai fast policy settings cannot be null")
+		}
+		if err := validateOpenAIFastPolicySettings(&settings); err != nil {
+			return nil, fmt.Errorf("invalid openai fast policy settings: %w", err)
+		}
+	}
 	return &settings, nil
 }
 
-// SetOpenAIFastPolicySettings 设置 OpenAI fast 策略配置
-func (s *SettingService) SetOpenAIFastPolicySettings(ctx context.Context, settings *OpenAIFastPolicySettings) error {
+func validateOpenAIFastPolicySettings(settings *OpenAIFastPolicySettings) error {
 	if settings == nil {
 		return fmt.Errorf("settings cannot be nil")
 	}
@@ -1077,6 +1085,14 @@ func (s *SettingService) SetOpenAIFastPolicySettings(ctx context.Context, settin
 		}
 	}
 
+	return nil
+}
+
+// SetOpenAIFastPolicySettings 设置 OpenAI fast 策略配置
+func (s *SettingService) SetOpenAIFastPolicySettings(ctx context.Context, settings *OpenAIFastPolicySettings) error {
+	if err := validateOpenAIFastPolicySettings(settings); err != nil {
+		return err
+	}
 	data, err := json.Marshal(settings)
 	if err != nil {
 		return fmt.Errorf("marshal openai fast policy settings: %w", err)

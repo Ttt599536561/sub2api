@@ -437,8 +437,8 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		googleConcurrencyError(c, err, "user")
 		return
 	}
-	// 确保请求取消时也会释放槽位，避免长连接被动中断造成泄漏
-	userReleaseFunc = wrapReleaseOnDone(c.Request.Context(), userReleaseFunc)
+	// 保留槽位到上游转发结束，包括断连后的用量收尾。
+	userReleaseFunc = forwardSlotRelease(userReleaseFunc)
 	if userReleaseFunc != nil {
 		defer userReleaseFunc()
 	}
@@ -750,8 +750,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				reqLog.Warn("gemini.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}
-		// 账号槽位/等待计数需要在超时或断开时安全回收
-		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
+		// 切换账号前显式释放，异常退出由 defer 兜底。
+		accountReleaseFunc = forwardSlotRelease(accountReleaseFunc)
+		if accountReleaseFunc != nil {
+			defer accountReleaseFunc()
+		}
 
 		// 5) forward (根据平台分流)
 		if err := revalidateGatewaySubscription(c, h.billingCacheService); err != nil {

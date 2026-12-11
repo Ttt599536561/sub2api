@@ -133,7 +133,8 @@ func (r *apiKeyRepository) GetAPIKeyFastPolicy(ctx context.Context, keyID int64)
 	var p service.APIKeyFastPolicy
 	rows, err := r.sql.QueryContext(ctx, `
   SELECT COALESCE(k.group_id, 0), COALESCE(g.platform, ''), k.user_fast_enabled, COALESCE(g.allow_user_key_fast, false),
-         COALESCE(g.force_openai_fast, false), COALESCE(g.force_openai_ultrafast, false), COALESCE(g.free_openai_fast, false)
+         COALESCE(g.force_openai_fast, false), COALESCE(g.force_openai_ultrafast, false), COALESCE(g.free_openai_fast, false),
+         COALESCE(g.responses_prompt_cache_key_enabled, false)
     FROM api_keys k LEFT JOIN groups g ON g.id = k.group_id AND g.deleted_at IS NULL
    WHERE k.id = $1 AND k.deleted_at IS NULL`, keyID)
 	if err != nil {
@@ -146,7 +147,7 @@ func (r *apiKeyRepository) GetAPIKeyFastPolicy(ctx context.Context, keyID int64)
 		}
 		return p, service.ErrAPIKeyNotFound
 	}
-	err = rows.Scan(&p.GroupID, &p.Platform, &p.UserFastEnabled, &p.AllowUserKeyFast, &p.ForceFast, &p.ForceUltrafast, &p.FreeFast)
+	err = rows.Scan(&p.GroupID, &p.Platform, &p.UserFastEnabled, &p.AllowUserKeyFast, &p.ForceFast, &p.ForceUltrafast, &p.FreeFast, &p.ResponsesPromptCacheKeyEnabled)
 	return p, err
 }
 

@@ -28,6 +28,11 @@ func IsWindowExpired(windowStart *time.Time, duration time.Duration) bool {
 }
 
 type APIKey struct {
+	// From the primary during this HTTP authentication only. Never copied
+	// into the shared auth cache or reused as a WS frame policy.
+	authResponsesCacheGroupID int64
+	authResponsesCacheEnabled bool
+
 	UserFastEnabled bool
 	ID              int64
 	UserID          int64

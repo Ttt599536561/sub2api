@@ -133,6 +133,18 @@ func (r *postMergeRefundUserRepository) UpdateBalance(ctx context.Context, id in
 	return err
 }
 
+func (r *postMergeRefundUserRepository) AdjustBalance(ctx context.Context, id int64, delta float64) (BalanceChange, error) {
+	u, err := r.GetByID(ctx, id)
+	if err != nil {
+		return BalanceChange{}, err
+	}
+	change := BalanceChange{Old: u.Balance, New: u.Balance + delta}
+	if change.New < 0 {
+		return change, ErrBalanceNegative
+	}
+	return change, r.UpdateBalance(ctx, id, delta)
+}
+
 func (r *postMergeRefundUserRepository) DeductAvailableBalance(ctx context.Context, id int64, amount float64) (float64, error) {
 	u, err := r.GetByID(ctx, id)
 	if err != nil {

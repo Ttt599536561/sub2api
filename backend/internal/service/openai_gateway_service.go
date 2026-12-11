@@ -266,6 +266,9 @@ type OpenAIForwardResult struct {
 	UpstreamResponseServiceTier string
 	// Captured on the selected forwarding attempt, including when global policy filtered the tier.
 	userKeyFastPolicy bool
+	// Stable per anonymous ingress turn. RequestID is also used to bind the
+	// upstream response to a connection, so it must not contain this local ID.
+	anonymousWSBillingID string
 	// UpstreamEndpoint is the actual upstream API path used for this request.
 	// It avoids guessing when one downstream protocol can use multiple upstream endpoints.
 	UpstreamEndpoint string

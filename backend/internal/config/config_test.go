@@ -816,6 +816,18 @@ func TestLoadDefaultOpenAIResponseHeaderTimeoutUnlimited(t *testing.T) {
 	require.Equal(t, 0, cfg.Gateway.OpenAIResponseHeaderTimeout)
 }
 
+func TestUpstreamTimingSamplePercent(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("GATEWAY_UPSTREAM_TIMING_SAMPLE_PERCENT", "1")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 1, cfg.Gateway.UpstreamTimingSamplePercent)
+	for _, invalid := range []int{-1, 101} {
+		cfg.Gateway.UpstreamTimingSamplePercent = invalid
+		require.ErrorContains(t, cfg.Validate(), "gateway.upstream_timing_sample_percent")
+	}
+}
+
 func TestLoadOpenAIResponseHeaderTimeoutFromEnv(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	t.Setenv("GATEWAY_OPENAI_RESPONSE_HEADER_TIMEOUT", "1800")

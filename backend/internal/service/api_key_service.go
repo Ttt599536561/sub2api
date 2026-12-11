@@ -765,13 +765,14 @@ func (s *APIKeyService) GetByID(ctx context.Context, id int64) (*APIKey, error) 
 // APIKeyFastPolicy is read once at authentication. An in-flight HTTP retry or
 // an established WebSocket uses its own copy, even when another replica edits the grant.
 type APIKeyFastPolicy struct {
-	GroupID          int64
-	Platform         string
-	AllowUserKeyFast bool
-	UserFastEnabled  bool
-	ForceFast        bool
-	ForceUltrafast   bool
-	FreeFast         bool
+	GroupID                        int64
+	Platform                       string
+	AllowUserKeyFast               bool
+	UserFastEnabled                bool
+	ForceFast                      bool
+	ForceUltrafast                 bool
+	FreeFast                       bool
+	ResponsesPromptCacheKeyEnabled bool
 }
 
 func (p APIKeyFastPolicy) matchesBinding(key *APIKey) bool {
@@ -825,6 +826,10 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 		apiKey.Group.ForceOpenAIFast = policy.ForceFast
 		apiKey.Group.ForceOpenAIUltrafast = policy.ForceUltrafast
 		apiKey.Group.FreeOpenAIFast = policy.FreeFast
+		if policy.GroupID > 0 && policy.Platform != "" {
+			apiKey.authResponsesCacheGroupID = policy.GroupID
+			apiKey.authResponsesCacheEnabled = policy.ResponsesPromptCacheKeyEnabled
+		}
 	}
 	return apiKey, nil
 }

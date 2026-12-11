@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -230,12 +231,22 @@ func (s *Stripe) Refund(ctx context.Context, req payment.RefundRequest) (*paymen
 		Amount:        stripe.Int64(amountInMinorUnit),
 		Reason:        stripe.String(string(stripe.RefundReasonRequestedByCustomer)),
 	}
-	params.SetIdempotencyKey(fmt.Sprintf("re-%s-%d", req.OrderID, amountInMinorUnit))
+	requestID := fmt.Sprintf("re-%s-%d", req.OrderID, amountInMinorUnit)
+	params.SetIdempotencyKey(requestID)
 	params.Context = ctx
 
 	r, err := s.sc.V1Refunds.Create(ctx, params)
 	if err != nil {
-		return nil, fmt.Errorf("stripe refund: %w", err)
+		wrapped := fmt.Errorf("stripe refund: %w", err)
+		var apiErr *stripe.Error
+		if errors.As(err, &apiErr) && apiErr.HTTPStatusCode >= 400 && apiErr.HTTPStatusCode < 500 &&
+			(apiErr.Type == stripe.ErrorTypeInvalidRequest || apiErr.Type == stripe.ErrorTypeCard) {
+			return nil, wrapped
+		}
+		return &payment.RefundResponse{RequestID: requestID, Status: payment.ProviderStatusPending}, wrapped
+	}
+	if r == nil || strings.TrimSpace(r.ID) == "" {
+		return &payment.RefundResponse{RequestID: requestID, Status: payment.ProviderStatusPending}, fmt.Errorf("stripe refund: missing refund id")
 	}
 
 	refundStatus := payment.ProviderStatusPending

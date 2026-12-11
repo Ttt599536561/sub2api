@@ -182,6 +182,16 @@ func NewConcurrencyHelper(concurrencyService *service.ConcurrencyService, pingFo
 	}
 }
 
+// A client disconnect starts a bounded usage drain on detached forwards. The
+// slot belongs to the upstream attempt until forwarding actually returns.
+// Callers defer release for early returns/panics and may release before retry.
+func forwardSlotRelease(release func()) func() {
+	if release == nil {
+		return nil
+	}
+	return sync.OnceFunc(release)
+}
+
 // wrapReleaseOnDone ensures release runs at most once and still triggers on context cancellation.
 // 用于避免客户端断开或上游超时导致的并发槽位泄漏。
 // 优化：基于 context.AfterFunc 注册回调，避免每请求额外守护 goroutine。

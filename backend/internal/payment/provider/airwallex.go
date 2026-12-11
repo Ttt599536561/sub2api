@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -285,10 +286,18 @@ func (a *Airwallex) Refund(ctx context.Context, req payment.RefundRequest) (*pay
 
 	var resp airwallexRefund
 	if err := a.doJSON(ctx, http.MethodPost, "/pa/refunds/create", token, payload, &resp); err != nil {
-		return nil, fmt.Errorf("airwallex refund: %w", err)
+		wrapped := fmt.Errorf("airwallex refund: %w", err)
+		var reject *airwallexHTTPError
+		if errors.As(err, &reject) {
+			switch reject.status {
+			case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity:
+				return nil, wrapped
+			}
+		}
+		return &payment.RefundResponse{RequestID: payload.RequestID, Status: payment.ProviderStatusPending}, wrapped
 	}
 	if strings.TrimSpace(resp.ID) == "" {
-		return nil, fmt.Errorf("airwallex refund: missing refund id")
+		return &payment.RefundResponse{RequestID: payload.RequestID, Status: payment.ProviderStatusPending}, fmt.Errorf("airwallex refund: missing refund id")
 	}
 	refundResp := &payment.RefundResponse{
 		RefundID: resp.ID,
@@ -416,6 +425,11 @@ func (a *Airwallex) tokenCacheKey() string {
 	return a.config["apiBase"] + "|" + a.config["clientId"] + "|" + strings.TrimSpace(a.config["accountId"]) + "|" + hex.EncodeToString(sum[:8])
 }
 
+type airwallexHTTPError struct {
+	status int
+	error
+}
+
 func (a *Airwallex) doJSON(ctx context.Context, method, path, token string, payload any, out any) error {
 	var bodyReader io.Reader
 	if payload != nil {
@@ -442,7 +456,7 @@ func (a *Airwallex) doJSON(ctx context.Context, method, path, token string, payl
 		return err
 	}
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
-		return fmt.Errorf("HTTP %d: %s", status, summarizeAirwallexResponse(body))
+		return &airwallexHTTPError{status: status, error: fmt.Errorf("HTTP %d: %s", status, summarizeAirwallexResponse(body))}
 	}
 	if out == nil || len(bytes.TrimSpace(body)) == 0 {
 		return nil

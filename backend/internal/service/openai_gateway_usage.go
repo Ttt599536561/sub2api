@@ -19,6 +19,13 @@ import (
 	"go.uber.org/zap"
 )
 
+func anonymousWSBillingID(responseID string) string {
+	if strings.TrimSpace(responseID) != "" {
+		return ""
+	}
+	return "ws_turn_" + generateRequestID()
+}
+
 // OpenAIRecordUsageInput input for recording usage
 type OpenAIRecordUsageInput struct {
 	Result             *OpenAIForwardResult
@@ -516,6 +523,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if result.OpenAIWSMode {
 		if upstreamRequestID := strings.TrimSpace(result.RequestID); upstreamRequestID != "" {
 			requestID = upstreamRequestID
+		} else if result.anonymousWSBillingID != "" {
+			requestID = result.anonymousWSBillingID
 		}
 	}
 	// Async Grok video: always use the stable task id for dedup (status + content polls
