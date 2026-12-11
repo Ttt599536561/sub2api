@@ -19,6 +19,9 @@ import (
 const usageLogCacheCreationTokensSQL = `CASE WHEN ul.cache_creation_tokens > 0 THEN ul.cache_creation_tokens
     ELSE GREATEST(ul.cache_creation_5m_tokens, 0)::bigint + GREATEST(ul.cache_creation_1h_tokens, 0) END`
 
+// Keep the account list and user statistics on the same per-row input basis.
+const usageLogCacheRateInputSQL = `ul.input_tokens::bigint + ul.cache_read_tokens + ` + usageLogCacheCreationTokensSQL
+
 func (r *usageLogRepository) GetAccountCacheRates(ctx context.Context, accountIDs []int64, start, end time.Time) (map[int64]*usagestats.AccountCacheRate, error) {
 	ids := normalizePositiveInt64IDs(accountIDs)
 	result := make(map[int64]*usagestats.AccountCacheRate, len(ids))
@@ -48,8 +51,7 @@ func (r *usageLogRepository) GetAccountCacheRates(ctx context.Context, accountID
 	FROM (%s) a
 	LEFT JOIN (
 		SELECT account_id, created_at, cache_read_tokens,
-			input_tokens::bigint + cache_read_tokens +
-			`+usageLogCacheCreationTokensSQL+` AS total_input
+			`+usageLogCacheRateInputSQL+` AS total_input
 		FROM usage_logs ul
 	) u ON u.account_id = a.id AND u.created_at >= $%d AND u.created_at < $%d AND u.total_input > 0
 	GROUP BY a.id`, allowedSQL, len(args)+1, len(args)+2)

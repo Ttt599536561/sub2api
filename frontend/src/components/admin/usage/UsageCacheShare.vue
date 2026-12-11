@@ -11,34 +11,16 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { UsageLog, UsageStatsResponse } from '@/types'
+import { rowCacheRate, summaryCacheRate, type CacheRateRow, type CacheRateStats } from '@/utils/usageCacheRate'
 
 const props = defineProps<{
-  stats?: Pick<UsageStatsResponse, 'total_cache_tokens' | 'total_tokens'> | null
-  row?: Pick<UsageLog, 'input_tokens' | 'output_tokens' | 'cache_read_tokens' | 'cache_creation_tokens'>
+  stats?: CacheRateStats | null
+  row?: CacheRateRow
 }>()
 const { t } = useI18n()
-
-const validCount = (value: number) => Number.isSafeInteger(value) && value >= 0
-
 const share = computed(() => {
-  let cached: number
-  let total: number
-  if (props.stats) {
-    cached = props.stats.total_cache_tokens
-    total = props.stats.total_tokens
-  } else if (props.row) {
-    const { input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens } = props.row
-    if (![input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens].every(validCount)) return null
-    cached = cache_read_tokens + cache_creation_tokens
-    total = input_tokens + output_tokens + cached
-  } else {
-    return null
-  }
-  if (!validCount(cached) || !validCount(total) || total === 0) return null
-  // Round the exact token ratio to hundredths of a percent before formatting.
-  const denominator = BigInt(total)
-  const hundredths = (BigInt(cached) * 10000n + denominator / 2n) / denominator
-  return { percent: (Number(hundredths) / 100).toFixed(2), hasCache: cached > 0 }
+  if (props.stats) return summaryCacheRate(props.stats)
+  if (props.row) return rowCacheRate(props.row)
+  return null
 })
 </script>

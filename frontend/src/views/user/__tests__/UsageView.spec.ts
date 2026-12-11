@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import UsageView from '../UsageView.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import Pagination from '@/components/common/Pagination.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'
 import { apiClient } from '@/api/client'
 import { query as queryUsage } from '@/api/usage'
@@ -252,6 +253,41 @@ describe('user UsageView', () => {
     await wrapper.findAll('button').find((button) => button.text() === 'Refresh')!.trigger('click')
     await flushPromises()
     expect(cards().props('stats').total_actual_cost).toBe(0)
+    wrapper.unmount()
+  })
+
+  it('keeps the newest filtered cache rate totals across late responses and pagination', async () => {
+    const wrapper = mountUsageView()
+    await flushPromises()
+    const cards = () => wrapper.getComponent({ name: 'UsageStatsCards' })
+    let resolveOld!: (value: unknown) => void
+    getStats.mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve }))
+    const dates = wrapper.getComponent(DateRangePicker)
+    dates.vm.$emit('change', { startDate: '2026-03-01', endDate: '2026-03-07', preset: null })
+    await flushPromises()
+    const current = { total_cache_read_tokens: 90, total_cache_rate_input_tokens: 100 }
+    getStats.mockResolvedValueOnce(current)
+    const key = wrapper.findAllComponents(Select).find((select) =>
+      select.props('options').some((option: SelectOption) => option.label === 'All API Keys')
+    )!
+    key.vm.$emit('update:modelValue', 1)
+    key.vm.$emit('change', 1)
+    await flushPromises()
+    expect(getStats).toHaveBeenLastCalledWith(expect.objectContaining({
+      api_key_id: 1, start_date: '2026-03-01', end_date: '2026-03-07',
+    }))
+    resolveOld({ total_cache_read_tokens: 90, total_cache_rate_input_tokens: 1000 })
+    await flushPromises()
+    expect(cards().props('stats')).toEqual(current)
+    getStats.mockClear()
+    query.mockClear()
+    wrapper.getComponent(Pagination).vm.$emit('update:page', 2)
+    await flushPromises()
+    wrapper.getComponent(Pagination).vm.$emit('update:pageSize', 50)
+    await flushPromises()
+    expect(query).toHaveBeenCalledTimes(2)
+    expect(getStats).not.toHaveBeenCalled()
+    expect(cards().props('stats')).toEqual(current)
     wrapper.unmount()
   })
 

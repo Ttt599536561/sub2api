@@ -93,7 +93,7 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string, params?: { percent: string }) => key === 'usage.cacheShare' ? `缓存${params?.percent}%` : localizedMessages[locale][key] ?? messages[key] ?? key,
+      t: (key: string, params?: { percent: string }) => key === 'usage.cacheShare' ? `缓存率 ${params?.percent}%` : localizedMessages[locale][key] ?? messages[key] ?? key,
     }),
   }
 })
@@ -153,10 +153,11 @@ describe('admin UsageTable tooltip', () => {
           { ...row, request_id: 'hit', input_tokens: 444, output_tokens: 21, cache_read_tokens: 4607, actual_cost: 1.2, service_tier: 'priority' },
           { ...row, request_id: 'write', input_tokens: 2500, output_tokens: 500, cache_read_tokens: 1800, cache_creation_tokens: 200, cache_creation_1h_tokens: 200 },
           { ...row, request_id: 'midpoint', input_tokens: 19799, cache_read_tokens: 201 },
-          { ...row, request_id: 'miss', output_tokens: 1 },
+          { ...row, request_id: 'miss', input_tokens: 1, output_tokens: 1 },
+          { ...row, request_id: 'legacy', input_tokens: 50, cache_read_tokens: 100, cache_creation_5m_tokens: 20, cache_creation_1h_tokens: 30 },
           { ...row, request_id: 'unknown', input_tokens: null, cache_read_tokens: 300 },
           { ...baseImageRow, request_id: 'image' },
-          { ...baseImageRow, request_id: 'metered-image', input_tokens: 200, cache_read_tokens: 100 },
+          { ...baseImageRow, request_id: 'metered-image', input_tokens: 200, output_tokens: 300, cache_read_tokens: 100 },
         ],
         columns: [],
       },
@@ -164,13 +165,16 @@ describe('admin UsageTable tooltip', () => {
     })
     const text = (id: string) => wrapper.get(`[data-request-id="${id}"]`).text()
     expect(text('hit')).not.toContain('%')
+    expect(wrapper.find('[data-request-id="legacy"] .text-amber-600').exists()).toBe(false)
     await wrapper.setProps({ showUserUsageDetails: true })
-    expect(text('hit')).toContain('90.83%')
+    expect(text('hit')).toContain('缓存率 91.21%')
     expect(text('hit')).toContain('Fast')
     expect(text('hit')).toContain('$1.2000')
     expect(text('write')).toContain('40.00%')
     expect(text('midpoint')).toContain('1.01%')
     expect(text('miss')).toContain('0.00%')
+    expect(text('legacy')).toContain('缓存率 50.00%')
+    expect(wrapper.get('[data-request-id="legacy"] .text-amber-600').text()).toBe('50')
     expect(wrapper.get('[data-request-id="unknown"] [data-testid=usage-cache-share]').text()).toBe('—')
     expect(text('image')).toContain('2 images')
     expect(wrapper.get('[data-request-id="image"] [data-testid=usage-cache-share]').text()).toBe('—')

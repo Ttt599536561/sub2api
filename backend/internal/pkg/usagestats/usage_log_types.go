@@ -306,6 +306,10 @@ type UsageStats struct {
 	Endpoints                []EndpointStat `json:"endpoints,omitempty"`
 	UpstreamEndpoints        []EndpointStat `json:"upstream_endpoints,omitempty"`
 	EndpointPaths            []EndpointStat `json:"endpoint_paths,omitempty"`
+
+	// Filtered statistics return zero for no input or invalid counters (no rate).
+	// Other queries omit this field because they do not compute legacy writes.
+	TotalCacheRateInputTokens *int64 `json:"total_cache_rate_input_tokens,omitempty"`
 }
 
 // PlatformUsage 表示某用户/某 API key 在单个"有效平台"维度的用量明细。

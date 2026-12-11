@@ -553,6 +553,7 @@ func TestAPIContracts(t *testing.T) {
 					"total_cache_tokens": 3,
 					"total_cache_creation_tokens": 1,
 					"total_cache_read_tokens": 2,
+					"total_cache_rate_input_tokens": 18,
 					"total_tokens": 53,
 					"total_cost": 0.75,
 					"total_actual_cost": 0.75,
@@ -2953,6 +2954,8 @@ func (r *stubUsageLogRepo) GetStatsWithFilters(ctx context.Context, filters usag
 		TotalActualCost:          totalActualCost,
 		AverageDurationMs:        avgDuration,
 		Endpoints:                []usagestats.EndpointStat{},
+
+		TotalCacheRateInputTokens: new(totalInputTokens + totalCacheTokens),
 	}, nil
 }
 func (r *stubUsageLogRepo) GetAllGroupUsageSummary(ctx context.Context, todayStart time.Time) ([]usagestats.GroupUsageSummary, error) {

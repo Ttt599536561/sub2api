@@ -353,7 +353,7 @@ export default {
     cacheTtlOverridden1h: '按 1h 计费',
     totalRequests: '总请求数',
     totalTokens: '总 Token',
-    cacheShare: '缓存{percent}%',
+    cacheShare: '缓存率 {percent}%',
     cacheTotal: '缓存',
     cacheBreakdown: '缓存 Token 明细',
     cacheCreationTokensLabel: '缓存创建',

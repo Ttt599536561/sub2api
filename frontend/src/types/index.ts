@@ -2128,6 +2128,8 @@ export interface DashboardStats {
 
 export interface UsageStatsResponse {
   period?: string
+  // All filtered input, including historical cache writes recorded only in TTL buckets.
+  total_cache_rate_input_tokens?: number
   total_requests: number
   total_input_tokens: number
   total_output_tokens: number

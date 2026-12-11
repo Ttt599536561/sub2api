@@ -779,11 +779,12 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 				output_tokens,
 				cache_creation_tokens,
 				cache_read_tokens,
+				`+usageLogCacheRateInputSQL+` AS cache_rate_input_tokens,
 				total_cost,
 				actual_cost,
 				COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1) AS account_cost,
 				duration_ms
-			FROM usage_logs
+			FROM usage_logs ul
 			%s
 		)
 		SELECT
@@ -799,7 +800,11 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 			COALESCE(SUM(total_cost), 0) AS cost,
 			COALESCE(SUM(actual_cost), 0) AS actual_cost,
 			COALESCE(SUM(account_cost), 0) AS account_cost,
-			COALESCE(AVG(duration_ms), 0) AS avg_duration_ms
+			COALESCE(AVG(duration_ms), 0) AS avg_duration_ms,
+			-- An invalid counter can cancel out valid input in another row.
+			-- Suppress only the ratio, without modifying any billed counters.
+			CASE WHEN BOOL_OR(input_tokens < 0 OR cache_read_tokens < 0 OR cache_creation_tokens < 0)
+				THEN 0 ELSE COALESCE(SUM(cache_rate_input_tokens), 0) END AS cache_rate_input_tokens
 		FROM scoped
 		GROUP BY GROUPING SETS (
 			(),
@@ -822,6 +827,7 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 			inboundGrouped, upstreamGrouped                                      int
 			inboundEndpoint, upstreamEndpoint                                    sql.NullString
 			requests, inputTokens, outputTokens, cacheCreationTokens, cacheReads int64
+			cacheRateInputTokens                                                 int64
 			cost, actualCost, accountCost, averageDurationMs                     float64
 		)
 		if err := rows.Scan(
@@ -838,6 +844,7 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 			&actualCost,
 			&accountCost,
 			&averageDurationMs,
+			&cacheRateInputTokens,
 		); err != nil {
 			return nil, err
 		}
@@ -851,6 +858,7 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 			stats.TotalOutputTokens = outputTokens
 			stats.TotalCacheCreationTokens = cacheCreationTokens
 			stats.TotalCacheReadTokens = cacheReads
+			stats.TotalCacheRateInputTokens = new(cacheRateInputTokens)
 			stats.TotalCacheTokens = cacheCreationTokens + cacheReads
 			stats.TotalCost = cost
 			stats.TotalActualCost = actualCost
