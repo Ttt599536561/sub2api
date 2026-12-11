@@ -26,8 +26,8 @@ type ChannelMonitorV2GroupSummary struct {
 	Buckets      []ChannelMonitorV2SummaryBucket `json:"buckets"`
 }
 type ChannelMonitorV2SummaryMetrics struct {
-	TPSReferenceRange *ChannelMonitorV2TPSRange `json:"tps_reference_range,omitempty"`
-	AverageTPS        *float64                  `json:"average_tps"`
+	ReferenceTPS *float64 `json:"reference_tps,omitempty"`
+	AverageTPS   *float64 `json:"average_tps"`
 
 	CacheRate    *float64 `json:"cache_rate"`
 	Availability *float64 `json:"availability"`

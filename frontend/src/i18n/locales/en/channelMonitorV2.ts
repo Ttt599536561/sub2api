@@ -21,7 +21,6 @@ export default {
       "platformFallback": "Other",
       "empty": "No channels to display",
       "averageTps": "Average TPS",
-      "referenceTps": "Reference TPS",
       "ttftUnavailable": "No first-token samples",
       "status": {
         "healthy": "Healthy",
@@ -135,8 +134,8 @@ export default {
       badgeAllModels: 'All models',
       badgeOther: '+ Other',
       groupsTitle: 'Monitored groups',
-      tpsRanges: 'Group reference TPS',
-      tpsRangesHint: 'Cards can show this range when the group has no recorded user requests today (Beijing time). The 7-day and 30-day windows prioritize real requests in the selected window. Leave both fields empty to clear a range.',
+      tpsRanges: 'Group TPS ranges',
+      tpsRangesHint: 'Leave both fields empty to clear a range.',
       tpsRangeMin: 'Minimum (tok/s)',
       tpsRangeMax: 'Maximum (tok/s)',
       tpsRangeInvalid: 'Enter both limits as nonnegative numbers with up to one decimal place. The maximum must be at least the minimum.',

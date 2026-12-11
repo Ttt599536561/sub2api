@@ -14,4 +14,4 @@
 
 ## 4. 用户端呈现约束
 
-用户通过卡片颜色、历史色块和悬停提示查看分组状态。账号池成员、探测次数以及缓存率和首 Token 耗时的抽值上下限仅对管理员可见。[0.2.28-r11](../deploy/CUSTOM_IMAGE_0.2.28-r11.md) 的「参考 TPS」按零请求规则向用户显示完整区间，探测结果只参与可用率和状态判定。[低流量卡片规则](prd-channel-monitor-v2-low-traffic.md) · [分组 TPS 展示规则](prd-channel-monitor-v2-average-tps.md#卡片与设置)
+用户通过卡片颜色、历史色块和悬停提示查看分组状态。账号池成员、探测次数以及缓存率和首 Token 耗时的抽值上下限仅对管理员可见。本地 r12 在零请求条件下按组按轮显示一个区间内的 TPS 数值，探测结果只参与可用率和状态判定。[低流量卡片规则](prd-channel-monitor-v2-low-traffic.md) · [分组 TPS 展示规则](prd-channel-monitor-v2-average-tps.md#卡片与设置)

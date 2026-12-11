@@ -249,9 +249,10 @@ func TestChannelMonitorV2ReferenceTPSOnIdleGroups(t *testing.T) {
 	firstRange := service.ChannelMonitorV2TPSRange{Min: 20, Max: 30}
 	secondRange := service.ChannelMonitorV2TPSRange{Min: 0, Max: 4.5}
 	cfg := service.ChannelMonitorV2Config{
-		Platforms:          []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}},
-		TPSReferenceRanges: map[int64]service.ChannelMonitorV2TPSRange{a: firstRange, c: secondRange},
-		LowTrafficDisplay:  &service.ChannelMonitorV2LowTrafficConfig{Enabled: true},
+		Platforms:              []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}},
+		RefreshIntervalSeconds: 60,
+		TPSReferenceRanges:     map[int64]service.ChannelMonitorV2TPSRange{a: firstRange, c: secondRange},
+		LowTrafficDisplay:      &service.ChannelMonitorV2LowTrafficConfig{Enabled: true},
 	}
 	ids := []int64{a, b, c}
 	for _, id := range ids {
@@ -283,30 +284,49 @@ func TestChannelMonitorV2ReferenceTPSOnIdleGroups(t *testing.T) {
 		require.NoError(t, err)
 		published := &service.ChannelMonitorV2GroupSummaries{}
 		require.NoError(t, repo.populateGroupSummaries(ctx, f, cfg, asOf, published))
-		assertValues := func(id int64, avg *float64, ref *service.ChannelMonitorV2TPSRange) {
+		assertValues := func(id int64, avg, ref *float64) {
 			t.Helper()
 			switch id {
 			case a:
 				require.Equal(t, wantAverage, avg)
-				require.Equal(t, wantRange, ref)
+				if wantRange == nil {
+					require.Nil(t, ref)
+				} else {
+					require.NotNil(t, ref)
+					require.GreaterOrEqual(t, *ref, wantRange.Min)
+					require.LessOrEqual(t, *ref, wantRange.Max)
+				}
 			case b:
 				require.Nil(t, avg)
 				require.Nil(t, ref)
 			case c:
 				require.Nil(t, avg)
-				require.Equal(t, &secondRange, ref)
+				require.NotNil(t, ref)
+				require.GreaterOrEqual(t, *ref, secondRange.Min)
+				require.LessOrEqual(t, *ref, secondRange.Max)
 			default:
 				t.Fatalf("unexpected group %d", id)
 			}
 		}
 		var ordinaryIDs, publishedIDs []int64
+		// The ordinary matrix reads the wall clock. If a round rolled over
+		// during the query, only the range and precision are comparable.
+		sameRound := asOf.Truncate(time.Minute).Equal(time.Now().UTC().Truncate(time.Minute))
 		for _, item := range matrix.Items {
 			ordinaryIDs = append(ordinaryIDs, *item.GroupID)
-			assertValues(*item.GroupID, item.Metrics.AverageTPS, item.Metrics.TPSReferenceRange)
+			assertValues(*item.GroupID, item.Metrics.AverageTPS, item.Metrics.ReferenceTPS)
+			if sameRound && item.Metrics.ReferenceTPS != nil {
+				id := *item.GroupID
+				require.Equal(t, cfg.TPSReferenceRanges[id].Draw(id, asOf, cfg.RefreshIntervalSeconds), *item.Metrics.ReferenceTPS)
+			}
 		}
 		for _, item := range published.Items {
 			publishedIDs = append(publishedIDs, item.GroupID)
-			assertValues(item.GroupID, item.Metrics.AverageTPS, item.Metrics.TPSReferenceRange)
+			assertValues(item.GroupID, item.Metrics.AverageTPS, item.Metrics.ReferenceTPS)
+			if item.Metrics.ReferenceTPS != nil {
+				want := cfg.TPSReferenceRanges[item.GroupID].Draw(item.GroupID, asOf, cfg.RefreshIntervalSeconds)
+				require.Equal(t, want, *item.Metrics.ReferenceTPS)
+			}
 		}
 		require.ElementsMatch(t, ids, ordinaryIDs)
 		require.ElementsMatch(t, ids, publishedIDs)
@@ -354,7 +374,7 @@ func TestChannelMonitorV2ReferenceTPSOnIdleGroups(t *testing.T) {
 			require.Nil(t, got[b].reference)
 		} else {
 			require.Nil(t, got[b].average)
-			require.Equal(t, &firstRange, got[b].reference)
+			require.Equal(t, new(firstRange.Draw(b, stamp, cfg.RefreshIntervalSeconds)), got[b].reference)
 		}
 	}
 }

@@ -6,6 +6,8 @@
 
 ## 2026-12-12
 
+- **v0.2.28-r12 本地修订。** 渠道监控 V2 的普通分组和已发布分组统一显示「平均TPS」。原来显示区间的空闲场景改为每组每轮抽取一个区间内的单值，同轮刷新保持稳定。保留原有实测和计费逻辑。无需新增迁移，前后端配套升级。[规则与验收](tasks/prd-channel-monitor-v2-average-tps.md#本机验收记录)
+
 - **v0.2.28-r11 Linux 镜像已发布。** 发行源码 `a6192d11a` 与[发布配置](.github/workflows/publish-custom-v0228-r11.yml) `ec0d86a83` 均通过 GitHub CI 和安全扫描。[GitHub Actions](https://github.com/Ttt599536561/sub2api/actions/runs/48889177739) 已完成 linux/amd64、linux/arm64 原生构建、启动验证和多架构清单发布，匿名拉取校验通过。从 0.2.24-r11 升级新增 11 个 SQL 迁移，服务器由用户自行升级。[发行记录与升级顺序](deploy/CUSTOM_IMAGE_0.2.28-r11.md)
 
 - **0.2.28-r11 升级回归校验。** 对照 281 和 282 的默认值补齐旧库全行快照，同时检查普通编辑保留 Fast 策略、显式操作才切换档位。隔离 PostgreSQL 18.1、Redis 8.4 上仓储及监控探测共 13 个顶层用例通过，包含此前失败的 4 项。未修改运行代码或历史 SQL。

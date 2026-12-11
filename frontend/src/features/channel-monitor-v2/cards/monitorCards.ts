@@ -8,7 +8,6 @@ import type {
   MonitorMetric,
   MonitorRange,
   MonitorSummaryMetrics,
-  MonitorTPSReferenceRange,
 } from '@/api/channelMonitorV2'
 import type { Group } from '@/types'
 import { isTtftUnavailable } from '../monitorFormat'
@@ -33,7 +32,7 @@ export interface MonitorCardData {
   rateMultiplier: number | null
   health: CardHealth
   averageTps: number | null
-  tpsReferenceRange: MonitorTPSReferenceRange | null
+  referenceTps: number | null
   metricHealth: { availability: CardHealth; cache: CardHealth; ttft: CardHealth }
   metrics: MonitorSummaryMetrics | null
   bars: MonitorBarData[]
@@ -166,7 +165,7 @@ export function buildPublishedCards(items: MonitorGroupSummary[], pricing: Pick<
       rateMultiplier: group ? displayRate(pricing.userRates[group.id] ?? group.rate_multiplier, pricing.ratesAvailable) : null,
       metrics: item.metrics,
       averageTps: item.metrics.average_tps ?? null,
-      tpsReferenceRange: item.metrics.tps_reference_range ?? null,
+      referenceTps: item.metrics.reference_tps ?? null,
       health: item.health,
       metricHealth: item.metric_health,
       bars: item.buckets.map(({ start, end, health, ...metrics }) => ({ id: start, start, end, health, metrics })),
@@ -209,7 +208,7 @@ export function buildCards(input: BuildCardsInput): MonitorCardData[] {
       rateMultiplier: displayRate(rate, input.ratesAvailable),
       health: hasTraffic && row ? row.health.overall : 'no-data',
       averageTps: row?.metrics.average_tps ?? null,
-      tpsReferenceRange: row?.metrics.tps_reference_range ?? null,
+      referenceTps: row?.metrics.reference_tps ?? null,
       metricHealth: {
         availability: hasTraffic && row ? row.health.error_rate : 'no-data',
         cache: latestBucket ? latestBucket.health.cache ?? 'unknown' : 'no-data',

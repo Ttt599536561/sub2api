@@ -11,7 +11,7 @@ export interface MonitorTPSReferenceRange {
 
 export interface MonitorSummaryMetrics {
   average_tps?: number | null
-  tps_reference_range?: MonitorTPSReferenceRange | null
+  reference_tps?: number | null
   cache_rate: number | null
   availability: number | null
   ttft_p50_ms: number | null
@@ -86,7 +86,7 @@ export interface LatencyMetric {
 
 export interface MonitorMetric {
   average_tps?: number | null
-  tps_reference_range?: MonitorTPSReferenceRange | null
+  reference_tps?: number | null
   success_requests: number
   error_requests: number
   request_count: number

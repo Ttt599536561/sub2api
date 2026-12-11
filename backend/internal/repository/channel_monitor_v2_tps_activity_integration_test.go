@@ -99,7 +99,7 @@ func TestChannelMonitorV2UnmeteredActivitySurvivesRetention(t *testing.T) {
 					require.Nil(t, rows[id].reference)
 				} else {
 					interval := cfg.TPSReferenceRanges[id]
-					require.Equal(t, &interval, rows[id].reference)
+					require.Equal(t, new(interval.Draw(id, now, cfg.RefreshIntervalSeconds)), rows[id].reference)
 				}
 			}
 		}
@@ -172,7 +172,7 @@ func TestChannelMonitorV2TerminalOpsActivitySurvivesRetention(t *testing.T) {
 					require.Nil(t, got[1].average)
 					require.Nil(t, got[1].reference)
 					ref := cfg.TPSReferenceRanges[2]
-					require.Equal(t, &ref, got[2].reference)
+					require.Equal(t, new(ref.Draw(2, now, cfg.RefreshIntervalSeconds)), got[2].reference)
 				}
 			}
 			check()

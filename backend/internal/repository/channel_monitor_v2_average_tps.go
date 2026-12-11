@@ -13,7 +13,7 @@ import (
 
 type channelMonitorV2GroupTPS struct {
 	average   *float64
-	reference *service.ChannelMonitorV2TPSRange
+	reference *float64
 	platforms []string
 }
 
@@ -128,7 +128,7 @@ func (r *channelMonitorV2Repository) readGroupTPS(ctx context.Context, f service
 		return nil, err
 	}
 	// Only configured, visible groups need an activity check. A real request
-	// without a usable speed still counts as activity and suppresses the range.
+	// without a usable speed still counts as activity and suppresses the fallback.
 	if f.Range == "7d" || f.Range == "30d" {
 		configured = slices.DeleteFunc(configured, func(id int64) bool { return values[id].average != nil })
 	}
@@ -144,8 +144,7 @@ func (r *channelMonitorV2Repository) readGroupTPS(ctx context.Context, f service
 			continue
 		}
 		result := values[id]
-		reference := cfg.TPSReferenceRanges[id]
-		result.reference = &reference
+		result.reference = new(cfg.TPSReferenceRanges[id].Draw(id, asOf, cfg.RefreshIntervalSeconds))
 		result.average = nil
 		values[id] = result
 	}

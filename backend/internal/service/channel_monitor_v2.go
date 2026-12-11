@@ -92,8 +92,8 @@ type ChannelMonitorV2Filter struct {
 }
 
 type ChannelMonitorV2Metric struct {
-	TPSReferenceRange *ChannelMonitorV2TPSRange `json:"tps_reference_range,omitempty"`
-	AverageTPS        *float64                  `json:"average_tps"`
+	ReferenceTPS *float64 `json:"reference_tps,omitempty"`
+	AverageTPS   *float64 `json:"average_tps"`
 
 	SuccessRequests          int64                   `json:"success_requests"`
 	ErrorRequests            int64                   `json:"error_requests"`

@@ -1,11 +1,14 @@
 package service
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/shopspring/decimal"
 )
@@ -14,6 +17,31 @@ import (
 type ChannelMonitorV2TPSRange struct {
 	Min float64 `json:"min"`
 	Max float64 `json:"max"`
+}
+
+// Draw returns one reproducible sample for this group and monitoring round.
+// Ordinary groups need not have a probe round stored in the database. Both
+// read paths use the same clock bucket, independent of viewer and chart range.
+func (r ChannelMonitorV2TPSRange) Draw(groupID int64, asOf time.Time, refreshSeconds int) float64 {
+	if r.Min == r.Max {
+		return r.Min
+	}
+	period := 5 * time.Minute
+	if refreshSeconds == 60 {
+		period = time.Minute
+	}
+	start := asOf.UTC().Truncate(period).Unix()
+	seed := sha256.Sum256([]byte(fmt.Sprintf("monitor-tps:v1:%d:%d", groupID, start)))
+
+	// Map the hash into the inclusive set of tenths. Validated bounds may
+	// exceed int64, and even multiplying a large float by 10 can overflow.
+	lo := decimal.NewFromFloat(r.Min).Shift(1).BigInt()
+	hi := decimal.NewFromFloat(r.Max).Shift(1).BigInt()
+	count := new(big.Int).Sub(hi, lo)
+	count.Add(count, big.NewInt(1))
+	offset := new(big.Int).SetBytes(seed[:])
+	offset.Mul(offset, count).Rsh(offset, sha256.Size*8)
+	return decimal.NewFromBigInt(offset.Add(offset, lo), -1).InexactFloat64()
 }
 
 func (r *ChannelMonitorV2TPSRange) UnmarshalJSON(data []byte) error {

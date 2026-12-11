@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import en from '@/i18n/locales/en/channelMonitorV2'
+import zh from '@/i18n/locales/zh/channelMonitorV2'
 import MonitorCard from '../MonitorCard.vue'
 import MonitorCards from '../MonitorCards.vue'
 import MonitorBars from '../MonitorBars.vue'
@@ -14,7 +16,7 @@ vi.mock('vue-i18n', async (importOriginal) => ({
     locale: { value: 'en' },
     t: (key: string, params?: Record<string, unknown>) => {
       const labels: Record<string, string> = {
-        averageTps: 'Average TPS', referenceTps: 'Reference TPS',
+        averageTps: 'Average TPS',
         cacheRate: 'Cache rate', availability: 'Availability', ttft: 'First token',
         recentBuckets: 'Recent {count} intervals', refreshIn: 'Refresh in {seconds}s',
         rateMultiplier: 'User rate {rate}×', rateHint: 'Base or user rate; excludes extra adjustments',
@@ -78,25 +80,38 @@ describe('MonitorCard', () => {
     }
   })
 
-  it('labels the server-selected reference range separately from measured averages in both modes', async () => {
+  it('uses the same TPS label for all values in both languages', () => {
+    expect(zh.channelMonitorV2.cards.averageTps).toBe('平均TPS')
+    expect(en.channelMonitorV2.cards.averageTps).toBe('Average TPS')
+  })
+
+  it.each([
+    { average_tps: null, reference_tps: 25.3, expected: '25.3 tok/s' },
+    { average_tps: null, reference_tps: 0, expected: '0.0 tok/s' },
+    { average_tps: 40, reference_tps: null, expected: '40.0 tok/s' },
+    { average_tps: 0, reference_tps: 25.3, expected: '0.0 tok/s' },
+    { average_tps: null, reference_tps: undefined, expected: '—' },
+  ])('renders one TPS value in both modes ($average_tps, $reference_tps)', async ({ average_tps, reference_tps, expected }) => {
     const pricing = { groups: [], userRates: {}, ratesAvailable: false }
-    const reference = { tps_reference_range: { min: 0, max: 4.5 }, average_tps: null }
+    // A response from an older gateway can include the admin bounds. Never render them.
+    const tps = { average_tps, reference_tps, tps_reference_range: { min: 10, max: 30 } }
     const [regular] = buildCards({ ...pricing, range: '90m', coverage, dimensionGroups: [],
-      rows: [row({ metrics: { ...zeroMetrics, ...reference }, buckets: [] })],
+      rows: [row({ metrics: { ...zeroMetrics, ...tps }, buckets: [] })],
     })
     const [published] = buildPublishedCards([{ group_id: 7, platform: 'openai', name: 'Published', health: 'no-data',
       metric_health: { availability: 'unknown', cache: 'unknown', ttft: 'unknown' }, buckets: [],
-      metrics: { cache_rate: null, availability: null, ttft_p50_ms: null, ...reference },
+      metrics: { cache_rate: null, availability: null, ttft_p50_ms: null, ...tps },
     }], pricing)
     const wrapper = mount(MonitorCard, { props: { card: regular, countdownSeconds: 60 } })
     mounted.push(wrapper)
     for (const card of [regular, published]) {
       await wrapper.setProps({ card })
-      expect(wrapper.get('[data-metric="tps"] dt').text()).toBe('Reference TPS')
-      expect(wrapper.get('[data-metric="tps"] dd').text()).toBe('0–4.5 tok/s')
-      await wrapper.setProps({ card: { ...card, tpsReferenceRange: null, averageTps: 40 } })
-      expect(wrapper.get('[data-metric="tps"] dt').text()).toBe('Average TPS')
-      expect(wrapper.get('[data-metric="tps"] dd').text()).toBe('40.0 tok/s')
+      const cell = wrapper.get('[data-metric="tps"]')
+      expect(cell.get('dt').text()).toBe('Average TPS')
+      expect(cell.get('dd').text()).toBe(expected)
+      expect(cell.find('[title], [aria-label], [role="tooltip"], svg').exists()).toBe(false)
+      await wrapper.setProps({ countdownSeconds: 42 })
+      expect(cell.get('dd').text()).toBe(expected)
     }
   })
 

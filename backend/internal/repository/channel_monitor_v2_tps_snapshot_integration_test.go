@@ -95,7 +95,7 @@ func TestChannelMonitorV2ReferenceTPSConcurrentFirstRequest(t *testing.T) {
 	first, err := repo.loadGroupAverageTPS(ctx, f, cfg, ids, asOf)
 	require.NoError(t, err)
 	require.Nil(t, first[group].average, "yesterday's 40 must not be combined with today's newly committed activity")
-	require.Equal(t, &ref, first[group].reference)
+	require.Equal(t, new(ref.Draw(group, asOf, cfg.RefreshIntervalSeconds)), first[group].reference)
 	next, err := repo.loadGroupAverageTPS(ctx, f, cfg, ids, asOf)
 	require.NoError(t, err)
 	require.NotNil(t, next[group].average)
