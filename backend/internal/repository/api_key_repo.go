@@ -288,6 +288,9 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 		Where(apikey.IDEQ(key.ID), apikey.DeletedAtIsNil()).
 		SetUpdatedAt(now)
 	if fields.UserFastEnabled {
+		if fields.ExpectedGroupID != nil {
+			builder.Where(apikey.GroupIDEQ(*fields.ExpectedGroupID))
+		}
 		if key.UserFastEnabled {
 			if key.GroupID == nil {
 				return service.ErrUserFastNotAllowed
@@ -381,6 +384,9 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 		return err
 	}
 	if affected == 0 {
+		if fields.UserFastEnabled && fields.ExpectedGroupID != nil {
+			return service.ErrFastGroupChanged
+		}
 		if fields.UserFastEnabled && key.UserFastEnabled {
 			return service.ErrUserFastNotAllowed
 		}

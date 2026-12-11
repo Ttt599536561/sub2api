@@ -4273,6 +4273,7 @@ import type {
   GroupI18n,
   GroupPlatform,
   SubscriptionType,
+  UpdateGroupRequest,
 } from "@/types";
 import {
   CONCRETE_PLATFORM_OPTIONS,
@@ -6474,7 +6475,7 @@ const handleUpdateGroup = async () => {
     payload.peak_rate_multiplier = normalizeRateMultiplier(
       editForm.peak_rate_multiplier,
     );
-    const requestData = authStore.isSimpleMode
+    const requestData: UpdateGroupRequest = authStore.isSimpleMode
       ? {
           name: editForm.name,
           responses_prompt_cache_key_enabled: editForm.responses_prompt_cache_key_enabled,
@@ -6482,7 +6483,21 @@ const handleUpdateGroup = async () => {
           i18n: editForm.i18n,
         }
       : payload;
-    await adminAPI.groups.update(editingGroup.value.id, requestData);
+    // These switches control live gateway behavior. Omit values the editor only read.
+    const original = editingGroup.value;
+    // Older groups may store both forced tiers. Opening the editor displays only
+    // Ultrafast, but keeping it selected should not write the hidden Fast toggle.
+    if (original.force_openai_ultrafast && requestData.force_openai_ultrafast) {
+      delete requestData.force_openai_fast;
+    }
+    for (const field of [
+      "allow_user_key_fast", "force_openai_fast", "force_openai_ultrafast",
+      "free_openai_fast", "responses_prompt_cache_key_enabled",
+    ] as const) {
+      if (requestData[field] === (original[field] ?? false)) delete requestData[field];
+    }
+    if (requestData.platform === original.platform) delete requestData.platform;
+    await adminAPI.groups.update(original.id, requestData);
     appStore.showSuccess(t("admin.groups.groupUpdated"));
     closeEditModal();
     loadGroups();

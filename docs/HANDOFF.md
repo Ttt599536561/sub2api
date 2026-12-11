@@ -2,7 +2,9 @@
 
 ## 当前代码和发布状态
 
-**当前本地版本（2026-12-12）**　`0.2.28-r8` 基于 r7 及需求提交 `73fffde32`、`7c3979d11`。分组可开放按密钥付费 Fast，用户端使用记录可同时核对 Fast、实付和缓存 Token 百分比。升级时先运行迁移 282，再替换所有网关副本并排空旧连接，最后向分组开放权限。最近一次公开发布仍为 `0.2.24-r11`。[Fast 权限、结算与验收](../tasks/prd-api-key-user-fast.md) · [缓存标签验收](../tasks/prd-user-usage-cache-share.md) · [构建与升级](changes/2026-12-12-user-key-fast-and-cache-share.md)
+**当前本地版本（2026-12-12）**　`0.2.28-r9` 接续 `6977e482b`，修复 r7、r8 的审查问题。r8 升级沿用迁移 282。启用付费 Fast 须携带页面所见的分组 ID，升级时先切换所有后端副本，再更新前端并刷新旧页面，已有 WebSocket 重连后使用新版策略。[修复与本机验证](changes/2026-12-12-v0228-r9-review-fixes.md)
+
+**r8 本地修订（2026-12-12）**　`0.2.28-r8` 基于 r7 及需求提交 `73fffde32`、`7c3979d11`。分组可开放按密钥付费 Fast，用户端使用记录可同时核对 Fast、实付和缓存 Token 百分比。升级时先运行迁移 282，再替换所有网关副本并排空旧连接，最后向分组开放权限。最近一次公开发布仍为 `0.2.24-r11`。[Fast 权限、结算与验收](../tasks/prd-api-key-user-fast.md) · [缓存标签验收](../tasks/prd-user-usage-cache-share.md) · [构建与升级](changes/2026-12-12-user-key-fast-and-cache-share.md)
 
 **r7 本地修订（2026-12-12）**　`0.2.28-r7` 已完成分组级 Responses 缓存键开关，接续 r6 源码 `16664f62e26a` 与需求提交 `69dd820a5`。迁移 281 默认关闭，升级后已有客户端键也会从该组 Responses 出站正文移除。所有网关副本切换到新版后再启用；旧副本上已建立的 WebSocket 需排空或重连。本轮仅交付本地源码。[需求](../tasks/prd-group-responses-prompt-cache-key.md) · [实现与本地验收](changes/2026-12-12-group-responses-prompt-cache-key.md)
 

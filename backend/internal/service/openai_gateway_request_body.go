@@ -2476,9 +2476,8 @@ type OpenAIFastBlockedError struct {
 func (e *OpenAIFastBlockedError) Error() string { return e.Message }
 
 // evaluateOpenAIFastPolicy returns the action and error message that should be
-// applied for a request with the given account/model/service_tier. When the
-// policy service is unavailable or no rule matches, it returns
-// (BetaPolicyActionPass, "") so callers can short-circuit safely.
+// applied for a request with the given account/model/service_tier. A failed
+// policy read blocks paid key opt-ins. Other modes keep the existing fallback.
 //
 // Matching rules:
 //   - Scope filters by account type (all / oauth / apikey / bedrock)
@@ -2506,6 +2505,9 @@ func (s *OpenAIGatewayService) evaluateOpenAIFastPolicy(ctx context.Context, acc
 		return BetaPolicyActionPass, ""
 	}
 	settings := requestOpenAIFastPolicy(ctx, s.settingService)
+	if settings == nil && userKeyFastPolicyApplies(ctx, account) {
+		return BetaPolicyActionBlock, "Fast policy temporarily unavailable. Please retry."
+	}
 	return evaluateOpenAIFastPolicyWithSettings(settings, openAIFastPolicyUserID(ctx), account, model, tier)
 }
 
@@ -2633,7 +2635,7 @@ type userKeyFastContextKey struct{}
 
 type userKeyFastRequest struct {
 	groupID int64
-	once    sync.Once
+	mu      sync.Mutex
 	policy  *OpenAIFastPolicySettings
 }
 
@@ -2648,7 +2650,17 @@ func requestOpenAIFastPolicy(ctx context.Context, settings *SettingService) *Ope
 	}
 	if ctx != nil {
 		if request, ok := ctx.Value(userKeyFastContextKey{}).(*userKeyFastRequest); ok {
-			request.once.Do(func() { request.policy, _ = settings.GetOpenAIFastPolicySettings(ctx) })
+			request.mu.Lock()
+			defer request.mu.Unlock()
+			if request.policy == nil {
+				// A failed prefetch must not pin an empty policy to a long-lived
+				// connection. Only a successful read can become its snapshot.
+				policy, err := settings.readOpenAIFastPolicySettings(ctx, true)
+				if err != nil {
+					return nil
+				}
+				request.policy = policy
+			}
 			return request.policy
 		}
 	}

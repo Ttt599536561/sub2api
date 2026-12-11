@@ -151,9 +151,15 @@ func WithOpenAIProfitControlSuppressed(ctx context.Context) context.Context {
 // 连接从未装门时才回退入口分组。抑制标记下只刷新 pricingAt。
 func (s *OpenAIGatewayService) WithOpenAITurnPricingContext(ctx context.Context, groupID *int64) (context.Context, time.Time) {
 	pricingAt := timezone.Now()
+	return s.WithOpenAITurnPricingContextAt(ctx, groupID, pricingAt), pricingAt
+}
+
+// WithOpenAITurnPricingContextAt freezes the admitted frame's time for
+// reservation, profit checks and eventual billing, including across a peak boundary.
+func (s *OpenAIGatewayService) WithOpenAITurnPricingContextAt(ctx context.Context, groupID *int64, pricingAt time.Time) context.Context {
 	ctx = context.WithValue(ctx, openAIPricingAtCtxKey{}, pricingAt)
 	if _, suppressed := ctx.Value(openAIProfitControlSuppressCtxKey{}).(struct{}); suppressed {
-		return ctx, pricingAt
+		return ctx
 	}
 	if existing, ok := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate); ok && existing != nil {
 		gid := existing.groupID
@@ -164,12 +170,12 @@ func (s *OpenAIGatewayService) WithOpenAITurnPricingContext(ctx context.Context,
 		// 分组已关门（或配置读取失败 fail-open）：清除旧 turn 的门，后续 turn
 		// 按无门放行，与 HTTP 路径的开关语义一致。
 		if existing, ok := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate); ok && existing != nil {
-			return context.WithValue(ctx, openAIProfitControlGateCtxKey{}, (*openAIProfitControlGate)(nil)), pricingAt
+			return context.WithValue(ctx, openAIProfitControlGateCtxKey{}, (*openAIProfitControlGate)(nil))
 		}
-		return ctx, pricingAt
+		return ctx
 	}
 	openAIProfitControlObserverInstance.recordInstall(gate.groupID, gate.platform, gate.threshold)
-	return context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate), pricingAt
+	return context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
 }
 
 // openAIPricingAtFromContext 返回请求级定价时刻；未装配（内部调用、非文本

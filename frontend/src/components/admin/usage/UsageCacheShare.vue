@@ -2,10 +2,10 @@
   <span
     data-testid="usage-cache-share"
     class="inline-flex shrink-0 items-center whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-medium leading-tight tabular-nums"
-    :class="share != null && share > 0
+    :class="share?.hasCache
       ? 'bg-violet-100 text-violet-800 dark:bg-violet-500/20 dark:text-violet-200'
       : 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'"
-  >{{ share == null ? '—' : t('usage.cacheShare', { percent: share.toFixed(2) }) }}</span>
+  >{{ share == null ? '—' : t('usage.cacheShare', { percent: share.percent }) }}</span>
 </template>
 
 <script setup lang="ts">
@@ -35,6 +35,10 @@ const share = computed(() => {
   } else {
     return null
   }
-  return validCount(cached) && validCount(total) && total > 0 ? cached * 100 / total : null
+  if (!validCount(cached) || !validCount(total) || total === 0) return null
+  // Round the exact token ratio to hundredths of a percent before formatting.
+  const denominator = BigInt(total)
+  const hundredths = (BigInt(cached) * 10000n + denominator / 2n) / denominator
+  return { percent: (Number(hundredths) / 100).toFixed(2), hasCache: cached > 0 }
 })
 </script>

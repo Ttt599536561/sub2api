@@ -460,8 +460,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 
 	setOpsRequestContext(c, "", false)
-	c.Request = c.Request.WithContext(h.gatewayService.CaptureResponsesPromptCachePolicy(c.Request.Context(), c, body))
-
 	sessionHashBody := body
 	body, ok = h.normalizeOpenAIResponsesCompactRequest(c, reqLog, body)
 	if !ok {
@@ -599,6 +597,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		h.errorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
+	// 提前校验 function_call_output 是否具备可关联上下文，避免上游 400。
+	if !h.validateFunctionCallOutputRequest(c, body, reqLog) {
+		return
+	}
+
+	c.Request = c.Request.WithContext(h.gatewayService.CaptureResponsesPromptCachePolicy(c.Request.Context(), c, sessionHashBody))
+
 	var imageReleaseFunc func()
 	if imageIntent {
 		var imageAcquired bool
@@ -628,11 +633,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		forwardModel,
 		legacyCompact,
 	))
-
-	// 提前校验 function_call_output 是否具备可关联上下文，避免上游 400。
-	if !h.validateFunctionCallOutputRequest(c, body, reqLog) {
-		return
-	}
 
 	// 绑定错误透传服务，允许 service 层在非 failover 错误场景复用规则。
 	if h.errorPassthroughService != nil {
@@ -1404,8 +1404,6 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 
-	c.Request = c.Request.WithContext(h.gatewayService.CaptureResponsesPromptCachePolicy(c.Request.Context(), c, body))
-
 	modelResult := gjson.GetBytes(body, "model")
 	if !modelResult.Exists() || modelResult.Type != gjson.String || modelResult.String() == "" {
 		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "model is required")
@@ -1417,6 +1415,8 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Model is not supported by this OpenAI-compatible endpoint for composite groups")
 		return
 	}
+	c.Request = c.Request.WithContext(h.gatewayService.CaptureResponsesPromptCachePolicy(c.Request.Context(), c, body))
+
 	bindOpenAIReasoningEffortPolicyForMessagesRequest(c, apiKey, body)
 	preferredMappedModel := resolveOpenAIMessagesDispatchMappedModel(c, apiKey, reqModel)
 	reqStream := gjson.GetBytes(body, "stream").Bool()
@@ -2602,93 +2602,57 @@ const (
 	openAISlotAcquireProfitVetoed
 )
 
-// openAIWSTurnPricing 持有 WebSocket 连接内「当前 turn」的计费定价时刻。
-// 由 BeforeTurn 在每个 turn 开始时冻结，AfterTurn 的用量提交读取它；turn 在
-// 连接内串行推进，互斥锁只为跨用量提交 goroutine 的读取安全。
-//
-// 零值语义（重要）：首轮准入由握手路径完成，不调用 BeforeTurn，因此首轮保持
-// 零值并回退到 TurnStarted 记录的首轮开始时刻。后续 turn 在 response.create
-// 写入上游前调用 BeforeTurn，按当时的利润门复核并冻结定价。绝不能用建连时刻
-// 初始化，否则会把长连接的所有 turn 钉死在建连时的峰谷因子。
-type openAIWSTurnPricing struct {
-	mu sync.Mutex
-	at time.Time
-}
-
-func (p *openAIWSTurnPricing) freeze(at time.Time) {
-	p.mu.Lock()
-	p.at = at
-	p.mu.Unlock()
-}
-
-func (p *openAIWSTurnPricing) currentOr(fallback time.Time) time.Time {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !p.at.IsZero() {
-		return p.at
-	}
-	return fallback
-}
-
 // openAIWSTurnAPIKeyLookup 是后续 turn 重取 API Key 认证快照的入口
 // 经 L1/L2 缓存取价，授权沿用建连快照。
 type openAIWSTurnAPIKeyLookup interface {
 	GetByKeyForWSTurnBilling(ctx context.Context, key string) (*service.APIKey, error)
 }
 
-// openAIWSTurnBillingAPIKeys 按 turn 号保存每个 turn 计费用的 API Key 快照。
-//
-// API Key 认证快照只在建连时取一次。若连接内所有 turn 共用它，分组定价（倍率、
-// 高峰、图片定价、利润门参数）会停留在建连时刻：管理员调价后，已打开的长连接
-// 在客户端重连前一直按旧价计费、按旧售价过利润门，而 HTTP 请求每次都经认证缓存
-// 取快照，缓存失效后即生效。
-//
-// 因此后续 turn 在 BeforeTurn（与 HTTP 请求进入认证中间件同位）经同一认证缓存
-// 重取快照，只采用其中的分组，作为该 turn 利润门准入与用量计费共同的分组；用户、
-// Key 限额、订阅仍沿用建连快照。只在同一把 Key、同一分组且平台与订阅类型未变时
-// 采用：Key 换组或分组改平台/订阅类型不是调价，该连接按建连分组调度，继续按建连
-// 快照计费；重取失败同样保留建连快照，不断连。
-//
-// 首轮沿用刚经认证中间件取得的建连快照；没有经过 BeforeTurn 的 turn 回退建连
-// 快照。只保留当前与上一个 turn：下一 turn 的 BeforeTurn 先于上一 turn 的
-// AfterTurn 执行时，上一 turn 仍取到自己的快照。
-type openAIWSTurnBillingAPIKeys struct {
-	mu   sync.Mutex
-	keys map[int]*service.APIKey
+// Each accepted turn shares one pricing instant and key snapshot across its
+// reservation, profit check and settlement. The next turn may be admitted
+// before the previous turn's usage callback completes.
+type openAIWSTurnBilling struct {
+	ctx context.Context
+	key *service.APIKey
 }
 
-// begin 在 BeforeTurn 重装利润门前调用：后续 turn 重取计费分组并按 turn 记下，
-// 返回换入该分组的上下文供本 turn 的利润门使用。
-func (k *openAIWSTurnBillingAPIKeys) begin(ctx context.Context, apiKeyService *service.APIKeyService, turn int, conn *service.APIKey) context.Context {
-	turnKey := conn
+type openAIWSTurnBillings struct {
+	mu    sync.Mutex
+	turns map[int]openAIWSTurnBilling
+}
+
+func (b *openAIWSTurnBillings) begin(ctx context.Context, gateway *service.OpenAIGatewayService, apiKeyService *service.APIKeyService, turn int, conn *service.APIKey, account *service.Account, startedAt time.Time) (openAIWSTurnBilling, error) {
+	key := conn
 	if turn > 1 && apiKeyService != nil {
-		turnKey = refreshOpenAIWSTurnBillingAPIKey(ctx, apiKeyService, conn)
+		key = refreshOpenAIWSTurnBillingAPIKey(ctx, apiKeyService, conn)
 	}
-	k.set(turn, turnKey)
-	return withOpenAIWSTurnBillingGroup(ctx, turnKey)
-}
-
-func (k *openAIWSTurnBillingAPIKeys) set(turn int, key *service.APIKey) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if k.keys == nil {
-		k.keys = make(map[int]*service.APIKey, 2)
+	ctx = gateway.WithOpenAITurnPricingContextAt(withOpenAIWSTurnBillingGroup(ctx, key), key.GroupID, startedAt)
+	// All transports prepare the first frame here, including passthrough
+	// which skips BeforeTurn. Recheck after waiting for slots and credentials
+	// with the same time that will be used to reserve and settle this turn.
+	if _, vetoed, reason := gateway.ProfitControlVetoLatest(ctx, account); vetoed {
+		return openAIWSTurnBilling{}, service.NewOpenAIWSClientCloseError(
+			coderws.StatusTryAgainLater, "account is no longer eligible for this connection, please reconnect", errors.New(reason))
 	}
-	for t := range k.keys {
-		if t < turn-1 {
-			delete(k.keys, t)
+	state := openAIWSTurnBilling{ctx: ctx, key: key}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.turns == nil {
+		b.turns = make(map[int]openAIWSTurnBilling, 2)
+	}
+	for id := range b.turns {
+		if id < turn-1 {
+			delete(b.turns, id)
 		}
 	}
-	k.keys[turn] = key
+	b.turns[turn] = state
+	return state, nil
 }
 
-func (k *openAIWSTurnBillingAPIKeys) forTurn(turn int, conn *service.APIKey) *service.APIKey {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if key := k.keys[turn]; key != nil {
-		return key
-	}
-	return conn
+func (b *openAIWSTurnBillings) get(turn int) openAIWSTurnBilling {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.turns[turn]
 }
 
 // refreshOpenAIWSTurnBillingAPIKey 返回本 turn 计费用的 API Key：分组取当前认证
@@ -3262,23 +3226,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		defer inflightDone()
 		ctx = inflightCtx
 	}
-	reserveSupplementTurn := func(turnCtx context.Context, turn int, payload []byte, originalModel string) error {
-		if !perTurnSubscription {
-			return nil
-		}
-		model := strings.TrimSpace(originalModel)
-		if model == "" {
-			model = strings.TrimSpace(gjson.GetBytes(payload, "model").String())
-		}
-		if model == "" {
-			model = reqModel
-		}
-		if err := turnReservations.reserve(turnCtx, turn, h.billingCacheService, h.gatewayService, apiKey, subscription, model, payload); err != nil {
-			reqLog.Info("openai.websocket_turn_inflight_reservation_rejected", zap.Int("turn", turn), zap.Error(err))
-			return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "billing check failed", err)
-		}
-		return nil
-	}
 
 	// Recheck the first turn after its account wait and every later turn after
 	// acquiring fresh slots. Reuse financial admission without another RPM charge.
@@ -3580,33 +3527,33 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 
 		maxReasoningEffort, reasoningEffortMappings, maxReasoningEffortOverLimit, _ := openAIReasoningEffortPolicyForRequest(c, apiKey)
 		var requestPayloadHash string
-		var turnStartsMu sync.Mutex
-		turnStarts := make(map[int]time.Time, 4)
-		recordTurnStart := func(turn int, startedAt time.Time) {
-			if turn <= 0 || startedAt.IsZero() {
-				return
-			}
-			turnStartsMu.Lock()
-			turnStarts[turn] = startedAt
-			turnStartsMu.Unlock()
-		}
-		getTurnStart := func(turn int) time.Time {
-			turnStartsMu.Lock()
-			startedAt := turnStarts[turn]
-			delete(turnStarts, turn)
-			turnStartsMu.Unlock()
-			return startedAt
-		}
 		// Passthrough rejects overlapping response.create frames, so one immutable
 		// turn-tagged slot preserves the exact mapping used for the in-flight request.
 		var turnChannelMapping atomic.Pointer[openAIWSTurnChannelMappingSnapshot]
 		turnChannelMapping.Store(&openAIWSTurnChannelMappingSnapshot{turn: 1, mapping: channelMappingWS})
-		// turn 级定价：首轮回退到 TurnStarted 的所属 turn 时刻；后续 turn 由
-		// BeforeTurn 重新冻结 pricingAt 并按最新门复核当前账号。
-		var turnPricing openAIWSTurnPricing
-		// 后续 turn 的计费分组同样在 BeforeTurn 经认证缓存重取，使分组调价对
-		// 已打开的连接生效。
-		var turnBillingAPIKeys openAIWSTurnBillingAPIKeys
+		var turnBillings openAIWSTurnBillings
+		prepareTurn := func(turn int, payload []byte, originalModel string) error {
+			state, err := turnBillings.begin(wsAttemptCtx, h.gatewayService, h.apiKeyService, turn, apiKey, account, time.Now())
+			if err != nil {
+				reqLog.Info("openai.websocket_turn_profit_vetoed", zap.Int("turn", turn), zap.Int64("account_id", account.ID), zap.Error(err))
+				return err
+			}
+			if !perTurnSubscription {
+				return nil
+			}
+			model := strings.TrimSpace(originalModel)
+			if model == "" {
+				model = strings.TrimSpace(gjson.GetBytes(payload, "model").String())
+			}
+			if model == "" {
+				model = reqModel
+			}
+			if err := turnReservations.reserve(state.ctx, turn, h.billingCacheService, h.gatewayService, state.key, subscription, model, payload); err != nil {
+				reqLog.Info("openai.websocket_turn_inflight_reservation_rejected", zap.Int("turn", turn), zap.Error(err))
+				return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "billing check failed", err)
+			}
+			return nil
+		}
 		// Passthrough ingress does not invoke BeforeTurn for the first frame.
 		if err := revalidateTurnBilling(wsAttemptCtx); err != nil {
 			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
@@ -3619,7 +3566,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			MaxReasoningEffort:          maxReasoningEffort,
 			MaxReasoningEffortOverLimit: maxReasoningEffortOverLimit,
 			ReasoningEffortMappings:     reasoningEffortMappings,
-			TurnStarted:                 recordTurnStart,
 			BeforeRequest: func(turn int, payload []byte, originalModel string) error {
 				if err := revalidateGatewaySubscription(c, h.billingCacheService); err != nil {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "subscription is no longer eligible", err)
@@ -3634,7 +3580,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, cyberSessionBlockedClientMsg, nil)
 				}
 				if turn == 1 {
-					return reserveSupplementTurn(wsAttemptCtx, turn, payload, originalModel)
+					return prepareTurn(turn, payload, originalModel)
 				}
 				if !gjson.ValidBytes(payload) {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", errors.New("invalid json"))
@@ -3668,7 +3614,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					writeSecurityAuditWSError(ctx, wsConn, decision)
 					return service.NewOpenAIWSClientCloseError(securityAuditWSCloseStatus(decision), securityAuditWSCloseReason(decision), nil)
 				}
-				return reserveSupplementTurn(wsAttemptCtx, turn, payload, model)
+				return prepareTurn(turn, payload, model)
 			},
 			MapRequestModel: func(turn int, originalModel string) (string, error) {
 				model := strings.TrimSpace(originalModel)
@@ -3701,19 +3647,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if cyberBlockedThisConn && !h.cyberPolicyLogOnly(c, apiKey) {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, cyberSessionBlockedClientMsg, nil)
 				}
-				// 长连接跨峰谷/倍率刷新防护：每个 turn 按当前时刻重装门并复核
-				// 当前账号，越线即要求客户端重连重选（连接绑定单一上游账号，
-				// 无法中途换号）。本 turn 的准入与计费共用同一 pricingAt。
-				turnBillingCtx := turnBillingAPIKeys.begin(wsAttemptCtx, h.apiKeyService, turn, apiKey)
-				turnCtx, turnAt := h.gatewayService.WithOpenAITurnPricingContext(turnBillingCtx, apiKey.GroupID)
-				if _, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(turnCtx, account); vetoed {
-					reqLog.Info("openai.websocket_turn_profit_vetoed",
-						zap.Int("turn", turn),
-						zap.Int64("account_id", account.ID),
-						zap.String("reason", reason))
-					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is no longer eligible for this connection, please reconnect", nil)
-				}
-				turnPricing.freeze(turnAt)
 				if turn == 1 {
 					return nil
 				}
@@ -3742,15 +3675,19 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				currentUserRelease = wrapReleaseOnDone(ctx, userReleaseFunc)
 				currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
-				return revalidateTurnBilling(turnBillingCtx)
+				return revalidateTurnBilling(turnBillings.get(turn).ctx)
 			},
 			AfterTurn: func(turn int, result *service.OpenAIForwardResult, turnErr error) {
 				turnUsageCtx, turnReservationDone := turnReservations.take(turn, wsAttemptCtx)
 				// Usage submission acquires its own reference before this handler releases.
 				defer turnReservationDone()
-				turnStart := getTurnStart(turn)
-				turnRecordPricingAt := turnPricing.currentOr(turnStart)
-				turnBillingAPIKey := turnBillingAPIKeys.forTurn(turn, apiKey)
+				state := turnBillings.get(turn)
+				turnRecordPricingAt := service.RequestPricingAtFromContext(state.ctx)
+				turnBillingAPIKey := state.key
+				if turnBillingAPIKey == nil {
+					// The relay can report an error for a never-admitted turn.
+					turnBillingAPIKey = apiKey
+				}
 				cyberBlockBody := takeCyberTurnBody(turn)
 				// 每次 attempt 都清 cyber mark；failover 链结束前保留 recorded guard，
 				// 避免同一逻辑 turn 换号后重复落风控。CyberBlocked 必须在 submit 前
@@ -3868,8 +3805,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		for {
 			// All ingress implementations skip BeforeRequest for their first frame.
 			// Reserve its actual retry payload only after admission/audit has passed.
-			if err := reserveSupplementTurn(wsAttemptCtx, 1, wsFirstMessage, ""); err != nil {
-				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
+			if err := prepareTurn(1, wsFirstMessage, ""); err != nil {
+				var closeErr *service.OpenAIWSClientCloseError
+				if errors.As(err, &closeErr) {
+					closeOpenAIClientWS(wsConn, closeErr.StatusCode(), closeErr.Reason())
+				} else {
+					closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "billing check failed")
+				}
 				return
 			}
 			err := h.gatewayService.ProxyResponsesWebSocketFromClient(wsForwardCtx, c, wsConn, account, token, wsFirstMessage, hooks)
@@ -4575,6 +4517,13 @@ func openAIForwardErrorAlreadyCommunicated(c *gin.Context, writerSizeBeforeForwa
 	if service.OpenAICompactKeepaliveAdjustedWrittenSize(c) == writerSizeBeforeForward ||
 		service.OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c) == writerSizeBeforeForward {
 		return false
+	}
+
+	// The policy writer has already emitted a complete JSON error or a
+	// terminal SSE event. Never append a second, generic upstream failure.
+	var blocked *service.OpenAIFastBlockedError
+	if errors.As(err, &blocked) {
+		return true
 	}
 
 	// cyber_policy 命中时上游原始错误体已透传给客户端（非流式 c.Data 写出 400 body，

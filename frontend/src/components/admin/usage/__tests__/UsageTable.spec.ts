@@ -152,6 +152,7 @@ describe('admin UsageTable tooltip', () => {
         data: [
           { ...row, request_id: 'hit', input_tokens: 444, output_tokens: 21, cache_read_tokens: 4607, actual_cost: 1.2, service_tier: 'priority' },
           { ...row, request_id: 'write', input_tokens: 2500, output_tokens: 500, cache_read_tokens: 1800, cache_creation_tokens: 200, cache_creation_1h_tokens: 200 },
+          { ...row, request_id: 'midpoint', input_tokens: 19799, cache_read_tokens: 201 },
           { ...row, request_id: 'miss', output_tokens: 1 },
           { ...row, request_id: 'unknown', input_tokens: null, cache_read_tokens: 300 },
           { ...baseImageRow, request_id: 'image' },
@@ -168,6 +169,7 @@ describe('admin UsageTable tooltip', () => {
     expect(text('hit')).toContain('Fast')
     expect(text('hit')).toContain('$1.2000')
     expect(text('write')).toContain('40.00%')
+    expect(text('midpoint')).toContain('1.01%')
     expect(text('miss')).toContain('0.00%')
     expect(wrapper.get('[data-request-id="unknown"] [data-testid=usage-cache-share]').text()).toBe('—')
     expect(text('image')).toContain('2 images')

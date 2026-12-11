@@ -278,21 +278,6 @@ func TestRefreshOpenAIWSTurnBillingAPIKey(t *testing.T) {
 	})
 }
 
-func TestOpenAIWSTurnBillingAPIKeysKeepPreviousTurnUntilItIsRecorded(t *testing.T) {
-	conn := &service.APIKey{ID: 1}
-	turn2 := &service.APIKey{ID: 2}
-	turn3 := &service.APIKey{ID: 3}
-	var keys openAIWSTurnBillingAPIKeys
-	require.Same(t, conn, keys.forTurn(1, conn), "a turn without BeforeTurn bills with the connection snapshot")
-	keys.set(2, turn2)
-	keys.set(3, turn3) // turn 3 starts before turn 2's usage is submitted
-	require.Same(t, turn2, keys.forTurn(2, conn))
-	require.Same(t, turn3, keys.forTurn(3, conn))
-	keys.set(4, conn)
-	require.Same(t, conn, keys.forTurn(2, conn), "only the current and previous turn are kept")
-	require.Len(t, keys.keys, 2)
-}
-
 // The forwarding policy is fixed at connection time, while prices are refreshed
 // for each turn. A policy toggle must not retroactively add or remove the 8x
 // billing qualification on an already-open connection.

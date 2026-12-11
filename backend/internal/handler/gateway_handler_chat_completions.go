@@ -60,8 +60,6 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		return
 	}
 
-	c.Request = c.Request.WithContext(h.openAIGatewayService.CaptureResponsesPromptCachePolicy(c.Request.Context(), c, body))
-
 	setOpsRequestContext(c, "", false)
 
 	// Validate JSON
@@ -125,6 +123,8 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		h.chatCompletionsErrorResponse(c, http.StatusBadRequest, "invalid_request_error", service.ImageGenerationPermissionMessage())
 		return
 	}
+
+	c.Request = c.Request.WithContext(h.openAIGatewayService.CaptureResponsesPromptCachePolicy(c.Request.Context(), c, body))
 
 	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIChat, reqModel, body); decision != nil && !decision.AllowNextStage {
 		h.openAISecurityAuditError(c, decision)

@@ -41,7 +41,7 @@ func TestUserKeyFastPermission_Repository(t *testing.T) {
 	require.Eventually(t, func() bool {
 		before := auth.AuthLookupMetrics().Total
 		_, err := auth.GetByKey(ctx, k1.Key)
-		return err == nil && auth.AuthLookupMetrics().Total == before
+		return err == nil && auth.AuthLookupMetrics().Total == before+1
 	}, time.Second, time.Millisecond)
 	warmLookups := auth.AuthLookupMetrics().Total
 
@@ -94,7 +94,7 @@ func TestUserKeyFastPermission_Repository(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, revoked.IsUserFastEnabled())
 	require.True(t, opted.IsUserFastEnabled(), "previously admitted request lost its snapshot")
-	require.Equal(t, warmLookups, auth.AuthLookupMetrics().Total, "expected subsequent reads to hit the positive auth cache")
+	require.Equal(t, warmLookups+2, auth.AuthLookupMetrics().Total, "two policy reads, no full reload or extra WS lookup")
 	require.NoError(t, groups.UpdateWithPolicies(ctx, group, enable))
 	for _, k := range []*service.APIKey{k1, k2} {
 		stored, err := keys.GetByKeyForAuth(ctx, k.Key)
@@ -105,6 +105,15 @@ func TestUserKeyFastPermission_Repository(t *testing.T) {
 	require.NoError(t, keys.Update(ctx, k1, fastOnly))
 	k1.GroupID = nil
 	require.NoError(t, keys.Update(ctx, k1, service.APIKeyUpdateFields{GroupID: true}))
+	// The binding changed after the service read its copy. Neither direction
+	// of a pending UI toggle can write into the new binding.
+	stale := *k1
+	stale.GroupID = &group.ID
+	for _, enabled := range []bool{true, false} {
+		stale.UserFastEnabled = enabled
+		err = keys.Update(ctx, &stale, service.APIKeyUpdateFields{UserFastEnabled: true, ExpectedGroupID: &group.ID})
+		require.ErrorIs(t, err, service.ErrFastGroupChanged)
+	}
 	k1.GroupID = &group.ID
 	require.NoError(t, keys.Update(ctx, k1, service.APIKeyUpdateFields{GroupID: true}))
 	stored, err := keys.GetByID(ctx, k1.ID)

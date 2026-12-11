@@ -1239,7 +1239,7 @@ import type { Column } from '@/components/common/types'
 import type { BatchApiKeyUsageStats } from '@/api/usage'
 import { formatDateTime } from '@/utils/format'
 import Toggle from '@/components/common/Toggle.vue'
-import { extractApiErrorMessage } from '@/utils/apiError'
+import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import { maskApiKey } from '@/utils/maskApiKey'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import { platformBadgeLightClass } from '@/utils/platformColors'
@@ -1755,16 +1755,25 @@ const editKey = (key: ApiKey) => {
 const pendingFastSettings = reactive(new Map<number, boolean>())
 
 const saveFastSetting = async (key: ApiKey, enabled: boolean) => {
-  if (!key.group?.allow_user_key_fast || pendingFastSettings.has(key.id)) return
+  if (!key.group_id || !key.group?.allow_user_key_fast || pendingFastSettings.has(key.id)) return
   pendingFastSettings.set(key.id, enabled)
   try {
-    const saved = await keysAPI.update(key.id, { user_fast_enabled: enabled })
+    const saved = await keysAPI.update(key.id, { expected_group_id: key.group_id, user_fast_enabled: enabled })
     const current = apiKeys.value.find(item => item.id === key.id)
     if (current && current.group_id === saved.group_id) {
       current.user_fast_enabled = saved.user_fast_enabled
     }
+    // A list already in flight may have read the row before this write committed.
+    if (loading.value && !abortController?.signal.aborted) void loadApiKeys()
   } catch (error) {
-    appStore.showError(extractApiErrorMessage(error, t('keys.failedToUpdateStatus')))
+    if (abortController?.signal.aborted) return
+    const reason = extractApiErrorCode(error)
+    if (reason === 'API_KEY_FAST_GROUP_CHANGED' || reason === 'USER_KEY_FAST_NOT_ALLOWED') {
+      appStore.showError(t('keys.fastGroupChanged'))
+      await loadApiKeys()
+    } else {
+      appStore.showError(extractApiErrorMessage(error, t('keys.failedToUpdateStatus')))
+    }
   } finally {
     pendingFastSettings.delete(key.id)
   }
@@ -2134,6 +2143,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  abortController?.abort()
   document.removeEventListener('click', closeGroupSelector)
   if (resetTimer) clearInterval(resetTimer)
 })

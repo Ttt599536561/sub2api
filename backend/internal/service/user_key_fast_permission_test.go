@@ -33,7 +33,7 @@ func TestUserKeyFastPermission_CreateGroupConflicts(t *testing.T) {
 func TestUserKeyFastPermission_KeyOwnerAndGrant(t *testing.T) {
 	key := &APIKey{ID: 10, UserID: 7, GroupID: new(int64(3)), Group: &Group{ID: 3, Platform: PlatformOpenAI}}
 	svc, repo := newUpdateFieldsAPIKeyService(key)
-	req := UpdateAPIKeyRequest{UserFastEnabled: new(true)}
+	req := UpdateAPIKeyRequest{UserFastEnabled: new(true), ExpectedGroupID: key.GroupID}
 	ctx := context.Background()
 	_, err := svc.Update(ctx, key.ID, 77, req)
 	require.ErrorIs(t, err, ErrInsufficientPerms)
@@ -44,7 +44,7 @@ func TestUserKeyFastPermission_KeyOwnerAndGrant(t *testing.T) {
 	got, err := svc.Update(ctx, key.ID, key.UserID, req)
 	require.NoError(t, err)
 	require.True(t, got.UserFastEnabled)
-	require.Equal(t, []APIKeyUpdateFields{{UserFastEnabled: true}}, repo.updateFields)
+	require.Equal(t, []APIKeyUpdateFields{{UserFastEnabled: true, ExpectedGroupID: key.GroupID}}, repo.updateFields)
 	// Older clients save their own fields without resetting existing consent.
 	key.UserFastEnabled = true
 	got, err = svc.Update(ctx, key.ID, key.UserID, UpdateAPIKeyRequest{Name: new("new name")})
@@ -52,6 +52,23 @@ func TestUserKeyFastPermission_KeyOwnerAndGrant(t *testing.T) {
 	require.True(t, got.UserFastEnabled)
 	require.Equal(t, APIKeyUpdateFields{Name: true}, repo.updateFields[1])
 	key.GroupID, key.Group = nil, nil
+	req.ExpectedGroupID = nil
 	_, err = svc.Update(ctx, key.ID, key.UserID, req)
 	require.ErrorIs(t, err, ErrUserFastNotAllowed)
+}
+
+func TestUserKeyFastConsentRequiresDisplayedGroup(t *testing.T) {
+	group := &Group{ID: 8, Platform: PlatformOpenAI, AllowUserKeyFast: true}
+	key := &APIKey{ID: 10, UserID: 7, GroupID: &group.ID, Group: group}
+	svc, repo := newUpdateFieldsAPIKeyService(key)
+	for _, req := range []UpdateAPIKeyRequest{
+		{UserFastEnabled: new(true)},
+		{UserFastEnabled: new(true), ExpectedGroupID: new(int64(7))},
+		{UserFastEnabled: new(false), ExpectedGroupID: new(int64(7))},
+	} {
+		_, err := svc.Update(context.Background(), key.ID, key.UserID, req)
+		require.ErrorIs(t, err, ErrFastGroupChanged)
+	}
+	require.Empty(t, repo.updateFields)
+	require.False(t, key.UserFastEnabled)
 }

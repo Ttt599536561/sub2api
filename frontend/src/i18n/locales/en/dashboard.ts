@@ -145,6 +145,7 @@ export default {
     failedToDelete: 'Failed to delete API key',
     failedToUpdateStatus: 'Failed to update API key status',
     userFastLabel: 'Enable Fast (2× billing)',
+    fastGroupChanged: 'The key’s group or Fast permission changed. Check its current group before trying again.',
     clickToChangeGroup: 'Click to change group',
     groupChangedSuccess: 'Group changed successfully',
     failedToChangeGroup: 'Failed to change group',

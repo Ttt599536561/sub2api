@@ -145,6 +145,7 @@ export default {
     failedToDelete: '删除 API 密钥失败',
     failedToUpdateStatus: '更新 API 密钥状态失败',
     userFastLabel: '开启Fast（2倍计费）',
+    fastGroupChanged: '密钥分组或 Fast 权限已变更，请核对当前分组后再操作。',
     clickToChangeGroup: '点击更换分组',
     groupChangedSuccess: '分组更换成功',
     failedToChangeGroup: '更换分组失败',

@@ -38,17 +38,8 @@ func (r *openAIWSTurnReservations) reserve(ctx context.Context, turn int, billin
 	if err != nil {
 		return err
 	}
-	if fresh != nil && fresh.Group != nil && apiKey != nil {
-		keyCopy := *apiKey
-		// Refresh the subscription prices while keeping the connection's Fast policy.
-		group := *fresh.Group
-		if apiKey.Group != nil && apiKey.Group.ID == group.ID {
-			group.AllowUserKeyFast = apiKey.Group.AllowUserKeyFast
-			group.ForceOpenAIUltrafast = apiKey.Group.ForceOpenAIUltrafast
-		}
-		keyCopy.Group = &group
-		apiKey = &keyCopy
-	}
+	// Estimate against the turn's billing key. The refreshed subscription
+	// supplies the current term, credit and quota limits for admission.
 	// Recompute transport/account mapping from this payload, never the first frame.
 	ctx = gateway.WithOpenAIWSModelRouting(ctx, payload)
 	reservationCtx, done, err := reserveInflightBalanceCtx(ctx, billing, gateway, apiKey, fresh, tokenInflightEstimate(model, payload))

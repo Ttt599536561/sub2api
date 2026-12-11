@@ -418,6 +418,8 @@ type InflightEstimateRequest struct {
 	Kind      InflightEstimateKind
 	// SkipForcedServiceTier retains standard token estimates for dedicated non-generation endpoints.
 	SkipForcedServiceTier bool
+	// OpenAIHTTPResponses distinguishes HTTP body transformations from WS and Chat routes.
+	OpenAIHTTPResponses bool
 	// ImageOnlyRequest exempts flat image fees, not token prices, from forced Ultrafast.
 	ImageOnlyRequest bool
 	// ImageToolModel may survive the image bridge instead of the account-mapped model.
@@ -909,8 +911,7 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 	}
 	// A scoped global filter can give two accounts forwarding the same billing
 	// model different outbound tiers. Price each eligible route before taking the maximum.
-	if len(candidates) == 0 && keyFast && QuotaPlatform(ctx, apiKey) == PlatformOpenAI &&
-		(d.snapshot != nil || (d.openAI != nil && d.openAI.accountRepo != nil)) {
+	if len(candidates) == 0 && keyFast && QuotaPlatform(ctx, apiKey) == PlatformOpenAI {
 		candidates = []string{PlatformOpenAI}
 	}
 	if len(candidates) > 0 {
@@ -941,9 +942,6 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		logInflightUnpriced(req.Model, apiKey.GroupID)
 		return 0, false
 	}
-	if keyFast && QuotaPlatform(ctx, apiKey) == PlatformOpenAI {
-		best *= inflightUserFastFactor(ctx, apiKey, nil, req.Model)
-	}
 	return best, true
 }
 
@@ -955,6 +953,13 @@ func inflightUserFastFactor(ctx context.Context, key *APIKey, account *Account, 
 		return UserKeyFastChargeMultiplier
 	}
 	if account == nil {
+		// Without a route, a model-specific filter on the public name
+		// cannot establish the tier of an account mapping or a compact retry.
+		for _, rule := range settings.Rules {
+			if len(rule.ModelWhitelist) > 0 {
+				return UserKeyFastChargeMultiplier
+			}
+		}
 		oauth := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth}
 		apiKey := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
 		return math.Max(inflightUserFastFactor(ctx, key, oauth, wireModel), inflightUserFastFactor(ctx, key, apiKey, wireModel))
@@ -1041,8 +1046,18 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		messagesFallback = key.Group.MessagesDispatchModelForRoute(selectionCtx, routed)
 	}
 	keyFast := platform == PlatformOpenAI && req.Kind == InflightEstimateToken && !req.SkipForcedServiceTier && key.IsUserFastEnabled()
-	quoteRoute := func(model string, account *Account, wireModel string) inflightPoolQuote {
+	quoteRoute := func(model string, account *Account, wireModel string, flatImage bool) inflightPoolQuote {
 		q := quoteModel(model)
+		if flatImage {
+			cost, confirmed := d.flatImageEstimate(ctx, key, model, max(1, req.Units), imageRate)
+			// A Spark host can strip the image tool and settle as text. When
+			// the route is unknown, either outcome is possible as well.
+			if confirmed && account != nil && !isCodexSparkModel(wireModel) {
+				q.cost, q.priced = cost+searchCost, true
+			} else {
+				q.cost = math.Max(q.cost, cost+searchCost)
+			}
+		}
 		if keyFast && (account == nil || account.Platform == PlatformOpenAI) {
 			if account != nil && endpoint == CompositeRouteEndpointMessages &&
 				resolveUpstreamProtocol(account, APIProtocolAnthropic, wireModel, nil) == APIProtocolAnthropic {
@@ -1083,14 +1098,30 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		accounts, err = d.openAI.listSchedulableOpenAIRepoBucket(ctx, key.GroupID, platform)
 	}
 	if (d.snapshot == nil && !hasRepository) || err != nil {
+		model := mapping.MappedModel
 		if fixed != "" {
-			return quoteRoute(fixed, nil, mapping.MappedModel)
+			model = fixed
 		}
-		q := quoteRoute(mapping.MappedModel, nil, mapping.MappedModel)
-		// An account may override even an identified catalog model. Keep
-		// the known amount for fail-open, but only the pinned explicit
-		// charge above can prove completeness without the account snapshot.
-		q.priced = false
+		q := quoteRoute(model, nil, mapping.MappedModel, false)
+		if keyFast && req.OpenAIHTTPResponses {
+			// Keep known image and compact prices for fail-open admission.
+			// Without an account we cannot prove which mappings, protocol
+			// or model-specific Fast rule will be used.
+			if req.ImageOnlyRequest {
+				for _, imageModel := range []string{model, req.ImageToolModel} {
+					if imageModel != "" {
+						imageQuote := quoteRoute(imageModel, nil, "", true)
+						q.cost = math.Max(q.cost, imageQuote.cost)
+					}
+				}
+			}
+			if fixed == "" && (req.OpenAICompactPath || req.OpenAICompactionFallback) {
+				if compact := resolveOpenAICompactFallbackModelWithConfig(d.cfg, nil, mapping.MappedModel); compact != "" {
+					q.cost = math.Max(q.cost, quoteRoute(compact, nil, compact, false).cost)
+				}
+			}
+		}
+		q.priced = q.priced && fixed != ""
 		return q
 	}
 
@@ -1122,9 +1153,9 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 			return quoteModel(fixed)
 		}
 
-		include := func(billingModel, wireModel string) {
+		include := func(billingModel, wireModel string, flatImage bool) {
 			if fixed != "" {
-				q := quoteRoute(fixed, account, wireModel)
+				q := quoteRoute(fixed, account, wireModel, flatImage)
 				result.eligible = true
 				result.cost = math.Max(result.cost, q.cost)
 				result.priced = result.priced && q.priced
@@ -1133,7 +1164,7 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 			candidates := d.poolAccountBillingModels(key.Group, account, openAI, public, mapping, billingModel, wireModel, resolvePrice)
 			result.eligible = true
 			for _, model := range candidates {
-				q := quoteRoute(model, account, wireModel)
+				q := quoteRoute(model, account, wireModel, flatImage)
 				result.cost = math.Max(result.cost, q.cost)
 				if q.priced {
 					return
@@ -1143,7 +1174,7 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		}
 		if len(textRoutes) > 0 {
 			for _, route := range textRoutes {
-				include(route.billing, route.wire)
+				include(route.billing, route.wire, false)
 			}
 			continue
 		}
@@ -1151,7 +1182,35 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		if _, custom := ctx.Value(openAIRequestModelResolverKey{}).(openAIRequestModelResolver); openAI && !custom {
 			billingModel, upstream = resolveOpenAIForwardMappedModels(account, mapping.MappedModel, req.OpenAICompactPath)
 		}
-		include(billingModel, upstream)
+		if !keyFast || !openAI || !req.OpenAIHTTPResponses || shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
+			include(billingModel, upstream, false)
+			continue
+		}
+		compactModel := ""
+		if req.OpenAICompactPath || req.OpenAICompactionFallback {
+			compactModel = resolveOpenAICompactFallbackModelWithConfig(d.cfg, account, mapping.MappedModel)
+		}
+		if req.OpenAICompactPath && compactModel != "" {
+			upstream = compactModel
+		}
+		// The image tool retains its own billing model. Fast policy sees
+		// the text model that hosts the tool on non-passthrough Responses.
+		flatImage := false
+		if !req.OpenAICompactPath && !account.IsOpenAIPassthroughEnabled() && isOpenAIImageGenerationModel(upstream) {
+			billingModel = upstream
+			upstream = openAIImagesResponsesMainModelValue()
+			flatImage = req.ImageOnlyRequest
+			if req.ImageToolModel != "" && req.ImageToolModel != billingModel {
+				include(req.ImageToolModel, upstream, flatImage)
+			}
+		}
+		include(billingModel, upstream, flatImage)
+		// A native compaction trigger may retry on the same account. A
+		// locally blocked first attempt cannot reach that upstream retry.
+		if req.OpenAICompactionFallback && compactModel != "" && compactModel != upstream &&
+			inflightUserFastFactor(ctx, key, account, upstream) != 0 {
+			include(billingModel, compactModel, false)
+		}
 	}
 	return result
 }

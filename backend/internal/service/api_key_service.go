@@ -28,6 +28,7 @@ import (
 
 var (
 	ErrAPIKeyNotFound     = infraerrors.NotFound("API_KEY_NOT_FOUND", "api key not found")
+	ErrFastGroupChanged   = infraerrors.Conflict("API_KEY_FAST_GROUP_CHANGED", "API key group or Fast permission changed. Refresh the key and try again.")
 	ErrUserFastNotAllowed = infraerrors.Forbidden("USER_KEY_FAST_NOT_ALLOWED", "group does not authorize this key to enable Fast")
 	ErrGroupNotAllowed    = infraerrors.Forbidden("GROUP_NOT_ALLOWED", "user is not allowed to bind this group")
 	// ErrAPIKeyExists is internal only: it may describe a unique-constraint race
@@ -75,6 +76,8 @@ const (
 // 若编辑 Key 时无条件整行回写，并发累计的配额与限流计数就会被旧快照覆盖。
 // 因此调用方必须显式声明要改的列。
 type APIKeyUpdateFields struct {
+	// ExpectedGroupID is a write precondition, never a new binding.
+	ExpectedGroupID *int64
 	UserFastEnabled bool
 	Name            bool
 	Status          bool
@@ -244,6 +247,7 @@ type CreateAPIKeyRequest struct {
 
 // UpdateAPIKeyRequest 更新API Key请求
 type UpdateAPIKeyRequest struct {
+	ExpectedGroupID *int64    `json:"expected_group_id"`
 	UserFastEnabled *bool     `json:"user_fast_enabled"`
 	Name            *string   `json:"name"`
 	GroupID         *int64    `json:"group_id"`
@@ -796,7 +800,9 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 	if !ok {
 		return apiKey, nil
 	}
-	policy, err := reader.GetAPIKeyFastPolicy(ctx, apiKey.ID)
+	policy, err := runAuthLookup(ctx, s, func() (APIKeyFastPolicy, error) {
+		return reader.GetAPIKeyFastPolicy(ctx, apiKey.ID)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -914,6 +920,17 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		}
 	}
 
+	// Consent must name the group shown to the user. A stale switch must
+	// never silently opt a newly assigned group into paid Fast.
+	if req.UserFastEnabled != nil {
+		if req.ExpectedGroupID == nil && *req.UserFastEnabled && apiKey.GroupID != nil {
+			return nil, ErrFastGroupChanged
+		}
+		if req.ExpectedGroupID != nil && (apiKey.GroupID == nil || *req.ExpectedGroupID != *apiKey.GroupID) {
+			return nil, ErrFastGroupChanged
+		}
+	}
+
 	// fields 只登记本次请求真正要改的列。quota_used 与 usage_5h/1d/7d 由计费热路径
 	// 原子递增，除非用户显式点了"重置"，否则这里不用快照把它们写回去。
 	var fields APIKeyUpdateFields
@@ -960,6 +977,7 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		}
 		apiKey.UserFastEnabled = *req.UserFastEnabled
 		fields.UserFastEnabled = true
+		fields.ExpectedGroupID = req.ExpectedGroupID
 	}
 	if req.Status != nil {
 		apiKey.Status = *req.Status

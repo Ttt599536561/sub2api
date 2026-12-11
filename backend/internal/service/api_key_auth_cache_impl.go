@@ -339,8 +339,17 @@ func (s *APIKeyService) lookupAPIKeyForAuth(ctx context.Context, key string) (*A
 	if s == nil || s.apiKeyRepo == nil {
 		return nil, ErrAPIKeyNotFound
 	}
-	if s.authLookupSlots == nil {
+	return runAuthLookup(ctx, s, func() (*APIKey, error) {
 		return s.apiKeyRepo.GetByKeyForAuth(ctx, key)
+	})
+}
+
+// Full key loads and live policy reads share the same database budget.
+// Release each slot before a stale binding triggers a full reload.
+func runAuthLookup[T any](ctx context.Context, s *APIKeyService, lookup func() (T, error)) (T, error) {
+	var zero T
+	if s.authLookupSlots == nil {
+		return lookup()
 	}
 	s.authLookupTotal.Add(1)
 	select {
@@ -351,12 +360,12 @@ func (s *APIKeyService) lookupAPIKeyForAuth(ctx context.Context, key string) (*A
 			<-s.authLookupSlots
 		}()
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return zero, ctx.Err()
 	default:
 		s.authLookupRejected.Add(1)
-		return nil, ErrAPIKeyAuthOverloaded
+		return zero, ErrAPIKeyAuthOverloaded
 	}
-	return s.apiKeyRepo.GetByKeyForAuth(ctx, key)
+	return lookup()
 }
 
 func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEntry) (*APIKey, bool, error) {

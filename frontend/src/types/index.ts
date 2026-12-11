@@ -803,6 +803,7 @@ export interface CreateApiKeyRequest {
 }
 
 export interface UpdateApiKeyRequest {
+  expected_group_id?: number
   user_fast_enabled?: boolean
   name?: string
   group_id?: number | null

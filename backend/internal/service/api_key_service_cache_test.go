@@ -702,3 +702,52 @@ func TestAPIKeyService_GetByKey_SingleflightCollapses(t *testing.T) {
 	}
 	require.Equal(t, int32(1), atomic.LoadInt32(&calls))
 }
+
+type blockingFastPolicyRepo struct {
+	*authRepoStub
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (r *blockingFastPolicyRepo) GetAPIKeyFastPolicy(ctx context.Context, keyID int64) (APIKeyFastPolicy, error) {
+	select {
+	case r.entered <- struct{}{}:
+	default:
+		return APIKeyFastPolicy{}, errors.New("unexpected concurrent database lookup")
+	}
+	select {
+	case <-r.release:
+		return APIKeyFastPolicy{}, nil
+	case <-ctx.Done():
+		return APIKeyFastPolicy{}, ctx.Err()
+	}
+}
+
+func TestAPIKeyService_WarmFastPolicyUsesAuthLookupSlots(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	repo := &blockingFastPolicyRepo{authRepoStub: &authRepoStub{}, entered: make(chan struct{}, 1), release: make(chan struct{})}
+	cache := &authCacheStub{getAuthCache: func(context.Context, string) (*APIKeyAuthCacheEntry, error) {
+		return &APIKeyAuthCacheEntry{Snapshot: &APIKeyAuthSnapshot{Version: apiKeyAuthSnapshotVersion, APIKeyID: 7, UserID: 8}}, nil
+	}}
+	cfg := &config.Config{APIKeyAuth: config.APIKeyAuthCacheConfig{LookupConcurrency: 1, L2TTLSeconds: 60}}
+	svc := NewAPIKeyService(repo, nil, nil, nil, nil, cache, cfg)
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.GetByKey(ctx, "warm")
+		done <- err
+	}()
+	select {
+	case <-repo.entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	_, err := svc.GetByKey(ctx, "warm")
+	require.ErrorIs(t, err, ErrAPIKeyAuthOverloaded)
+	_, err = svc.lookupAPIKeyForAuth(ctx, "miss")
+	require.ErrorIs(t, err, ErrAPIKeyAuthOverloaded)
+	require.Equal(t, APIKeyAuthLookupMetrics{Total: 3, InFlight: 1, Rejected: 2, Capacity: 1}, svc.AuthLookupMetrics())
+	close(repo.release)
+	require.NoError(t, <-done)
+	require.Zero(t, svc.AuthLookupMetrics().InFlight)
+}

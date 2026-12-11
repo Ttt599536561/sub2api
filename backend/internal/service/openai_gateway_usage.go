@@ -701,7 +701,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
 	if applied && selectedPriority {
-		logUserKeyFastSettlement(account, apiKey, result, serviceTier, cost.ActualCost)
+		logUserKeyFastSettlement(account, apiKey, result, usageLog.RequestID, serviceTier, cost.ActualCost)
 	}
 
 	return nil

@@ -3431,6 +3431,17 @@ func testStringPtr(v string) *string {
 func TestOpenAIForwardErrorAlreadyCommunicated(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
+	t.Run("Fast policy refusal is terminal only after the response is written", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, EndpointResponses, nil)
+		before := c.Writer.Size()
+		blocked := &service.OpenAIFastBlockedError{Message: "Fast policy temporarily unavailable"}
+		require.False(t, openAIForwardErrorAlreadyCommunicated(c, before, blocked))
+		c.JSON(http.StatusForbidden, gin.H{"error": gin.H{"message": blocked.Message}})
+		require.True(t, openAIForwardErrorAlreadyCommunicated(c, before, blocked))
+	})
+
 	t.Run("upstream response failed after write", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)

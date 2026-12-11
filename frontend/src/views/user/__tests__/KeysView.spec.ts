@@ -311,7 +311,7 @@ describe('user KeysView column settings', () => {
     expect(switches).toHaveLength(2)
     await switches[0].trigger('click')
     await flushPromises()
-    expect(updateKey).toHaveBeenCalledWith(1, { user_fast_enabled: true })
+    expect(updateKey).toHaveBeenCalledWith(1, { expected_group_id: 7, user_fast_enabled: true })
     expect(switches[0].attributes('aria-checked')).toBe('true')
     expect(switches[1].attributes('aria-checked')).toBe('false')
 
@@ -319,7 +319,61 @@ describe('user KeysView column settings', () => {
     await switches[0].trigger('click')
     await flushPromises()
     expect(switches[0].attributes('aria-checked')).toBe('true')
+    expect(updateKey).toHaveBeenLastCalledWith(1, { expected_group_id: 7, user_fast_enabled: false })
     expect(showError).toHaveBeenCalledWith('Save rejected')
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['API_KEY_FAST_GROUP_CHANGED', 409, 9, true],
+    ['USER_KEY_FAST_NOT_ALLOWED', 403, 7, false],
+  ] as const)('refreshes a rejected Fast change after %s without retrying the write', async (reason, status, currentGroup, allowed) => {
+    const key = { ...createApiKey(), group_id: 7, group: { id: 7, allow_user_key_fast: true } }
+    const page = { items: [key], total: 1, page: 1, pages: 1 }
+    listKeys.mockResolvedValueOnce(page).mockResolvedValue({
+      ...page,
+      items: [{ ...key, group_id: currentGroup, group: { id: currentGroup, allow_user_key_fast: allowed } }],
+    })
+    updateKey.mockRejectedValueOnce({ status, reason })
+    const wrapper = await mountView()
+    await wrapper.get('[role="switch"]').trigger('click')
+    await flushPromises()
+    expect(listKeys).toHaveBeenCalledTimes(2)
+    expect(showError).toHaveBeenCalledWith('keys.fastGroupChanged')
+    expect(updateKey.mock.calls).toEqual([[1, { expected_group_id: 7, user_fast_enabled: true }]])
+    if (allowed) {
+      expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('false')
+      updateKey.mockResolvedValueOnce({ ...key, group_id: currentGroup, user_fast_enabled: true })
+      await wrapper.get('[role="switch"]').trigger('click')
+      await flushPromises()
+      expect(updateKey).toHaveBeenLastCalledWith(1, { expected_group_id: currentGroup, user_fast_enabled: true })
+    } else {
+      expect(wrapper.find('[role="switch"]').exists()).toBe(false)
+    }
+    wrapper.unmount()
+  })
+
+  it('keeps the latest sorted page and committed Fast setting when an older list response arrives last', async () => {
+    const key = { ...createApiKey(), group_id: 7, group: { id: 7, allow_user_key_fast: true }, user_fast_enabled: false }
+    const page = { items: [key], total: 1, page: 1, pages: 1 }
+    let finishOldList!: (value: typeof page) => void
+    let finishSave!: (value: typeof key) => void
+    const saved = { ...key, user_fast_enabled: true }
+    listKeys.mockResolvedValueOnce(page)
+      .mockImplementationOnce(() => new Promise(resolve => { finishOldList = resolve }))
+      .mockResolvedValueOnce({ ...page, items: [{ ...saved, name: 'renamed' }] })
+    updateKey.mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve }))
+    const wrapper = await mountView()
+    await wrapper.get('[role="switch"]').trigger('click')
+    await wrapper.get('[data-test="sort-current-concurrency"]').trigger('click')
+    finishSave(saved)
+    await flushPromises()
+    finishOldList({ ...page, items: [{ ...key, user_fast_enabled: false }] })
+    await flushPromises()
+    expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('true')
+    expect(wrapper.text()).toContain('renamed')
+    expect(listKeys).toHaveBeenCalledTimes(3)
+    expect(listKeys.mock.calls[2][2]).toMatchObject({ sort_by: 'current_concurrency', sort_order: 'asc' })
     wrapper.unmount()
   })
 

@@ -163,8 +163,6 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 
-	c.Request = c.Request.WithContext(h.openAIGatewayService.CaptureResponsesPromptCachePolicy(c.Request.Context(), c, body))
-
 	setOpsRequestContext(c, "", false)
 
 	bodyRef := service.NewRequestBodyRef(body)
@@ -263,6 +261,8 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		}
 		c.Request = c.Request.WithContext(maskedCtx)
 	}
+
+	c.Request = c.Request.WithContext(h.openAIGatewayService.CaptureResponsesPromptCachePolicy(c.Request.Context(), c, body))
 
 	// Track if we've started streaming (for error handling)
 	streamStarted := false

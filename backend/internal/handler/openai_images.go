@@ -63,13 +63,6 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	}
 
 	setOpsRequestContext(c, "", false)
-	policyBody := body
-	if isMultipartImagesContentType(c.GetHeader("Content-Type")) {
-		// Freeze the group here. The form parser extracts any explicit key
-		// while reading the parts, without scanning image bytes as JSON.
-		policyBody = nil
-	}
-	c.Request = c.Request.WithContext(h.gatewayService.CaptureResponsesPromptCachePolicy(c.Request.Context(), c, policyBody))
 
 	parsed, err := h.gatewayService.ParseOpenAIImagesRequest(c, body)
 	if err != nil {
@@ -102,6 +95,12 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		h.errorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
+	policyBody := body
+	if parsed.Multipart {
+		// The form parser already extracted the key; avoid scanning image data as JSON.
+		policyBody = nil
+	}
+	c.Request = c.Request.WithContext(h.gatewayService.CaptureResponsesPromptCachePolicy(c.Request.Context(), c, policyBody))
 	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIImages, requestModel, parsed.ModerationBody()); decision != nil && !decision.AllowNextStage {
 		h.openAISecurityAuditError(c, decision)
 		return

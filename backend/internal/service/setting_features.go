@@ -989,6 +989,11 @@ func (s *SettingService) SetBetaPolicySettings(ctx context.Context, settings *Be
 
 // GetOpenAIFastPolicySettings 获取 OpenAI fast 策略配置
 func (s *SettingService) GetOpenAIFastPolicySettings(ctx context.Context) (*OpenAIFastPolicySettings, error) {
+	return s.readOpenAIFastPolicySettings(ctx, false)
+}
+
+// Paid opt-ins must not interpret malformed settings as authorization.
+func (s *SettingService) readOpenAIFastPolicySettings(ctx context.Context, strict bool) (*OpenAIFastPolicySettings, error) {
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyOpenAIFastPolicySettings)
 	if err != nil {
 		if errors.Is(err, ErrSettingNotFound) {
@@ -1005,6 +1010,9 @@ func (s *SettingService) GetOpenAIFastPolicySettings(ctx context.Context) (*Open
 		// JSON 损坏时静默 fallback 到默认配置会让策略意外失效（管理员配
 		// 置的 block/filter 规则被忽略）。记录 Warn 让运维能在出现异常
 		// 行为时定位到 settings 表里的脏数据。
+		if strict {
+			return nil, fmt.Errorf("decode openai fast policy settings: %w", err)
+		}
 		slog.Warn("failed to unmarshal openai fast policy settings, falling back to defaults",
 			"error", err,
 			"key", SettingKeyOpenAIFastPolicySettings)

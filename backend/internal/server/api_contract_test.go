@@ -1444,6 +1444,33 @@ func TestAPIContracts(t *testing.T) {
 	}
 }
 
+func TestUserKeyFastUpdateContract(t *testing.T) {
+	deps := newContractDeps(t)
+	group := &service.Group{ID: 8, Platform: service.PlatformOpenAI, AllowUserKeyFast: true}
+	deps.apiKeyRepo.MustSeed(&service.APIKey{
+		ID: 42, UserID: 1, GroupID: &group.ID, Group: group, Name: "K1", Key: "test-key-r9",
+	})
+	put := func(payload string) (int, string) {
+		return doRequest(t, deps.router, http.MethodPut, "/api/v1/keys/42", payload, map[string]string{"Content-Type": "application/json"})
+	}
+	for _, stale := range []string{
+		`{"user_fast_enabled":true}`,
+		`{"expected_group_id":7,"user_fast_enabled":true,"name":"stale"}`,
+	} {
+		status, body := put(stale)
+		require.Equal(t, http.StatusConflict, status, body)
+		require.Contains(t, body, "API_KEY_FAST_GROUP_CHANGED")
+		require.False(t, deps.apiKeyRepo.byID[42].UserFastEnabled)
+		require.Equal(t, "K1", deps.apiKeyRepo.byID[42].Name)
+	}
+	status, body := put(`{"expected_group_id":8,"user_fast_enabled":true}`)
+	require.Equal(t, http.StatusOK, status, body)
+	require.True(t, deps.apiKeyRepo.byID[42].UserFastEnabled)
+	status, body = put(`{"name":"updated"}`)
+	require.Equal(t, http.StatusOK, status, body)
+	require.True(t, deps.apiKeyRepo.byID[42].UserFastEnabled)
+}
+
 func TestDailyResetEnabledPublicDTOContract(t *testing.T) {
 	group := dto.GroupFromService(&service.Group{AllowSubscriptionDayReset: true})
 	require.True(t, group.AllowSubscriptionDayReset)
@@ -1579,6 +1606,7 @@ func newContractDeps(t *testing.T) *contractDeps {
 	v1Keys.Use(jwtAuth)
 	v1Keys.GET("/keys", apiKeyHandler.List)
 	v1Keys.POST("/keys", apiKeyHandler.Create)
+	v1Keys.PUT("/keys/:id", apiKeyHandler.Update)
 	v1Keys.GET("/groups/available", apiKeyHandler.GetAvailableGroups)
 
 	v1Usage := v1.Group("")

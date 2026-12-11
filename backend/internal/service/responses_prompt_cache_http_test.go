@@ -263,3 +263,52 @@ func TestResponsesPromptCacheHTTPRespectsFinalURLAndBody(t *testing.T) {
 		require.Equal(t, path != "/custom/v4/responses", gjson.GetBytes(received.body, "prompt_cache_key").Exists())
 	}
 }
+
+func TestResponsesPromptCacheHTTPGrokMetadataSessions(t *testing.T) {
+	svc, account, requests := newCachePolicyHTTPTest(t, nil)
+	account.Platform = PlatformGrok
+	group := &Group{ID: 7, Platform: PlatformGrok, ResponsesPromptCacheKeyEnabled: true}
+	send := func(sessionID, input string) string {
+		t.Helper()
+		metadata, err := json.Marshal(map[string]string{"session_id": sessionID})
+		require.NoError(t, err)
+		body, err := json.Marshal(map[string]any{
+			"model": "grok-4.5", "input": input, "metadata": map[string]string{"user_id": string(metadata)},
+		})
+		require.NoError(t, err)
+		c := openAIChatSessionTestContext("/v1/responses", 17, nil, body)
+		c.Set("api_key", &APIKey{ID: 17, GroupID: &group.ID, Group: group})
+		ctx := svc.CaptureResponsesPromptCachePolicy(c.Request.Context(), c, body)
+		require.NoError(t, forwardCachePolicyRequest(svc, ctx, c, account, body))
+		require.Len(t, requests, 1)
+		key := gjson.GetBytes((<-requests).body, "prompt_cache_key").Str
+		require.Len(t, key, 64)
+		return key
+	}
+	first := send("session-A", "hello")
+	require.Equal(t, first, send("session-A", "next turn"))
+	require.NotEqual(t, first, send("session-B", "hello"))
+}
+
+func TestResponsesPromptCacheHTTPPreservesUpstreamTypeValidation(t *testing.T) {
+	svc, account, requests := newCachePolicyHTTPTest(t, func(w http.ResponseWriter, req cachePolicyWireRequest) {
+		w.Header().Set("Content-Type", "application/json")
+		if key := gjson.GetBytes(req.body, "prompt_cache_key"); key.Type != gjson.String {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":{"message":"prompt_cache_key must be a string","type":"invalid_request_error"}}`)
+			return
+		}
+		fmt.Fprint(w, `{"id":"resp_1","status":"completed","output":[]}`)
+	})
+	group := &Group{ID: 7, Platform: PlatformOpenAI, ResponsesPromptCacheKeyEnabled: true}
+	account.Extra["openai_passthrough"] = true
+	for _, raw := range []string{"17", "false", "[]", "{}"} {
+		t.Run(raw, func(t *testing.T) {
+			body := []byte(`{"model":"gpt-5.4","input":"hello","prompt_cache_key":` + raw + "}")
+			c, ctx := cachePolicyHTTPContext(svc, "/v1/responses", body, group)
+			require.Error(t, forwardCachePolicyRequest(svc, ctx, c, account, body))
+			require.Len(t, requests, 1)
+			require.Equal(t, raw, gjson.GetBytes((<-requests).body, "prompt_cache_key").Raw)
+		})
+	}
+}

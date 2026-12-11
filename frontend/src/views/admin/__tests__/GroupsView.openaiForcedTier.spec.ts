@@ -72,6 +72,9 @@ vi.mock("vue-i18n", async () => {
   };
 });
 
+const auth = vi.hoisted(() => ({ isSimpleMode: false }));
+vi.mock("@/stores/auth", () => ({ useAuthStore: () => auth }));
+
 const sourceGroup = {
   id: 42,
   name: "OpenAI",
@@ -234,6 +237,7 @@ const submit = async (wrapper: ReturnType<typeof mountView>) => {
 
 describe("GroupsView OpenAI forced service tier", () => {
   beforeEach(() => {
+    auth.isSimpleMode = false;
     localStorage.clear();
     listGroups.mockReset();
     getModelAllowlistCandidates.mockReset();
@@ -248,6 +252,26 @@ describe("GroupsView OpenAI forced service tier", () => {
     getCapacitySummary.mockResolvedValue([]);
     getLiveCapability.mockResolvedValue({ supported: false });
     updateGroup.mockResolvedValue({});
+  });
+
+  it.each([false, true])("omits untouched gateway policies when saving a name in simple mode %s", async (simple) => {
+    auth.isSimpleMode = simple;
+    const wrapper = await openEditDialog({ ...sourceGroup, allow_user_key_fast: true, responses_prompt_cache_key_enabled: true });
+    await wrapper.get("#edit-group-form input[type=text]").setValue("New group name");
+    const update = await submit(wrapper);
+    expect(update.name).toBe("New group name");
+    for (const field of ["allow_user_key_fast", "force_openai_fast", "force_openai_ultrafast", "free_openai_fast", "responses_prompt_cache_key_enabled", "platform"]) {
+      expect(update).not.toHaveProperty(field);
+    }
+    wrapper.unmount();
+  });
+
+  it("still saves an edited cache policy in simple mode", async () => {
+    auth.isSimpleMode = true;
+    const wrapper = await openEditDialog(sourceGroup);
+    await wrapper.get("#edit-responses-cache-key").trigger("click");
+    expect(await submit(wrapper)).toMatchObject({ responses_prompt_cache_key_enabled: true });
+    wrapper.unmount();
   });
 
   it.each([
@@ -290,12 +314,14 @@ describe("GroupsView OpenAI forced service tier", () => {
   it.each([
     [{ force_openai_fast: true, force_openai_ultrafast: false }],
     [{ force_openai_fast: false, force_openai_ultrafast: true }],
-  ])("loads and resaves the stored flags %o unchanged", async (flags) => {
+  ])("loads the stored flags %o and omits them from an unrelated update", async (flags) => {
     const wrapper = await openEditDialog({ ...sourceGroup, ...flags });
 
     expect(isOn(wrapper, "fast")).toBe(flags.force_openai_fast);
     expect(isOn(wrapper, "ultrafast")).toBe(flags.force_openai_ultrafast);
-    expect(await submit(wrapper)).toMatchObject(flags);
+    const update = await submit(wrapper);
+    expect(update).not.toHaveProperty('force_openai_fast');
+    expect(update).not.toHaveProperty('force_openai_ultrafast');
 
     wrapper.unmount();
   });
@@ -364,6 +390,15 @@ describe("GroupsView OpenAI forced service tier", () => {
     expect(await submit(wrapper)).toMatchObject({
       model_pricing: [{ fast_multiplier: 3, flex_multiplier: null, ultrafast_multiplier: 5 }],
     });
+    wrapper.unmount();
+  });
+
+  it("leaves both legacy forced tiers untouched when the administrator only edits the name", async () => {
+    const wrapper = await openEditDialog({ ...sourceGroup, force_openai_fast: true, force_openai_ultrafast: true });
+    await wrapper.get('#edit-group-form input[type=text]').setValue('Renamed');
+    const update = await submit(wrapper);
+    expect(update).not.toHaveProperty('force_openai_fast');
+    expect(update).not.toHaveProperty('force_openai_ultrafast');
     wrapper.unmount();
   });
 

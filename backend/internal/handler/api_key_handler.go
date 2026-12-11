@@ -48,6 +48,7 @@ type CreateAPIKeyRequest struct {
 
 // UpdateAPIKeyRequest represents the update API key request payload
 type UpdateAPIKeyRequest struct {
+	ExpectedGroupID *int64    `json:"expected_group_id"`
 	UserFastEnabled *bool     `json:"user_fast_enabled"`
 	Name            string    `json:"name"`
 	GroupID         *int64    `json:"group_id"`
@@ -267,6 +268,7 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 	}
 	svcReq.GroupID = req.GroupID
 	svcReq.UserFastEnabled = req.UserFastEnabled
+	svcReq.ExpectedGroupID = req.ExpectedGroupID
 	if req.Status != "" {
 		svcReq.Status = &req.Status
 	}

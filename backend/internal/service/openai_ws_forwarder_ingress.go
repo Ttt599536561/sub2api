@@ -282,6 +282,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		if turn > 1 {
 			turnCtx = s.CaptureResponsesPromptCacheFramePolicy(ctx, c, trimmed)
 		}
+		if err := responsesPromptCacheReadError(turnCtx); err != nil {
+			return openAIWSClientPayload{}, err
+		}
 		requestedReasoningEffort := CanonicalRequestedReasoningEffort(normalized, strings.TrimSpace(values[1].String()))
 		if next, policyErr := applyOpenAIWSReasoningEffortPolicy(normalized, hooks); policyErr != nil {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)

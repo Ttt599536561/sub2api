@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -15,11 +16,13 @@ import (
 )
 
 type responsesPolicyTestStore struct {
+	reads   int
 	enabled map[int64]bool
 	err     error
 }
 
 func (r *responsesPolicyTestStore) GetResponsesPromptCacheKeyEnabled(_ context.Context, id int64) (bool, error) {
+	r.reads++
 	return r.enabled[id], r.err
 }
 
@@ -104,4 +107,70 @@ func TestResponsesPromptCachePolicyDistinguishesHTTPFromWS(t *testing.T) {
 	require.NoError(t, applyResponsesPromptCachePolicyToMap(wsCtx, decoded))
 	require.Equal(t, "inner-key", decoded["response"].(map[string]any)["prompt_cache_key"])
 	require.NotContains(t, decoded, "prompt_cache_key")
+}
+
+func TestResponsesPromptCacheReadsOnlyForPossibleGeneration(t *testing.T) {
+	ctx := context.Background()
+	mixed := WithCompositeCandidatePlatforms(ctx, []string{PlatformAnthropic, PlatformGrok})
+	native := WithCompositeCandidatePlatforms(ctx, []string{PlatformAnthropic, PlatformGemini})
+	fallbackID := int64(9)
+	for _, tc := range []struct {
+		name, path string
+		group      Group
+		ctx        context.Context
+		wantReads  int
+	}{
+		{"native Messages", "/v1/messages", Group{Platform: PlatformAnthropic}, ctx, 0},
+		{"normal Responses", "/v1/responses", Group{Platform: PlatformOpenAI}, ctx, 1},
+		{"native candidates", "/v1/messages", Group{Platform: PlatformComposite}, native, 0},
+		{"mixed candidates", "/v1/messages", Group{Platform: PlatformComposite}, mixed, 1},
+		{"native pin", "/v1/messages", Group{Platform: PlatformComposite}, WithResolvedTargetPlatform(mixed, PlatformGemini), 0},
+		{"cross group fallback", "/v1/messages", Group{Platform: PlatformAnthropic, ClaudeCodeOnly: true, FallbackGroupID: &fallbackID}, ctx, 1},
+		{"OpenAI compact", "/v1/responses/compact", Group{Platform: PlatformOpenAI}, ctx, 0},
+		{"Grok compact conversion", "/v1/responses/compact", Group{Platform: PlatformGrok}, ctx, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &responsesPolicyTestStore{}
+			svc := &OpenAIGatewayService{responsesPromptCacheReader: store}
+			c := openAIChatSessionTestContext(tc.path, 17, nil, nil)
+			tc.group.ID = 7
+			c.Set("api_key", &APIKey{ID: 17, GroupID: &tc.group.ID, Group: &tc.group})
+			next := svc.CaptureResponsesPromptCachePolicy(tc.ctx, c, []byte("{}"))
+			require.Equal(t, tc.wantReads, store.reads)
+			require.Equal(t, tc.wantReads > 0, next.Value(responsesPromptCachePolicyContextKey{}) != nil)
+		})
+	}
+}
+
+func TestResponsesPromptCacheLocalFailureSkipsAccountScoring(t *testing.T) {
+	store := &responsesPolicyTestStore{err: errors.New("group database unavailable")}
+	svc := &OpenAIGatewayService{responsesPromptCacheReader: store, rateLimitService: newOpenAIAdvancedSchedulerRateLimitService("true")}
+	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+	account := &Account{ID: 101, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	group := &Group{ID: 7, Platform: PlatformOpenAI}
+	c, ctx := cachePolicyHTTPContext(svc, "/v1/responses", nil, group)
+	req, err := newResponsesHTTPPost(ctx, "https://example.org/v1/responses", []byte("{}"))
+	require.NoError(t, err)
+	_, httpErr := svc.doOpenAIUpstream(req, "", account)
+	wsCtx := svc.CaptureResponsesPromptCacheFramePolicy(ctx, c, nil)
+	_, wsErr := applyResponsesPromptCachePolicyToFrame(wsCtx, []byte("{}"))
+	mapErr := applyResponsesPromptCachePolicyToMap(wsCtx, map[string]any{})
+
+	imageBody := []byte(`{"model":"gpt-image-1","prompt":"draw"}`)
+	images, imageCtx := cachePolicyHTTPContext(svc, "/v1/images/generations", imageBody, group)
+	parsed, err := svc.ParseOpenAIImagesRequest(images, imageBody)
+	require.NoError(t, err)
+	imageAccount := &Account{ID: 102, Platform: PlatformOpenAI, Type: AccountTypeOAuth,
+		Credentials: map[string]any{"access_token": "test-token"}}
+	_, imageErr := svc.ForwardImages(imageCtx, images, imageAccount, imageBody, parsed, "")
+	for _, local := range []error{httpErr, wsErr, mapErr, imageErr} {
+		require.ErrorIs(t, local, store.err)
+		require.ErrorIs(t, local, errPrepareResponsesCachePolicy)
+		svc.ReportOpenAIAccountScheduleResult(account, "model", false, nil, local)
+	}
+	svc.ReportOpenAIAccountScheduleResult(account, "model", false, nil, fmt.Errorf("blocked: %w", &OpenAIFastBlockedError{Message: "local policy unavailable"}))
+	require.Zero(t, svc.SnapshotOpenAIAccountSchedulerMetrics().RuntimeStatsAccountCount)
+	svc.ReportOpenAIAccountScheduleResult(account, "model", false, nil, errors.New("upstream unavailable"))
+	score, _, _ := svc.openaiAccountStats.snapshot(account.ID)
+	require.Positive(t, score)
 }

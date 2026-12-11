@@ -40,7 +40,11 @@ func extractClaudeCodeSessionIDFromPayload(body []byte) string {
 	if len(body) == 0 {
 		return ""
 	}
-	userID := strings.TrimSpace(gjson.GetBytes(body, "metadata.user_id").String())
+	return claudeCodeSessionIDFromUserID(gjson.GetBytes(body, "metadata.user_id").String())
+}
+
+func claudeCodeSessionIDFromUserID(userID string) string {
+	userID = strings.TrimSpace(userID)
 	if userID == "" {
 		return ""
 	}

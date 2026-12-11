@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -22,6 +23,7 @@ type responsesPromptCachePolicyContextKey struct{}
 type responsesPromptCachePolicy struct {
 	groupID, apiKeyID  int64
 	enabled            bool
+	invalidClientKey   bool
 	clientKey, session string
 	readErr            error
 }
@@ -46,9 +48,16 @@ func (s *OpenAIGatewayService) captureResponsesPromptCachePolicy(ctx context.Con
 	if key == nil || key.GroupID == nil {
 		return ctx
 	}
+	if !frame && !mayForwardResponses(ctx, c, key) {
+		return ctx
+	}
 	policy := responsesPromptCachePolicy{groupID: *key.GroupID, apiKeyID: key.ID}
 	if s != nil && s.responsesPromptCacheReader != nil {
-		policy.enabled, policy.readErr = s.responsesPromptCacheReader.GetResponsesPromptCacheKeyEnabled(ctx, policy.groupID)
+		var err error
+		policy.enabled, err = s.responsesPromptCacheReader.GetResponsesPromptCacheKeyEnabled(ctx, policy.groupID)
+		if err != nil {
+			policy.readErr = fmt.Errorf("%w: read group setting: %w", errPrepareResponsesCachePolicy, err)
+		}
 	} else if key.Group != nil {
 		policy.enabled = key.Group.ResponsesPromptCacheKeyEnabled
 	}
@@ -57,9 +66,14 @@ func (s *OpenAIGatewayService) captureResponsesPromptCachePolicy(ctx context.Con
 		if frame && view.Get("type").Str == "response.create" && view.Get("response").IsObject() {
 			view = view.Get("response")
 		}
-		if key := view.Get("prompt_cache_key"); key.Type == gjson.String && strings.TrimSpace(key.Str) != "" {
+		key := view.Get("prompt_cache_key")
+		switch {
+		case key.Type != gjson.String && key.Type != gjson.Null:
+			// Preserve the protocol's existing validation and compatibility handling.
+			policy.invalidClientKey = true
+		case strings.TrimSpace(key.Str) != "":
 			policy.clientKey = strings.Clone(key.Str)
-		} else {
+		default:
 			// Explicit routing signals can be longer than the usage-log
 			// column. Only their digest is included in a generated key.
 			if c.Request != nil {
@@ -72,13 +86,47 @@ func (s *OpenAIGatewayService) captureResponsesPromptCachePolicy(ctx context.Con
 				policy.session = strings.Clone(strings.TrimSpace(view.Get("client_metadata.session_id").Str))
 			}
 			if policy.session == "" {
-				if metadata := ParseMetadataUserID(view.Get("metadata.user_id").Str); metadata != nil {
+				userID := view.Get("metadata.user_id").Str
+				if metadata := ParseMetadataUserID(userID); metadata != nil {
 					policy.session = strings.Clone(metadata.SessionID)
+				} else {
+					policy.session = strings.Clone(claudeCodeSessionIDFromUserID(userID))
 				}
 			}
 		}
 	}
 	return context.WithValue(ctx, responsesPromptCachePolicyContextKey{}, policy)
+}
+
+// A group with a scheduling fallback may still delegate to a different gateway.
+func mayForwardResponses(ctx context.Context, c *gin.Context, key *APIKey) bool {
+	if key.Group != nil && key.Group.ClaudeCodeOnly && key.Group.FallbackGroupID != nil {
+		return true
+	}
+	// Most platforms forward HTTP /responses/compact to a separate endpoint.
+	// Grok implements compaction as a normal Responses generation.
+	canGenerate := domain.UsesOpenAIGateway
+	if isOpenAIResponsesCompactPath(c) {
+		canGenerate = func(platform string) bool { return platform == PlatformGrok }
+	}
+	if platform := QuotaPlatform(ctx, key); platform != "" {
+		return canGenerate(platform)
+	}
+	candidates := CompositeCandidatePlatformsFromContext(ctx)
+	for _, platform := range candidates {
+		if canGenerate(platform) {
+			return true
+		}
+	}
+	// An unresolved group cannot rule out a Responses upstream yet.
+	return len(candidates) == 0
+}
+
+// A WS turn always uses Responses. Fail before acquiring or retiring a healthy
+// upstream connection when the local policy store is unavailable.
+func responsesPromptCacheReadError(ctx context.Context) error {
+	policy, _ := ctx.Value(responsesPromptCachePolicyContextKey{}).(responsesPromptCachePolicy)
+	return policy.readErr
 }
 
 // applyResponsesPromptCachePolicy operates on the final serialized generation
@@ -98,7 +146,10 @@ func applyResponsesPromptCachePayload(ctx context.Context, body []byte, frame bo
 		return body, nil
 	}
 	if policy.readErr != nil {
-		return nil, fmt.Errorf("read Responses group cache policy: %w", policy.readErr)
+		return nil, policy.readErr
+	}
+	if policy.invalidClientKey {
+		return body, nil
 	}
 	root := parseRawJSONView(body)
 	view := root
@@ -148,7 +199,10 @@ func applyResponsesPromptCachePolicyToMap(ctx context.Context, body map[string]a
 		return nil
 	}
 	if p.readErr != nil {
-		return fmt.Errorf("read Responses group cache policy: %w", p.readErr)
+		return p.readErr
+	}
+	if p.invalidClientKey {
+		return nil
 	}
 	model, _ := body["model"].(string)
 	if nested, ok := body["response"].(map[string]any); ok && body["type"] == "response.create" {

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 )
@@ -14,6 +15,9 @@ func (s *OpenAIGatewayService) SetPluginManager(manager *PluginManager) {
 func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL string, account *Account) (*http.Response, error) {
 	// Apply after compatibility rewrites, before compression or plugin routing.
 	if err := applyResponsesHTTPPromptCachePolicy(request); err != nil {
+		if errors.Is(err, errPrepareResponsesCachePolicy) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("%w: %w", errPrepareResponsesCachePolicy, err)
 	}
 	if s.pluginManager != nil {
