@@ -30,8 +30,9 @@ type upsertCapturingQuotaRepo struct {
 }
 
 type upsertCall struct {
-	userID  int64
-	records []service.UserPlatformQuotaRecord
+	preserved []string
+	userID    int64
+	records   []service.UserPlatformQuotaRecord
 }
 type resetCall struct {
 	userID   int64
@@ -43,10 +44,10 @@ type resetCall struct {
 func (r *upsertCapturingQuotaRepo) ListByUser(_ context.Context, _ int64) ([]service.UserPlatformQuotaRecord, error) {
 	return r.listRecords, r.listErr
 }
-func (r *upsertCapturingQuotaRepo) UpsertForUser(_ context.Context, userID int64, records []service.UserPlatformQuotaRecord) error {
+func (r *upsertCapturingQuotaRepo) UpsertForUser(_ context.Context, userID int64, records []service.UserPlatformQuotaRecord, preserveMissing ...string) error {
 	cloned := make([]service.UserPlatformQuotaRecord, len(records))
 	copy(cloned, records)
-	r.upsertCalls = append(r.upsertCalls, upsertCall{userID: userID, records: cloned})
+	r.upsertCalls = append(r.upsertCalls, upsertCall{userID: userID, records: cloned, preserved: preserveMissing})
 	return r.upsertErr
 }
 func (r *upsertCapturingQuotaRepo) ResetExpiredWindow(_ context.Context, userID int64, platform string, window string, newStart time.Time) error {
@@ -346,5 +347,67 @@ func TestResetUserPlatformQuotaWindow_UserNotFound(t *testing.T) {
 	h.ResetUserPlatformQuotaWindow(c)
 	if w.Code != http.StatusNotFound {
 		t.Errorf("expected 404 when user not found, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestPlatformQuotasLegacyNullCannotClearOllama(t *testing.T) {
+	limit := 10.0
+	repo := &upsertCapturingQuotaRepo{listRecords: []service.UserPlatformQuotaRecord{
+		{Platform: service.PlatformOllamaCloud, DailyLimitUSD: &limit},
+	}}
+	h := buildTestHandler(repo, nil)
+	// A tab opened before this quota was configured synthesized an empty row.
+	c, w := putReq(t, `{"quotas":[{"platform":"openai","daily_limit_usd":5},{"platform":"ollama_cloud"}]}`)
+	h.UpdateUserPlatformQuotas(c)
+	if w.Code != http.StatusConflict || len(repo.upsertCalls) != 0 {
+		t.Fatalf("stale empty Ollama quota was accepted: %d, writes %d", w.Code, len(repo.upsertCalls))
+	}
+}
+
+func TestPlatformQuotaReplacementScope(t *testing.T) {
+	limit := 10.0
+	legacy := make([]PlatformQuotaInput, 0, len(service.AllowedQuotaPlatforms)-1)
+	for _, platform := range service.AllowedQuotaPlatforms {
+		if platform != service.PlatformOllamaCloud {
+			row := PlatformQuotaInput{Platform: platform}
+			if platform == "openai" {
+				row.DailyLimitUSD = &limit
+			}
+			legacy = append(legacy, row)
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		rows      []PlatformQuotaInput
+		protected bool
+	}{
+		{"old GET and old tab save other platforms", legacy, true},
+		{"old tab clears its displayed platforms", []PlatformQuotaInput{{Platform: "openai"}}, true},
+		{"confirmed clear of previously loaded row", []PlatformQuotaInput{{Platform: service.PlatformOllamaCloud, Clear: true}}, false},
+		{"API explicit full replacement with empty list", []PlatformQuotaInput{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &upsertCapturingQuotaRepo{listRecords: []service.UserPlatformQuotaRecord{
+				{Platform: service.PlatformOllamaCloud, DailyLimitUSD: &limit},
+			}}
+			h := buildTestHandler(repo, nil)
+			body, err := json.Marshal(UpdateUserPlatformQuotasRequest{Quotas: tc.rows})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, w := putReq(t, string(body))
+			h.UpdateUserPlatformQuotas(c)
+			if w.Code != http.StatusOK || len(repo.upsertCalls) != 1 {
+				t.Fatalf("save failed: %d %s", w.Code, w.Body.String())
+			}
+			preserved := repo.upsertCalls[0].preserved
+			if tc.protected {
+				if len(preserved) != 1 || preserved[0] != service.PlatformOllamaCloud {
+					t.Fatalf("preserved %v", preserved)
+				}
+			} else if len(preserved) != 0 {
+				t.Fatalf("explicit clear kept %v", preserved)
+			}
+		})
 	}
 }

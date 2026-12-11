@@ -50,14 +50,14 @@ func (s *PaymentService) HandlePaymentNotification(ctx context.Context, n *payme
 		// Fallback only for true legacy "sub2_N" DB-ID payloads when the
 		// current out_trade_no lookup genuinely did not find an order.
 		if oid, ok := parseLegacyPaymentOrderID(n.OrderID, err); ok {
-			return s.confirmPayment(ctx, oid, n.TradeNo, n.Amount, pk, n.Metadata)
+			return s.confirmPayment(ctx, oid, n, pk)
 		}
 		if dbent.IsNotFound(err) {
 			return fmt.Errorf("%w: out_trade_no=%s", ErrOrderNotFound, n.OrderID)
 		}
 		return fmt.Errorf("lookup order failed for out_trade_no %s: %w", n.OrderID, err)
 	}
-	return s.confirmPayment(ctx, order.ID, n.TradeNo, n.Amount, pk, n.Metadata)
+	return s.confirmPayment(ctx, order.ID, n, pk)
 }
 
 // ConfirmNotificationUpstream asks providers that implement
@@ -106,7 +106,8 @@ func parseLegacyPaymentOrderID(orderID string, lookupErr error) (int64, bool) {
 	return oid, true
 }
 
-func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo string, paid float64, pk string, metadata map[string]string) error {
+func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, n *payment.PaymentNotification, pk string) error {
+	tradeNo, paid := n.TradeNo, n.Amount
 	o, err := s.entClient.PaymentOrder.Get(ctx, oid)
 	if err != nil {
 		slog.Error("order not found", "orderID", oid)
@@ -125,7 +126,7 @@ func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo 
 		})
 		return fmt.Errorf("provider mismatch: expected %s, got %s", expectedProviderKey, pk)
 	}
-	if err := validateProviderNotificationMetadata(o, pk, metadata); err != nil {
+	if err := validateProviderNotificationMetadata(o, pk, n.Metadata); err != nil {
 		s.writeAuditLog(ctx, o.ID, "PAYMENT_PROVIDER_METADATA_MISMATCH", pk, map[string]any{
 			"detail":  err.Error(),
 			"tradeNo": tradeNo,
@@ -144,7 +145,7 @@ func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo 
 		s.writeAuditLog(ctx, o.ID, "PAYMENT_AMOUNT_MISMATCH", pk, map[string]any{"expected": o.PayAmount, "paid": paid, "tradeNo": tradeNo})
 		return fmt.Errorf("amount mismatch: expected %s, got %s", strconv.FormatFloat(o.PayAmount, 'f', -1, 64), strconv.FormatFloat(paid, 'f', -1, 64))
 	}
-	return s.toPaid(ctx, o, tradeNo, paid, pk)
+	return s.toPaid(ctx, o, n, pk)
 }
 
 func paymentAmountToleranceForCurrency(currency string) float64 {
@@ -178,17 +179,41 @@ func expectedNotificationProviderKey(registry *payment.Registry, orderPaymentTyp
 	return strings.TrimSpace(orderPaymentType)
 }
 
-func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, tradeNo string, paid float64, pk string) error {
+// Alipay can return a Beijing wall-clock time. A malformed or impossible
+// timestamp cannot establish when the order became eligible for a reward.
+func providerPaymentTime(raw, provider string, createdAt, confirmedAt time.Time) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	paid, err := time.Parse(time.RFC3339, raw)
+	if err != nil && payment.GetBasePaymentType(provider) == payment.TypeAlipay {
+		paid, err = time.ParseInLocation(time.DateTime, raw, time.FixedZone("UTC+8", 8*60*60))
+	}
+	if err != nil || paid.IsZero() || paid.Before(createdAt.Truncate(time.Second)) || paid.After(confirmedAt) {
+		return confirmedAt, false
+	}
+	return paid.UTC(), true
+}
+
+func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, n *payment.PaymentNotification, pk string) error {
+	tradeNo, paid := n.TradeNo, n.Amount
 	previousStatus := o.Status
-	now := time.Now()
+	paidAt, verified := providerPaymentTime(n.PaidAt, pk, o.CreatedAt, time.Now())
 	// A verified success notification means the money has already moved, so
 	// an expired order is recovered no matter how long ago it expired, the
 	// same as a cancelled one. Gateways such as EasyPay keep the hosted
 	// cashier open after our local expiry, so late payments are normal.
-	c, err := s.entClient.PaymentOrder.Update().Where(
+	update := s.entClient.PaymentOrder.Update().Where(
 		paymentorder.IDEQ(o.ID),
 		paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired),
-	).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(now).ClearFailedAt().ClearFailedReason().Save(ctx)
+	).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(paidAt).ClearFailedAt().ClearFailedReason()
+	if verified && o.OrderType == payment.OrderTypeSubscription {
+		snapshot := o.ProviderSnapshot
+		if snapshot == nil {
+			snapshot = make(map[string]any)
+		}
+		snapshot[payment.SnapshotVerifiedPaidAt] = true
+		update.SetProviderSnapshot(snapshot)
+	}
+	c, err := update.Save(ctx)
 	if err != nil {
 		return fmt.Errorf("update to PAID: %w", err)
 	}

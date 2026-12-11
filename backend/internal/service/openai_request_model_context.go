@@ -63,6 +63,7 @@ type openAIRequestModelResolverKey struct{}
 type openAIRequestTransportKey struct{}
 type openAIMessagesModelRoutingKey struct{}
 type openAIMessagesModelRouting struct {
+	forwardInput  string // before protocol conversion and account mapping
 	model         string
 	dispatchModel string
 }
@@ -71,12 +72,20 @@ type openAIRequestModelResolver struct {
 	resolve func(*Account, string, bool) string
 }
 
+func openAIMessagesRoutingFromContext(ctx context.Context) (openAIMessagesModelRouting, bool) {
+	if ctx == nil {
+		return openAIMessagesModelRouting{}, false
+	}
+	routing, ok := ctx.Value(openAIMessagesModelRoutingKey{}).(openAIMessagesModelRouting)
+	return routing, ok
+}
+
 func openAIRoutingDiagnosisContextKey(ctx context.Context) string {
 	resolver, _ := ctx.Value(openAIRequestModelResolverKey{}).(openAIRequestModelResolver)
 	transport, _ := ctx.Value(openAIRequestTransportKey{}).(OpenAIUpstreamTransport)
 	key := ";transport=" + strconv.Quote(string(transport)) + ";resolver=" + resolver.mode
-	if routing, ok := ctx.Value(openAIMessagesModelRoutingKey{}).(openAIMessagesModelRouting); ok {
-		key += ":" + strconv.Quote(routing.model) + ":" + strconv.Quote(routing.dispatchModel)
+	if routing, ok := openAIMessagesRoutingFromContext(ctx); ok {
+		key += ":" + strconv.Quote(routing.forwardInput) + ":" + strconv.Quote(routing.dispatchModel)
 	}
 	return key
 }
@@ -96,11 +105,11 @@ func WithOpenAINativeModelMapping(ctx context.Context) context.Context {
 // input; a selected fallback is already a wire model and is not mapped again.
 func WithOpenAIMessagesModelRouting(ctx context.Context, model, dispatchModel string) context.Context {
 	dispatchModel = strings.TrimSpace(dispatchModel)
+	routing := openAIMessagesModelRouting{forwardInput: model, model: NormalizeOpenAICompatRequestedModel(model), dispatchModel: dispatchModel}
+	ctx = context.WithValue(ctx, openAIMessagesModelRoutingKey{}, routing)
 	if dispatchModel == "" {
 		return WithOpenAINativeModelMapping(ctx)
 	}
-	routing := openAIMessagesModelRouting{model: NormalizeOpenAICompatRequestedModel(model), dispatchModel: dispatchModel}
-	ctx = context.WithValue(ctx, openAIMessagesModelRoutingKey{}, routing)
 	resolver := openAIRequestModelResolver{
 		mode: "messages",
 		resolve: func(account *Account, _ string, _ bool) string {

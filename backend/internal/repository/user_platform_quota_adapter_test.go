@@ -33,7 +33,7 @@ func (f *fakeRepoForAdapter) ResetExpiredWindow(_ context.Context, userID int64,
 	f.resetCalledWith = [4]any{userID, platform, window, newStart}
 	return f.resetErr
 }
-func (f *fakeRepoForAdapter) UpsertForUser(_ context.Context, userID int64, records []UserPlatformQuotaRecord) error {
+func (f *fakeRepoForAdapter) UpsertForUser(_ context.Context, userID int64, records []UserPlatformQuotaRecord, _ ...string) error {
 	f.upsertCalledUserID = userID
 	f.upsertCalledWith = records
 	return f.upsertErr

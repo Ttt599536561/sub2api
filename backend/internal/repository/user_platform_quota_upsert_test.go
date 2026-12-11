@@ -188,3 +188,40 @@ func TestUpsertForUser_UnlimitedRecordSoftDeletesAndDiscardsUsage(t *testing.T) 
 	require.NoError(t, err)
 	require.Len(t, all, 2, "one soft-deleted history row plus one active row")
 }
+
+// A write from a form loaded without Ollama must not target its active quota,
+// even when another administrator is changing that row in an open transaction.
+func TestUpsertForUser_PreservesOllamaDuringLegacyReplacement(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	userID := mustCreateUserForQuota(t, client)
+	repo := NewUserPlatformQuotaRepository(client)
+	daily := 10.0
+	require.NoError(t, repo.UpsertForUser(ctx, userID, []UserPlatformQuotaRecord{
+		{Platform: "ollama_cloud", DailyLimitUSD: &daily},
+	}))
+	require.NoError(t, repo.IncrementUsageWithReset(ctx, userID, "ollama_cloud", 3.5, time.Now()))
+
+	writer, err := client.Tx(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = writer.Rollback() })
+	_, err = writer.Client().ExecContext(ctx, "UPDATE user_platform_quotas SET daily_limit_usd = 12 WHERE user_id = $1 AND platform = 'ollama_cloud'", userID)
+	require.NoError(t, err)
+
+	pending, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	require.NoError(t, repo.UpsertForUser(pending, userID, []UserPlatformQuotaRecord{
+		{Platform: "openai", DailyLimitUSD: &daily},
+	}, "ollama_cloud"))
+	require.NoError(t, writer.Commit())
+
+	quota, err := repo.GetByUserPlatform(ctx, userID, "ollama_cloud")
+	require.NoError(t, err)
+	require.NotNil(t, quota)
+	require.Equal(t, 12.0, *quota.DailyLimitUSD)
+	require.Equal(t, 3.5, quota.DailyUsageUSD)
+	openai, err := repo.GetByUserPlatform(ctx, userID, "openai")
+	require.NoError(t, err)
+	require.NotNil(t, openai)
+	require.Equal(t, daily, *openai.DailyLimitUSD)
+}

@@ -66,8 +66,8 @@ type UserPlatformQuotaRepository interface {
 	IncrementUsageWithReset(ctx context.Context, userID int64, platform string, cost float64, now time.Time) error
 	// ResetExpiredWindow 重置指定窗口（daily/weekly/monthly）的用量与起始时间。
 	ResetExpiredWindow(ctx context.Context, userID int64, platform string, window string, newStart time.Time) error
-	// UpsertForUser 全量替换该用户所有平台限额配置；三档全空的记录视为未配置（详见实现注释）。
-	UpsertForUser(ctx context.Context, userID int64, records []UserPlatformQuotaRecord) error
+	// UpsertForUser 保留 preserveMissing 指定的缺席平台，替换该用户所有平台限额配置；三档全空的记录视为未配置（详见实现注释）。
+	UpsertForUser(ctx context.Context, userID int64, records []UserPlatformQuotaRecord, preserveMissing ...string) error
 	// BatchSnapshotUsage 把整批 usage 以绝对值覆盖写入既有活跃行(非累加)；行不存在或已软删的 (user,platform) 跳过。
 	// usage/window_start 直接取 Redis 当前窗口快照。整批共用 now 作 updated_at。要求 snapshots 内 (user,platform) 不重复。
 	BatchSnapshotUsage(ctx context.Context, snapshots []UserPlatformQuotaSnapshot, now time.Time) error
@@ -314,19 +314,20 @@ func monthlyMaybeReset(prevUsage float64, prevStart *time.Time, cost float64, no
 	return prevUsage + cost, *prevStart
 }
 
-// UpsertForUser 全量替换该用户的所有平台限额（事务内）：
+// UpsertForUser 保留 preserveMissing 指定的缺席平台，替换该用户的所有平台限额（事务内）：
 //  1. 软删除未在 records 中出现、或在 records 中但三档全空的所有 active 行
 //  2. 对每条至少配置了一档限额的 record 尝试 UPDATE active 行；UPDATE 行数为 0 时 INSERT 新行
 //
 // 仅改 *_limit_usd + updated_at，保留 *_usage_usd / *_window_start。
 // 清空某平台的限额即软删该行并放弃其累计用量；之后再次配置限额会新建行、从新窗口起算。
-func (r *userPlatformQuotaRepository) UpsertForUser(ctx context.Context, userID int64, records []UserPlatformQuotaRecord) error {
+func (r *userPlatformQuotaRepository) UpsertForUser(ctx context.Context, userID int64, records []UserPlatformQuotaRecord, preserveMissing ...string) error {
 	records = configuredRecords(records)
 	if err := validateQuotaPlatforms(records); err != nil {
 		return err
 	}
 	return r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
-		platforms := make([]string, 0, len(records))
+		platforms := make([]string, 0, len(preserveMissing)+len(records))
+		platforms = append(platforms, preserveMissing...)
 		for _, rec := range records {
 			platforms = append(platforms, rec.Platform)
 		}

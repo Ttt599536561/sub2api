@@ -106,6 +106,10 @@ func (s *OpenAIGatewayService) CompositePoolAttemptChannelRestrictionForEndpoint
 				effectiveModel = mapping.MappedModel
 			}
 		}
+		if routing, ok := openAIMessagesRoutingFromContext(ctx); genericEndpoint == "" && ok {
+			routes := openAITextForwardModels(account, CompositeRouteEndpointMessages, effectiveModel, routing.dispatchModel)
+			return false, s.channelService.compositeForwardModelsRestricted(ctx, *groupID, routes)
+		}
 		fallback := ""
 		if genericEndpoint == CompositeRouteEndpointMessages {
 			fallback = group.MessagesDispatchModelForRoute(ctx, requestedModel)
@@ -117,7 +121,7 @@ func (s *OpenAIGatewayService) CompositePoolAttemptChannelRestrictionForEndpoint
 		if account.Platform == PlatformAntigravity {
 			upstreamModel = mapAntigravityModel(account, effectiveModel)
 		} else {
-			upstreamModel = resolveOpenAIAccountUpstreamModelForRequest(account, effectiveModel, requireCompact)
+			upstreamModel = resolveOpenAIRequestModelWithContext(ctx, account, effectiveModel, requireCompact)
 		}
 		if upstreamModel != "" && s.channelService != nil && s.channelService.IsModelRestricted(ctx, *groupID, upstreamModel) {
 			return false, true

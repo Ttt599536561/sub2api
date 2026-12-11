@@ -153,6 +153,10 @@ func (h *UserHandler) List(c *gin.Context) {
 	}
 	principal := adminaccess.RestrictedFromContext(c.Request.Context())
 	if principal != nil {
+		if strings.EqualFold(strings.TrimSpace(sortBy), "balance") && scopedAdminWriteOnly(c, "users.balance.read") {
+			response.Forbidden(c, "Sorting users by balance requires users.balance.read")
+			return
+		}
 		if _, _, usageSort := service.ParseUserUsageSort(sortBy); usageSort && scopedAdminWriteOnly(c, "usage.read") {
 			response.Forbidden(c, "Sorting users by usage requires usage.read")
 			return
@@ -737,6 +741,7 @@ type UpdateUserPlatformQuotasRequest struct {
 
 // PlatformQuotaInput 单平台限额输入；limit 字段为 nil 表示不限制。
 type PlatformQuotaInput struct {
+	Clear           bool     `json:"clear"` // Explicit removal of a previously loaded limit.
 	Platform        string   `json:"platform" binding:"required"`
 	DailyLimitUSD   *float64 `json:"daily_limit_usd"`
 	WeeklyLimitUSD  *float64 `json:"weekly_limit_usd"`
@@ -811,6 +816,10 @@ func (h *UserHandler) UpdateUserPlatformQuotas(c *gin.Context) {
 
 	// 三档全空的输入不落库：user_platform_quotas 只保存至少配置了一档限额的记录，
 	// 不存在的行等价于不限额。未进入 records 的平台由 UpsertForUser 软删，审计里记为 removed。
+	// A nonempty legacy form may omit Ollama or contain a synthesized empty
+	// row. Keep its stored row out of the DELETE, including concurrent inserts.
+	// The documented empty-array request still explicitly clears every quota.
+	preserveOllama := len(req.Quotas) > 0
 	records := make([]service.UserPlatformQuotaRecord, 0, len(req.Quotas))
 	for _, q := range req.Quotas {
 		rec := service.UserPlatformQuotaRecord{
@@ -819,6 +828,9 @@ func (h *UserHandler) UpdateUserPlatformQuotas(c *gin.Context) {
 			DailyLimitUSD:   q.DailyLimitUSD,
 			WeeklyLimitUSD:  q.WeeklyLimitUSD,
 			MonthlyLimitUSD: q.MonthlyLimitUSD,
+		}
+		if q.Platform == service.PlatformOllamaCloud && (rec.HasAnyLimit() || q.Clear) {
+			preserveOllama = false
 		}
 		if !rec.HasAnyLimit() {
 			continue
@@ -838,7 +850,25 @@ func (h *UserHandler) UpdateUserPlatformQuotas(c *gin.Context) {
 	if beforeErr != nil {
 		slog.Warn("quota audit before snapshot failed", "user_id", userID, "err", beforeErr)
 	}
-	if err := h.userPlatformQuotaRepo.UpsertForUser(ctx, userID, records); err != nil {
+	var preserveMissing []string
+	if preserveOllama {
+		preserveMissing = []string{service.PlatformOllamaCloud}
+		if _, submitted := seen[service.PlatformOllamaCloud]; submitted {
+			// Older clients cannot distinguish a synthesized empty row from
+			// an intentional clear. Ask for a reload if their intent matters.
+			if beforeErr != nil {
+				response.ErrorFrom(c, beforeErr)
+				return
+			}
+			for _, prior := range beforeRecords {
+				if prior.Platform == service.PlatformOllamaCloud && prior.HasAnyLimit() {
+					response.Error(c, 409, "Reload platform quotas before clearing an existing Ollama Cloud limit")
+					return
+				}
+			}
+		}
+	}
+	if err := h.userPlatformQuotaRepo.UpsertForUser(ctx, userID, records, preserveMissing...); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -847,7 +877,10 @@ func (h *UserHandler) UpdateUserPlatformQuotas(c *gin.Context) {
 	for _, r := range beforeRecords {
 		beforeByPlatform[r.Platform] = r
 	}
-	afterPlatforms := make(map[string]struct{}, len(records))
+	afterPlatforms := make(map[string]struct{}, len(records)+len(preserveMissing))
+	for _, p := range preserveMissing {
+		afterPlatforms[p] = struct{}{}
+	}
 	for _, r := range records {
 		afterPlatforms[r.Platform] = struct{}{}
 	}

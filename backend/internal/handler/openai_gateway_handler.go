@@ -1438,8 +1438,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	// Schedule by the channel-mapped model, as the Responses and Chat Completions
 	// paths do: the forwarded body carries that model, so account model filters
 	// must judge it rather than the client's alias.
-	routingModel := service.NormalizeOpenAICompatRequestedModel(openAIChannelForwardModel(channelMappingMsg, reqModel))
-	c.Request = c.Request.WithContext(service.WithOpenAIMessagesModelRouting(c.Request.Context(), routingModel, preferredMappedModel))
+	forwardInput := openAIChannelForwardModel(channelMappingMsg, reqModel)
+	routingModel := service.NormalizeOpenAICompatRequestedModel(forwardInput)
+	c.Request = c.Request.WithContext(service.WithOpenAIMessagesModelRouting(c.Request.Context(), forwardInput, preferredMappedModel))
 	mappedBodyForMessages := newOpenAIModelMappedBodyCache(body, h.gatewayService.ReplaceModelInBody)
 
 	// 绑定错误透传服务，允许 service 层在非 failover 错误场景复用规则。

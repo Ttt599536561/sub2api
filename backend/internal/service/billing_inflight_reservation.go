@@ -983,7 +983,9 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 	pool := len(CompositeCandidatePlatformsFromContext(ctx)) > 0
 	endpoint, _ := ctx.Value(compositeRouteEndpointKey{}).(string)
 	var messagesFallback string
-	if d.gateway != nil && endpoint == CompositeRouteEndpointMessages {
+	if routing, ok := openAIMessagesRoutingFromContext(selectionCtx); d.openAI != nil && ok {
+		endpoint, messagesFallback = CompositeRouteEndpointMessages, routing.dispatchModel
+	} else if endpoint == CompositeRouteEndpointMessages {
 		messagesFallback = key.Group.MessagesDispatchModelForRoute(selectionCtx, routed)
 	}
 	if d.openAI != nil {
@@ -1021,13 +1023,13 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		if openAI {
 			upstream = resolveOpenAIRequestModelWithContext(ctx, account, mapping.MappedModel, req.OpenAICompactPath)
 		}
-		var delegated []compositeTextForwardModel
-		if d.gateway != nil {
-			delegated = delegatedCompositeTextModels(account, endpoint, mapping.MappedModel, messagesFallback)
+		var textRoutes []compositeTextForwardModel
+		if openAI {
+			textRoutes = openAITextForwardModels(account, endpoint, mapping.MappedModel, messagesFallback)
 		}
 		if mapping.BillingModelSource == BillingModelSourceUpstream && d.channel != nil && key.GroupID != nil {
-			if len(delegated) > 0 {
-				if d.channel.compositeForwardModelsRestricted(ctx, *key.GroupID, delegated) {
+			if len(textRoutes) > 0 {
+				if d.channel.compositeForwardModelsRestricted(ctx, *key.GroupID, textRoutes) {
 					continue
 				}
 			} else if upstream != "" && d.channel.IsModelRestricted(ctx, *key.GroupID, upstream) {
@@ -1050,8 +1052,8 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 			}
 			result.priced = false
 		}
-		if len(delegated) > 0 {
-			for _, route := range delegated {
+		if len(textRoutes) > 0 {
+			for _, route := range textRoutes {
 				include(route.billing, route.wire)
 			}
 			continue
@@ -1099,7 +1101,7 @@ func (d inflightEstimateDeps) poolQuoteAccountEligible(ctx context.Context, a *A
 	}
 	if endpoint == CompositeRouteEndpointMessages {
 		channelModel = NormalizeOpenAICompatRequestedModel(channelModel)
-		if routing, ok := ctx.Value(openAIMessagesModelRoutingKey{}).(openAIMessagesModelRouting); ok {
+		if routing, ok := openAIMessagesRoutingFromContext(ctx); ok && routing.dispatchModel != "" {
 			channelModel = routing.dispatchModel
 		}
 	}

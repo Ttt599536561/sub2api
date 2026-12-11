@@ -37,8 +37,16 @@ type compositeTextForwardModel struct {
 // delegatedCompositeTextModels projects only the generic gateway's delegated
 // Messages/Chat paths. Responses and native-protocol accounts use their own mapping.
 func delegatedCompositeTextModels(account *Account, endpoint, input, fallback string) []compositeTextForwardModel {
-	if (endpoint != CompositeRouteEndpointMessages && endpoint != CompositeRouteEndpointChatCompletions) ||
-		!account.IsOpenAICompatible() || !account.CompositePoolDelegatesToOpenAI(endpoint) {
+	if !account.IsOpenAICompatible() || !account.CompositePoolDelegatesToOpenAI(endpoint) {
+		return nil
+	}
+	return openAITextForwardModels(account, endpoint, input, fallback)
+}
+
+// Both OpenAI text handlers use the same converters whether dispatched directly
+// or by the generic gateway. Responses retains its transport-specific mapping.
+func openAITextForwardModels(account *Account, endpoint, input, fallback string) []compositeTextForwardModel {
+	if endpoint != CompositeRouteEndpointMessages && endpoint != CompositeRouteEndpointChatCompletions {
 		return nil
 	}
 	inputs := []string{input}

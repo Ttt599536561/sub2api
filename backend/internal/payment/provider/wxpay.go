@@ -450,6 +450,7 @@ func (w *Wxpay) VerifyNotification(ctx context.Context, rawBody string, headers 
 		st = payment.ProviderStatusSuccess
 	}
 	return &payment.PaymentNotification{
+		PaidAt:  wxSV(tx.SuccessTime),
 		TradeNo: wxSV(tx.TransactionId), OrderID: wxSV(tx.OutTradeNo),
 		Amount: amt, Status: st, RawData: rawBody, Metadata: buildWxpayTransactionMetadata(&tx),
 	}, nil

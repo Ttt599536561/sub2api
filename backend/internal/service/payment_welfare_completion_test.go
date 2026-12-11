@@ -91,3 +91,52 @@ func TestPaymentWelfareCompletionSkipsBalanceAndLostLease(t *testing.T) {
 	require.NoError(t, svc.markCompleted(ctx, order, lease, "RECHARGE_SUCCESS"))
 	require.Zero(t, repo.calls)
 }
+
+func TestReconcileExpiredSubscriptionUsesProviderPaymentTime(t *testing.T) {
+	beforeLaunch := time.Date(2026, 1, 2, 6, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, paidAt string
+		expected     time.Time
+	}{
+		{"before launch", beforeLaunch.Format(time.RFC3339), beforeLaunch},
+		{"after launch local alipay time", "2026-01-04 14:00:00", beforeLaunch.AddDate(0, 0, 2)},
+		{"missing time", "", time.Time{}},
+		{"malformed time", "unknown", time.Time{}},
+		{"before order existed", beforeLaunch.AddDate(0, 0, -1).Format(time.RFC3339), time.Time{}},
+		{"future time", "2099-01-01T00:00:00Z", time.Time{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			client := newPaymentConfigServiceTestClient(t)
+			ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
+			order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusExpired, beforeLaunch)
+			_, err := client.ExecContext(ctx, `UPDATE payment_orders SET created_at=?, expires_at=?, paid_at=NULL, amount=100,pay_amount=100 WHERE id=?`, beforeLaunch.Add(-time.Hour), beforeLaunch.Add(-time.Minute), order.ID)
+			require.NoError(t, err)
+			registry := payment.NewRegistry()
+			registry.Register(&paymentOrderLifecycleQueryProvider{resp: &payment.QueryOrderResponse{TradeNo: "upstream", Status: payment.ProviderStatusPaid, Amount: 100, PaidAt: tc.paidAt}})
+			groupRepo := &subscriptionGroupRepoStub{group: &Group{ID: 7, Status: payment.EntityStatusActive, SubscriptionType: SubscriptionTypeSubscription}}
+			subs := newSubscriptionUserSubRepoStub()
+			welfare := &paymentWelfareCompletionRepo{t: t}
+			svc := &PaymentService{entClient: client, registry: registry, providersLoaded: true, groupRepo: groupRepo,
+				subscriptionSvc: NewSubscriptionService(groupRepo, subs, nil, nil, nil), welfarePaymentRepo: welfare}
+			started := time.Now().Truncate(time.Second)
+			updated, err := svc.VerifyOrderByOutTradeNo(ctx, order.OutTradeNo, order.UserID)
+			require.NoError(t, err)
+			require.Equal(t, OrderStatusCompleted, updated.Status)
+			require.NotNil(t, updated.PaidAt)
+			if tc.expected.IsZero() {
+				require.False(t, updated.PaidAt.Before(started))
+				require.NotEqual(t, true, updated.ProviderSnapshot[payment.SnapshotVerifiedPaidAt])
+			} else {
+				require.True(t, tc.expected.Equal(*updated.PaidAt), "got %v, want %v", updated.PaidAt, tc.expected)
+				require.Equal(t, true, updated.ProviderSnapshot[payment.SnapshotVerifiedPaidAt])
+			}
+			require.NoError(t, svc.HandlePaymentNotification(ctx, &payment.PaymentNotification{TradeNo: "upstream", OrderID: order.OutTradeNo, Amount: 100, Status: payment.NotificationStatusSuccess}, payment.TypeAlipay))
+			again, err := svc.VerifyOrderByOutTradeNo(ctx, order.OutTradeNo, order.UserID)
+			require.NoError(t, err)
+			require.True(t, updated.PaidAt.Equal(*again.PaidAt))
+			require.Equal(t, 1, welfare.calls)
+			require.Equal(t, 1, subs.createCalls)
+		})
+	}
+}

@@ -388,6 +388,7 @@ export interface PlatformQuotaItem {
 }
 
 export interface PlatformQuotaUpdateItem {
+  clear?: boolean
   platform: PlatformQuotaPlatform
   daily_limit_usd: number | null
   weekly_limit_usd: number | null

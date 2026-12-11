@@ -168,6 +168,7 @@ func (e *monitorProbeExecutor) run(ctx context.Context, job monitorProbeJob, ena
 	if err != nil || group == nil || group.Status != "active" {
 		return notDispatched()
 	}
+	probeCtx = context.WithValue(probeCtx, ctxkey.Group, group)
 	probeCtx = context.WithValue(probeCtx, monitorProbeDispatchGroupPlatformKey{}, group.Platform)
 	platform, model := strings.ToLower(strings.TrimSpace(group.Platform)), strings.TrimSpace(job.model)
 	if platform == PlatformComposite {
@@ -307,8 +308,13 @@ func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, pl
 	platform = strings.ToLower(strings.TrimSpace(platform))
 	model = strings.TrimSpace(model)
 	pool := platform == PlatformComposite && GenericCompositePoolActive(ctx)
+	requestedModel := model
 	if !pool {
 		ctx = context.WithValue(ctx, ctxkey.ForcePlatform, platform)
+		// System One forwards its validated public body to the account mapper.
+		if platform != PlatformTypeSafe {
+			model = s.channelForwardModel(ctx, groupID, model)
+		}
 	}
 	account, release, err := s.selectAndAcquireAccount(ctx, groupID, func(excluded map[int64]struct{}) (*Account, error) {
 		if pool {
@@ -331,7 +337,7 @@ func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, pl
 			}
 		case domain.PlatformGatewayAnthropic:
 			if s.gateway != nil {
-				return s.gateway.SelectAccountForModelWithExclusions(ctx, &groupID, "", model, excluded)
+				return s.gateway.SelectAccountForModelWithExclusions(ctx, &groupID, "", requestedModel, excluded)
 			}
 		}
 		return nil, fmt.Errorf("probe gateway is unavailable for %q", platform)
@@ -344,10 +350,7 @@ func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, pl
 		platform = account.Platform
 		ctx = WithResolvedTargetPlatform(ctx, platform)
 		ctx = context.WithValue(ctx, ctxkey.ForcePlatform, platform)
-		mapping, _ := s.gateway.ResolveChannelMappingAndRestrict(ctx, &groupID, model)
-		if mapping.Mapped {
-			model = mapping.MappedModel
-		}
+		model = s.channelForwardModel(ctx, groupID, model)
 	}
 	ctx = context.WithValue(ctx, monitorProbeDispatchAccountKey{}, account.ID)
 	spec, _ := domain.LookupPlatform(platform)
@@ -366,7 +369,18 @@ func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, pl
 	return response, err
 }
 
+func (s *monitorProbeGatewaySender) channelForwardModel(ctx context.Context, groupID int64, model string) string {
+	if s.gateway != nil {
+		mapping, _ := s.gateway.ResolveChannelMappingAndRestrict(ctx, &groupID, model)
+		if mapping.Mapped && strings.TrimSpace(mapping.MappedModel) != "" {
+			return strings.TrimSpace(mapping.MappedModel)
+		}
+	}
+	return model
+}
+
 func (s *OpenAIGatewayService) selectMonitorProbeAccount(ctx context.Context, groupID *int64, platform, model string, excluded map[int64]struct{}) (*Account, error) {
+	ctx = WithOpenAINativeModelMapping(ctx)
 	ctx = s.withOpenAIGroupPrivacyRequirement(s.withOpenAIQuotaAutoPauseContext(ctx), groupID)
 	ctx = s.withOpenAIProfitControlGate(ctx, groupID)
 	return s.selectAccountForModelWithExclusions(ctx, groupID, platform, "", model, excluded, false, 0, OpenAIEndpointCapabilityChatCompletions, false)
@@ -392,7 +406,9 @@ func (s *monitorProbeGatewaySender) selectAndAcquireAccount(ctx context.Context,
 			}
 			publicModel, _ := RequestedPublicModelFromContext(ctx)
 			source, _ := CompositeRouteSourceFromContext(ctx)
-			if (source == CompositeRouteSourceAccount || source == CompositeRouteSourceAccountPool) && !CompositeAccountMeetsClaimTier(ctx, account, publicModel) {
+			// Pool selection already applies the ordinary claim tier and its
+			// unfiltered OpenAI passthrough exception.
+			if source == CompositeRouteSourceAccount && !CompositeAccountMeetsClaimTier(ctx, account, publicModel) {
 				excluded[account.ID] = struct{}{}
 				continue
 			}

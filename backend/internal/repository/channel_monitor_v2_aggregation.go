@@ -21,7 +21,8 @@ const channelMonitorV2RecordedUsageSQL = `(ul.actual_cost > 0 OR (
     ul.request_type = 5 OR ul.total_cost > 0 OR
     (NULLIF(ul.billing_mode, '') IS NOT NULL AND ul.duration_ms IS NOT NULL) OR
     ul.input_tokens > 0 OR ul.output_tokens > 0 OR
-    ul.cache_creation_tokens > 0 OR ul.cache_read_tokens > 0 OR
+    ul.cache_read_tokens > 0 OR ul.cache_creation_tokens > 0 OR
+    ul.cache_creation_5m_tokens > 0 OR ul.cache_creation_1h_tokens > 0 OR
     ul.image_input_tokens > 0 OR ul.image_output_tokens > 0 OR ul.image_count > 0 OR ul.video_count > 0
   )
 ))`
@@ -215,7 +216,7 @@ SELECT date_trunc('minute', ul.created_at), %s, COALESCE(ul.group_id, 0), %s,
        COUNT(*) FILTER (WHERE ` + channelMonitorV2SuccessfulUsageSQL + `),
        COALESCE(SUM(ul.input_tokens) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
        COALESCE(SUM(ul.output_tokens) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
-       COALESCE(SUM(ul.cache_creation_tokens) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
+       COALESCE(SUM(` + usageLogCacheCreationTokensSQL + `) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
        COALESCE(SUM(ul.cache_read_tokens) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
        COALESCE(SUM(ul.first_token_ms) FILTER (WHERE ul.first_token_ms IS NOT NULL AND ` + channelMonitorV2RecordedUsageSQL + `), 0),
        COUNT(ul.first_token_ms) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `),
@@ -237,7 +238,7 @@ SELECT date_trunc('minute', ul.created_at), %s, COALESCE(ul.group_id, 0), %s, ul
        COUNT(*) FILTER (WHERE ` + channelMonitorV2SuccessfulUsageSQL + `),
        COALESCE(SUM(ul.input_tokens) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
        COALESCE(SUM(ul.output_tokens) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
-       COALESCE(SUM(ul.cache_creation_tokens) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
+       COALESCE(SUM(` + usageLogCacheCreationTokensSQL + `) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
        COALESCE(SUM(ul.cache_read_tokens) FILTER (WHERE ` + channelMonitorV2MeteredTokensSQL + `), 0),
        COALESCE(SUM(ul.first_token_ms) FILTER (WHERE ul.first_token_ms IS NOT NULL AND ` + channelMonitorV2RecordedUsageSQL + `), 0),
        COUNT(ul.first_token_ms) FILTER (WHERE ` + channelMonitorV2RecordedUsageSQL + `),

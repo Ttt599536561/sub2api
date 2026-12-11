@@ -220,10 +220,10 @@ func (p *StreamingProcessor) ProcessLine(line string) []byte {
 			}
 		}
 		if finishReason != "" {
-			// Usage may arrive after the terminal candidate. Close the message
-			// only at [DONE] or Finish(), after all metadata has been consumed.
+			// Refusals and empty invalid output terminate downstream immediately.
+			// The caller continues collecting usage under its fixed drain deadline.
 			p.finishReason = finishReason
-			if invalidOutputFinishReasons[finishReason] && !p.visibleContent {
+			if !geminiResp.promptBlocked() && (refusalFinishReasons[finishReason] || (invalidOutputFinishReasons[finishReason] && !p.visibleContent)) {
 				_, _ = result.Write(p.emitFinish(finishReason))
 			}
 		}
@@ -611,7 +611,7 @@ func (p *StreamingProcessor) emitFinish(finishReason string) []byte {
 	}
 	// 模型产出无效且没有输出 text 或 tool_use：发可重试的 error 事件，Claude 客户端会重发请求。
 	// 思考块不算：开启思考时，无效调用之前几乎总有思考摘要。
-	if p.malformedTool && !p.visibleContent && !p.promptBlocked {
+	if p.malformedTool && !p.visibleContent && !p.promptBlocked && !refusalFinishReasons[finishReason] {
 		finishReason = "MALFORMED_FUNCTION_CALL"
 	}
 	if invalidOutputFinishReasons[finishReason] && !p.visibleContent {

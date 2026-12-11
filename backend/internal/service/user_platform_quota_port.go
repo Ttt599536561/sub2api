@@ -61,13 +61,13 @@ type UserPlatformQuotaRepository interface {
 	IncrementUsageWithReset(ctx context.Context, userID int64, platform string, cost float64, now time.Time) error
 	// ListByUser 查询用户的所有平台配额记录。
 	ListByUser(ctx context.Context, userID int64) ([]UserPlatformQuotaRecord, error)
-	// UpsertForUser 全量替换该用户所有平台限额配置（事务内）：
+	// UpsertForUser 保留 preserveMissing 指定的缺席平台，替换该用户所有平台限额配置（事务内）：
 	//   1. 软删除未在 records 中出现、或在 records 中但三档全空的所有 active 行
 	//   2. 对每条至少配置了一档限额的 record：UPDATE 已存在的 active 行；未命中时 INSERT
 	//      仅改 *_limit_usd + updated_at，保留 *_usage_usd / *_window_start。
 	// 清空某平台的限额即软删该行并放弃其累计用量；之后再次配置限额会新建行、从新窗口起算。
 	// records 为空时仅执行步骤 1。
-	UpsertForUser(ctx context.Context, userID int64, records []UserPlatformQuotaRecord) error
+	UpsertForUser(ctx context.Context, userID int64, records []UserPlatformQuotaRecord, preserveMissing ...string) error
 	// ResetExpiredWindow 重置指定窗口（"daily"|"weekly"|"monthly"）的用量与起始时间。
 	// 未命中活跃记录时返回（service-side wrapper of repository.ErrUserPlatformQuotaNotFound）。
 	ResetExpiredWindow(ctx context.Context, userID int64, platform string, window string, newStart time.Time) error

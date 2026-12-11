@@ -16,6 +16,10 @@
         {{ t('admin.users.platformQuota.subtitle', { email: user.email }) }}
       </p>
       <div v-if="loading" class="py-10 text-center text-gray-500">{{ t('common.loading') }}</div>
+      <div v-else-if="!loaded" class="space-y-2 py-6 text-center" role="alert">
+        <p>{{ t('admin.users.platformQuota.loadFailed') }}</p>
+        <button type="button" class="btn btn-secondary" @click="load">{{ t('common.refresh') }}</button>
+      </div>
       <div v-else class="overflow-x-auto">
         <table class="min-w-full text-sm">
           <thead>
@@ -106,7 +110,7 @@
         <button type="button" class="btn btn-secondary" @click="$emit('close')">
           {{ t('admin.users.platformQuota.cancel') }}
         </button>
-        <button type="button" class="btn btn-primary" :disabled="submitting || loading" @click="onSave">
+        <button type="button" class="btn btn-primary" :disabled="submitting || !loaded" @click="onSave">
           {{ submitting ? t('admin.users.platformQuota.saving') : t('admin.users.platformQuota.save') }}
         </button>
       </div>
@@ -148,6 +152,7 @@ const hasActiveSubscription = computed(() =>
 )
 
 const loading = ref(false)
+const loaded = ref(false)
 const submitting = ref(false)
 const resetting = reactive<Record<string, boolean>>({})
 const quotas = ref<QuotaRow[]>([])
@@ -174,6 +179,7 @@ function resetForm() {
   quotas.value = []
   savedConfigured.value = new Set()
   loading.value = false
+  loaded.value = false
   submitting.value = false
   for (const key of Object.keys(resetting)) delete resetting[key]
   if (props.show && props.user && !disposed) void load()
@@ -252,15 +258,17 @@ async function load() {
   if (!props.show || !props.user || disposed) return
   const owner = formOwner()
   loading.value = true
+  loaded.value = false
   try {
     const data = await adminAPI.users.getPlatformQuotas(owner.userId!)
     if (!formIsCurrent(owner)) return
-    quotas.value = normalize(data.platform_quotas || [])
-    savedConfigured.value = configuredPlatforms(data.platform_quotas || [])
+    quotas.value = normalize(data.platform_quotas)
+    savedConfigured.value = configuredPlatforms(data.platform_quotas)
+    loaded.value = true
   } catch {
     if (!formIsCurrent(owner)) return
     appStore.showError(t('admin.users.platformQuota.loadFailed'))
-    quotas.value = platformQuotaPlatforms().map(emptyRow)
+    quotas.value = []
     savedConfigured.value = new Set()
   } finally {
     if (formIsCurrent(owner)) loading.value = false
@@ -286,7 +294,7 @@ function onClearAll() {
 }
 
 async function onSave() {
-  if (!props.show || !props.user || loading.value || submitting.value || disposed) return
+  if (!props.show || !props.user || !loaded.value || submitting.value || disposed) return
   const owner = formOwner()
   // 拒绝非法数值，避免 normalizeLimit 将其静默转换为 null（无限额）。
   const invalid: string[] = []
@@ -305,12 +313,19 @@ async function onSave() {
 
   submitting.value = true
   try {
-    const payload = quotas.value.map((r) => ({
-      platform: r.platform,
-      daily_limit_usd: normalizeLimit(r.daily_limit_usd),
-      weekly_limit_usd: normalizeLimit(r.weekly_limit_usd),
-      monthly_limit_usd: normalizeLimit(r.monthly_limit_usd),
-    }))
+    const payload = quotas.value.map((row) => {
+      const limits = {
+        platform: row.platform,
+        daily_limit_usd: normalizeLimit(row.daily_limit_usd),
+        weekly_limit_usd: normalizeLimit(row.weekly_limit_usd),
+        monthly_limit_usd: normalizeLimit(row.monthly_limit_usd),
+      }
+      if (savedConfigured.value.has(row.platform) && limits.daily_limit_usd === null &&
+          limits.weekly_limit_usd === null && limits.monthly_limit_usd === null) {
+        return { ...limits, clear: true }
+      }
+      return limits
+    })
     await adminAPI.users.updatePlatformQuotas(owner.userId!, payload)
     if (!formIsCurrent(owner)) return
     appStore.showSuccess(t('admin.users.platformQuota.updateSuccess'))

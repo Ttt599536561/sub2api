@@ -1,6 +1,7 @@
 package antigravity
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -77,35 +78,33 @@ func TransformGeminiToClaude(geminiResp []byte, originalModel string) ([]byte, *
 
 // TransformGeminiToClaudeWithOptions 同 TransformGeminiToClaude，按 opts 调整输出。
 func TransformGeminiToClaudeWithOptions(geminiResp []byte, originalModel string, opts ResponseTransformOptions) ([]byte, *ClaudeUsage, error) {
-	// 解包 v1internal 响应
-	var v1Resp V1InternalResponse
-	if err := json.Unmarshal(geminiResp, &v1Resp); err != nil {
-		// 尝试直接解析为 GeminiResponse
-		var directResp GeminiResponse
-		if err2 := json.Unmarshal(geminiResp, &directResp); err2 != nil {
-			return nil, nil, fmt.Errorf("parse gemini response: %w", err)
-		}
-		v1Resp.Response = directResp
-		v1Resp.ResponseID = directResp.ResponseID
-		v1Resp.ModelVersion = directResp.ModelVersion
-	} else if len(v1Resp.Response.Candidates) == 0 {
-		// 第一次解析成功但 candidates 为空，说明是直接的 GeminiResponse 格式
-		var directResp GeminiResponse
-		if err2 := json.Unmarshal(geminiResp, &directResp); err2 != nil {
-			return nil, nil, fmt.Errorf("parse gemini response as direct: %w", err2)
-		}
-		v1Resp.Response = directResp
-		v1Resp.ResponseID = directResp.ResponseID
-		v1Resp.ModelVersion = directResp.ModelVersion
+	// Inspect the envelope before decoding: both forms use responseId and
+	// modelVersion, and a blocked wrapped response can have no candidates.
+	var envelope struct {
+		Response   json.RawMessage `json:"response"`
+		ResponseID string          `json:"responseId"`
+	}
+	if err := json.Unmarshal(geminiResp, &envelope); err != nil {
+		return nil, nil, fmt.Errorf("parse gemini response: %w", err)
+	}
+	raw := envelope.Response
+	if len(raw) == 0 {
+		raw = geminiResp
+	}
+	var response GeminiResponse
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber() // functionCall.args may contain integers beyond float64 precision.
+	if err := dec.Decode(&response); err != nil {
+		return nil, nil, fmt.Errorf("parse gemini response: %w", err)
 	}
 
 	// 使用处理器转换
 	processor := NewNonStreamingProcessor()
 	processor.dropTextSignatures = opts.DropTextSignatures
 	processor.dropInlineData = opts.DropInlineData
-	claudeResp := processor.Process(&v1Resp.Response, v1Resp.ResponseID, originalModel)
-	if len(v1Resp.Response.Candidates) > 0 && !hasVisibleContent(claudeResp.Content) {
-		switch finishReason := v1Resp.Response.Candidates[0].FinishReason; {
+	claudeResp := processor.Process(&response, envelope.ResponseID, originalModel)
+	if len(response.Candidates) > 0 && !hasVisibleContent(claudeResp.Content) {
+		switch finishReason := response.Candidates[0].FinishReason; {
 		case finishReason == "MALFORMED_FUNCTION_CALL":
 			return nil, nil, ErrMalformedFunctionCall
 		case invalidOutputFinishReasons[finishReason]:

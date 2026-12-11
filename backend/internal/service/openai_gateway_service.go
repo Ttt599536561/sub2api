@@ -678,11 +678,21 @@ func (s *OpenAIGatewayService) isUpstreamModelRestrictedByChannel(ctx context.Co
 		}
 		requireCompact = compactForwardModel.useCompactModelMapping
 	}
+	// Messages selection may use a normalized model or the group's dispatch
+	// fallback. Apply the selected platform's channel mapping to the body input.
+	messages, isMessages := openAIMessagesRoutingFromContext(ctx)
+	if isMessages {
+		requestedModel = messages.forwardInput
+	}
 	if poolActive && account.Platform != "" {
 		ctx = WithResolvedTargetPlatform(ctx, account.Platform)
 		if mapping := s.channelService.ResolveChannelMapping(ctx, groupID, requestedModel); mapping.Mapped {
 			requestedModel = mapping.MappedModel
 		}
+	}
+	if isMessages {
+		routes := openAITextForwardModels(account, CompositeRouteEndpointMessages, requestedModel, messages.dispatchModel)
+		return s.channelService.compositeForwardModelsRestricted(ctx, groupID, routes)
 	}
 	var upstreamModel string
 	if account.Platform == PlatformAntigravity {

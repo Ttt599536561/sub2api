@@ -177,3 +177,52 @@ func TestChannelMonitorV2OrdinaryMatrixCacheRateAvailability(t *testing.T) {
 		})
 	}
 }
+
+func TestChannelMonitorV2CacheCreationBreakdownAcrossCards(t *testing.T) {
+	ctx := t.Context()
+	tx := testTx(t)
+	user, account, group, key := createMonitorUsageFixture(t, ctx, tx, "card-cache-breakdown", service.PlatformOpenAI)
+	start := time.Date(2031, 1, 5, 12, 0, 0, 0, time.UTC)
+	period := 5 * time.Minute
+	end := start.Add(3 * period)
+	// Detail-only totals, an authoritative aggregate, and a write-only historical row.
+	for i, tc := range []struct{ read, aggregate int }{{250, 0}, {100, 100}, {0, 0}} {
+		_, err := tx.ExecContext(ctx, `INSERT INTO usage_logs (user_id,api_key_id,account_id,group_id,created_at,model,cache_read_tokens,cache_creation_tokens,cache_creation_5m_tokens,cache_creation_1h_tokens)
+			VALUES ($1,$2,$3,$4,$5,'model',$6,$7,50,200)`, user, key, account, group, start.Add(time.Duration(i)*period), tc.read, tc.aggregate)
+		require.NoError(t, err)
+	}
+	for _, query := range []string{channelMonitorV2UsageMetricsSQL, channelMonitorV2UserMetricsSQL} {
+		_, err := tx.ExecContext(ctx, fmt.Sprintf(query, channelMonitorV2PlatformSQL, channelMonitorV2ModelSQL), start, end)
+		require.NoError(t, err)
+	}
+	repo := &channelMonitorV2Repository{snapshot: tx}
+	require.NoError(t, repo.recomputeFixedRollups(ctx, tx, start, end))
+	_, err := tx.ExecContext(ctx, `UPDATE channel_monitor_v2_watermarks SET usage_coverage_start=$1,error_coverage_start=$1,data_through=$2,last_successful_at=$2 WHERE id=1`, start, end)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `UPDATE channel_monitor_v2_config SET enabled=true,platforms='[{"platform":"openai","enabled":true}]',group_ids=ARRAY[$1::bigint] WHERE id=1`, group)
+	require.NoError(t, err)
+	filter := service.ChannelMonitorV2Filter{Start: start, End: end, Bucket: period, RestrictGroups: true, AllowedGroupIDs: []int64{group}}
+	matrix, err := service.NewChannelMonitorV2Service(repo).Matrix(ctx, filter, service.ChannelMonitorV2GroupByPlatformGroup, false)
+	require.NoError(t, err)
+	require.Len(t, matrix.Items, 1)
+	require.Len(t, matrix.Items[0].Buckets, 3)
+	cfg, err := repo.GetConfig(ctx)
+	require.NoError(t, err)
+	summary := &summaryGroup{buckets: make([]summaryEvidence, 3)}
+	require.NoError(t, repo.readSummaryReal(ctx, filter, filter, *cfg, summaryGroups{group: summary}))
+	accounts := newUsageLogRepositoryWithSQL(nil, tx)
+	for i, want := range []float64{0.5, 0.5, 0} {
+		at := start.Add(time.Duration(i) * period)
+		rows, err := accounts.GetAccountCacheRates(ctx, []int64{account}, at, at.Add(period))
+		require.NoError(t, err)
+		require.Equal(t, want, *rows[account].CacheRate)
+		require.True(t, matrix.Items[0].Buckets[i].Metrics.CacheRateAvailable)
+		require.Equal(t, want, matrix.Items[0].Buckets[i].Metrics.CacheRate)
+		metrics, _, _ := summary.buckets[i].result(service.DefaultChannelMonitorV2HealthThresholds(), 1)
+		require.NotNil(t, metrics.CacheRate)
+		require.Equal(t, want, *metrics.CacheRate)
+		var written int
+		require.NoError(t, tx.QueryRowContext(ctx, `SELECT cache_creation_tokens FROM channel_monitor_v2_user_metrics_1m WHERE group_id=$1 AND user_id=$2 AND bucket_start=$3`, group, user, at).Scan(&written))
+		require.Equal(t, []int{250, 100, 250}[i], written)
+	}
+}

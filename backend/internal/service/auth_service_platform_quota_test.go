@@ -41,7 +41,7 @@ func (f *fakeInsertRecorder) ListByUser(_ context.Context, _ int64) ([]UserPlatf
 	return nil, nil
 }
 
-func (f *fakeInsertRecorder) UpsertForUser(_ context.Context, _ int64, _ []UserPlatformQuotaRecord) error {
+func (f *fakeInsertRecorder) UpsertForUser(_ context.Context, _ int64, _ []UserPlatformQuotaRecord, _ ...string) error {
 	return nil
 }
 

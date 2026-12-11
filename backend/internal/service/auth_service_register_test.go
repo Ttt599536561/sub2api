@@ -107,7 +107,7 @@ func (s *userPlatformQuotaRepoStub) IncrementUsageWithReset(context.Context, int
 	panic("unexpected IncrementUsageWithReset call")
 }
 
-func (s *userPlatformQuotaRepoStub) UpsertForUser(context.Context, int64, []UserPlatformQuotaRecord) error {
+func (s *userPlatformQuotaRepoStub) UpsertForUser(context.Context, int64, []UserPlatformQuotaRecord, ...string) error {
 	panic("unexpected UpsertForUser call")
 }
 

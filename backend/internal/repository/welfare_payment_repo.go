@@ -50,10 +50,17 @@ func (*welfarePaymentRepository) AccrueSubscriptionPurchase(ctx context.Context,
 	if !order.amount.IsPositive() {
 		return errors.New("invalid welfare subscription order amount")
 	}
+	// Without a verified provider timestamp, payment occurred between order
+	// creation and local confirmation. Grant only if that whole interval
+	// started after launch. This also covers retries of legacy paid orders.
+	eligibleAt := *order.PaidAt
+	if order.ProviderSnapshot[payment.SnapshotVerifiedPaidAt] != true && order.CreatedAt.Before(eligibleAt) {
+		eligibleAt = order.CreatedAt
+	}
 	var eligible bool
 	if err := welfarePaymentScan(ctx, client, `SELECT EXISTS(SELECT 1 FROM welfare_programs
 		WHERE id=1 AND enabled AND launch_at IS NOT NULL AND launch_at<=statement_timestamp() AND launch_at<=$1)`,
-		[]any{*order.PaidAt}, &eligible); err != nil {
+		[]any{eligibleAt}, &eligible); err != nil {
 		return err
 	}
 	if !eligible {
@@ -71,8 +78,8 @@ func (*welfarePaymentRepository) AccrueSubscriptionPurchase(ctx context.Context,
 	result, err := client.ExecContext(ctx, `INSERT INTO welfare_subscription_rewards
 		(order_id,user_id,order_amount,paid_amount_cny,paid_at,granted_draws)
 		SELECT $1,$2,$3::numeric(20,2),$4::numeric(20,2),$5,$6 FROM welfare_programs
-		WHERE id=1 AND enabled AND launch_at IS NOT NULL AND launch_at<=statement_timestamp() AND launch_at<=$5`,
-		order.ID, order.UserID, order.amount.String(), order.paid.String(), *order.PaidAt, draws)
+		WHERE id=1 AND enabled AND launch_at IS NOT NULL AND launch_at<=statement_timestamp() AND launch_at<=$7`,
+		order.ID, order.UserID, order.amount.String(), order.paid.String(), *order.PaidAt, draws, eligibleAt)
 	if err != nil {
 		return err
 	}
@@ -202,9 +209,9 @@ func welfarePaymentLockedOrder(ctx context.Context, client *dbent.Client, orderI
 	var reason sql.NullString
 	var snapshot []byte
 	err := welfarePaymentScan(ctx, client, `SELECT id,user_id,order_type,status,amount::text,pay_amount::text,
-		paid_at,provider_snapshot,refund_amount::text,refund_reason FROM payment_orders WHERE id=$1 FOR UPDATE`,
+		created_at,paid_at,provider_snapshot,refund_amount::text,refund_reason FROM payment_orders WHERE id=$1 FOR UPDATE`,
 		[]any{orderID}, &order.ID, &order.UserID, &order.OrderType, &order.Status, &amount, &paid,
-		&paidAt, &snapshot, &refund, &reason)
+		&order.CreatedAt, &paidAt, &snapshot, &refund, &reason)
 	if err != nil {
 		return nil, fmt.Errorf("lock welfare payment order %d: %w", orderID, err)
 	}

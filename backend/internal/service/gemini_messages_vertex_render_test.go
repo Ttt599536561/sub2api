@@ -420,46 +420,75 @@ func TestVertexMessagesDoesNotEmitIncompleteTool(t *testing.T) {
 }
 
 func TestVertexMessagesTerminalDrainHasFixedDeadline(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		svc, stub, c, rec := newGeminiVertexMessagesTestForward(t, "data: {}")
-		svc.cfg.Gateway.StreamDataIntervalTimeout = 30
-		reader, writer := io.Pipe()
-		defer reader.Close()
-		defer writer.Close()
-		stub.response.Body = reader
-		type outcome struct {
-			r   *ForwardResult
-			err error
+	for _, tc := range []struct{ name, frame string }{
+		{"prompt", `{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}`},
+		{"recitation", `{"candidates":[{"finishReason":"RECITATION"}]}`},
+		{"safety", `{"candidates":[{"finishReason":"SAFETY"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				svc, stub, c, rec := newGeminiVertexMessagesTestForward(t, "data: {}")
+				svc.cfg.Gateway.StreamDataIntervalTimeout = 30
+				reader, writer := io.Pipe()
+				defer reader.Close()
+				defer writer.Close()
+				stub.response.Body = reader
+				type outcome struct {
+					r   *ForwardResult
+					err error
+				}
+				done := make(chan outcome, 1)
+				go func() {
+					r, err := svc.Forward(t.Context(), c, geminiVertexAPIKeyTestAccount(""), []byte(vertexStreamTestRequest))
+					done <- outcome{r, err}
+				}()
+				_, err := io.WriteString(writer, geminiTestSSE(tc.frame))
+				require.NoError(t, err)
+				synctest.Wait()
+				require.Contains(t, rec.Body.String(), `"stop_reason":"refusal"`)
+				time.Sleep(5 * time.Second)
+				_, err = io.WriteString(writer, geminiTestSSE(`{"usageMetadata":{"promptTokenCount":40,"candidatesTokenCount":2}}`))
+				require.NoError(t, err)
+				for i := 0; i < 4; i++ {
+					time.Sleep(5 * time.Second)
+					_, err = io.WriteString(writer, ": heartbeat\n\n")
+					require.NoError(t, err)
+				}
+				time.Sleep(6 * time.Second)
+				synctest.Wait()
+				select {
+				case got := <-done:
+					require.NoError(t, got.err)
+					require.Equal(t, 40, got.r.Usage.InputTokens)
+					require.Equal(t, 2, got.r.Usage.OutputTokens)
+					require.Nil(t, got.r.FirstTokenMs)
+					require.Equal(t, 1, strings.Count(rec.Body.String(), "event: message_stop"))
+				default:
+					t.Error("upstream heartbeat prolonged the post-terminal usage drain")
+					_ = writer.Close()
+					<-done
+				}
+			})
+		})
+	}
+}
+
+func TestVertexMessagesPreservesNestedToolIntegers(t *testing.T) {
+	const frame = `{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args":{"records":[{"ids":[9007199254740993]}]}}}]},"finishReason":"STOP"}]}`
+	for _, stream := range []bool{false, true} {
+		upstream, request := frame, strings.Replace(vertexStreamTestRequest, `"stream":true`, `"stream":false`, 1)
+		if stream {
+			upstream, request = geminiTestSSE(frame, "[DONE]"), vertexStreamTestRequest
 		}
-		done := make(chan outcome, 1)
-		go func() {
-			r, err := svc.Forward(t.Context(), c, geminiVertexAPIKeyTestAccount(""), []byte(vertexStreamTestRequest))
-			done <- outcome{r, err}
-		}()
-		_, err := io.WriteString(writer, geminiTestSSE(`{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}`))
+		svc, _, c, rec := newGeminiVertexMessagesTestForward(t, upstream)
+		_, err := svc.Forward(t.Context(), c, geminiVertexAPIKeyTestAccount(""), []byte(request))
 		require.NoError(t, err)
-		synctest.Wait()
-		time.Sleep(5 * time.Second)
-		_, err = io.WriteString(writer, geminiTestSSE(`{"usageMetadata":{"promptTokenCount":40,"candidatesTokenCount":2}}`))
-		require.NoError(t, err)
-		for i := 0; i < 4; i++ {
-			time.Sleep(5 * time.Second)
-			_, err = io.WriteString(writer, ": heartbeat\n\n")
-			require.NoError(t, err)
+		input := gjson.Get(rec.Body.String(), "content.0.input").Raw
+		if stream {
+			deltas := claudeTestDeltas(claudeTestSSEEvents(t, rec.Body.String()), "input_json_delta")
+			require.Len(t, deltas, 1)
+			input = deltas[0].Get("partial_json").String()
 		}
-		time.Sleep(6 * time.Second)
-		synctest.Wait()
-		select {
-		case got := <-done:
-			require.NoError(t, got.err)
-			require.Equal(t, 40, got.r.Usage.InputTokens)
-			require.Equal(t, 2, got.r.Usage.OutputTokens)
-			require.Nil(t, got.r.FirstTokenMs)
-			require.Equal(t, 1, strings.Count(rec.Body.String(), "event: message_stop"))
-		default:
-			t.Error("upstream heartbeat prolonged the post-terminal usage drain")
-			_ = writer.Close()
-			<-done
-		}
-	})
+		require.Equal(t, "9007199254740993", gjson.Get(input, "records.0.ids.0").Raw, "stream=%v", stream)
+	}
 }

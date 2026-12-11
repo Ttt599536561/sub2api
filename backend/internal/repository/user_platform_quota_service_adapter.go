@@ -80,9 +80,9 @@ func (a *userPlatformQuotaServiceAdapter) BulkInsertInitial(ctx context.Context,
 }
 
 // UpsertForUser 全量替换该用户所有平台限额。
-func (a *userPlatformQuotaServiceAdapter) UpsertForUser(ctx context.Context, userID int64, records []service.UserPlatformQuotaRecord) error {
+func (a *userPlatformQuotaServiceAdapter) UpsertForUser(ctx context.Context, userID int64, records []service.UserPlatformQuotaRecord, preserveMissing ...string) error {
 	repoRecords := toRepoRecords(records)
-	return a.inner.UpsertForUser(ctx, userID, repoRecords)
+	return a.inner.UpsertForUser(ctx, userID, repoRecords, preserveMissing...)
 }
 
 // ResetExpiredWindow 转发至 repository.ResetExpiredWindow，并将 repository sentinel 包装为 service sentinel。
@@ -176,9 +176,9 @@ func (a *genericUserPlatformQuotaAdapter) BulkInsertInitial(ctx context.Context,
 }
 
 // UpsertForUser 全量替换（通用 adapter 实现）。
-func (a *genericUserPlatformQuotaAdapter) UpsertForUser(ctx context.Context, userID int64, records []service.UserPlatformQuotaRecord) error {
+func (a *genericUserPlatformQuotaAdapter) UpsertForUser(ctx context.Context, userID int64, records []service.UserPlatformQuotaRecord, preserveMissing ...string) error {
 	repoRecords := toRepoRecords(records)
-	return a.inner.UpsertForUser(ctx, userID, repoRecords)
+	return a.inner.UpsertForUser(ctx, userID, repoRecords, preserveMissing...)
 }
 
 // ResetExpiredWindow 转发至 repository.ResetExpiredWindow（通用 adapter），并包装 sentinel。

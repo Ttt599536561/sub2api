@@ -80,6 +80,29 @@ beforeEach(() => {
 })
 
 describe('UserPlatformQuotaModal', () => {
+  it('requires a successful read before editing and can retry a failed load', async () => {
+    apiMocks.getPlatformQuotas.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({
+      platform_quotas: [{ platform: 'openai', daily_limit_usd: 10 }],
+    })
+    const w = await mountAndOpen()
+    const button = (label: string) => w.findAll('button').find(b => b.text() === label)!
+    const save = () => button('admin.users.platformQuota.save')
+    expect(save().attributes('disabled')).toBeDefined()
+    await save().trigger('click')
+    expect(apiMocks.updatePlatformQuotas).not.toHaveBeenCalled()
+    expect(w.findAll('input')).toHaveLength(0)
+    await button('common.refresh').trigger('click')
+    await flushPromises()
+    const row = w.findAll('tbody tr').find(r => r.get('td').text() === 'openai')!
+    expect(row.get('input').element.value).toBe('10')
+    await row.get('input').setValue('20')
+    await save().trigger('click')
+    expect(apiMocks.updatePlatformQuotas).toHaveBeenCalledWith(99, expect.arrayContaining([
+      expect.objectContaining({ platform: 'openai', daily_limit_usd: 20 }),
+    ]))
+    w.unmount()
+  })
+
   it.each([0, 4, 14, 17])('does not turn a negative limit in input %s into unlimited', async (index) => {
     const w = await mountAndOpen()
     await w.findAll('input[type=number]')[index].setValue('-1')
@@ -276,6 +299,26 @@ describe('UserPlatformQuotaModal', () => {
       expect((inp.element as HTMLInputElement).value).toBe('')
     }
     confirmSpy.mockRestore()
+  })
+
+  it('marks a cleared saved Ollama quota, but leaves an unseen Ollama row unmarked', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    for (const hadQuota of [false, true]) {
+      apiMocks.getPlatformQuotas.mockResolvedValueOnce({
+        platform_quotas: hadQuota ? [{ platform: 'ollama_cloud', daily_limit_usd: 10 }] : [],
+      })
+      const w = await mountAndOpen()
+      const button = (suffix: string) => w.findAll('button').find(b => b.text() === 'admin.users.platformQuota.' + suffix)!
+      await button('clearAll').trigger('click')
+      await button('save').trigger('click')
+      const payload = apiMocks.updatePlatformQuotas.mock.lastCall![1] as PlatformQuotaUpdateItem[]
+      const ollama = payload.find(r => r.platform === 'ollama_cloud')
+      expect(ollama).toMatchObject({ daily_limit_usd: null })
+      if (hadQuota) expect(ollama).toHaveProperty('clear', true)
+      else expect(ollama).not.toHaveProperty('clear')
+      w.unmount()
+    }
+    confirm.mockRestore()
   })
 
   it('全部清空 confirm 取消则保持原值', async () => {

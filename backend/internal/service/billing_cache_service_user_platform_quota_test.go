@@ -81,7 +81,7 @@ func (f *fakeQuotaRepo) ListByUser(_ context.Context, _ int64) ([]UserPlatformQu
 	return nil, nil
 }
 
-func (f *fakeQuotaRepo) UpsertForUser(_ context.Context, _ int64, _ []UserPlatformQuotaRecord) error {
+func (f *fakeQuotaRepo) UpsertForUser(_ context.Context, _ int64, _ []UserPlatformQuotaRecord, _ ...string) error {
 	return nil
 }
 

@@ -334,6 +334,7 @@ func (a *Alipay) VerifyNotification(ctx context.Context, rawBody string, _ map[s
 
 	return &payment.PaymentNotification{
 		TradeNo:  notification.TradeNo,
+		PaidAt:   notification.GmtPayment,
 		OrderID:  notification.OutTradeNo,
 		Amount:   amount,
 		Status:   status,

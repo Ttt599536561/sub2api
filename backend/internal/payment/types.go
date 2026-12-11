@@ -161,12 +161,15 @@ type CreatePaymentResponse struct {
 	JSAPI        *WechatJSAPIPayload     // WeChat JSAPI invocation payload when ready
 }
 
+// SnapshotVerifiedPaidAt marks an order whose paid_at came from the provider.
+const SnapshotVerifiedPaidAt = "provider_paid_at_verified"
+
 // QueryOrderResponse describes the payment status from the upstream provider.
 type QueryOrderResponse struct {
 	TradeNo  string
 	Status   string  // "pending", "paid", "failed", "refunded"
 	Amount   float64 // 按服务商返回币种解释的金额
-	PaidAt   string  // RFC3339 timestamp or empty
+	PaidAt   string  // Provider payment timestamp, empty if unavailable
 	Metadata map[string]string
 }
 
@@ -175,6 +178,7 @@ type PaymentNotification struct {
 	TradeNo  string
 	OrderID  string
 	Amount   float64
+	PaidAt   string // Provider payment timestamp, empty if unavailable
 	Status   string // "success" or "failed"
 	RawData  string // Raw notification body for audit
 	Metadata map[string]string

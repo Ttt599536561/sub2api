@@ -38,7 +38,7 @@ func (s *scopedUserResponseService) UpdateUserBalance(context.Context, int64, fl
 	return s.user(), nil
 }
 
-func TestUserUsageSortRequiresUsageRead(t *testing.T) {
+func TestUserSensitiveSortRequiresFieldPermission(t *testing.T) {
 	for _, tc := range []struct {
 		sort   string
 		policy adminaccess.Policy
@@ -46,6 +46,10 @@ func TestUserUsageSortRequiresUsageRead(t *testing.T) {
 	}{
 		{"usage_total", adminaccess.Policy{GlobalPermissions: []string{"users.read"}}, 403},
 		{" USAGE_OPENAI_TODAY ", adminaccess.Policy{GlobalPermissions: []string{"users.read"}}, 403},
+		{"balance", adminaccess.Policy{GlobalPermissions: []string{"users.read"}}, 403},
+		{" BALANCE ", adminaccess.Policy{GlobalPermissions: []string{"users.read", "usage.read"}}, 403},
+		{"balance", adminaccess.Policy{GlobalPermissions: []string{"users.read", "users.balance.read"}}, 200},
+		{"balance", adminaccess.Policy{FullAccess: true}, 200},
 		{"created_at", adminaccess.Policy{GlobalPermissions: []string{"users.read"}}, 200},
 		{"usage_total", adminaccess.Policy{GlobalPermissions: []string{"users.read", "usage.read"}}, 200},
 		{"usage_openai_today", adminaccess.Policy{FullAccess: true}, 200},

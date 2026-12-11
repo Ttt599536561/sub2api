@@ -440,3 +440,29 @@ func TestWelfarePaymentMigrationPreservesUsageRefundAudit(t *testing.T) {
 		VALUES($1,'usage',$2,'refund',-1,'original-charge','manual correction')`, userID, uuid.NewString())
 	require.Error(t, err, "usage refund must still require an actor")
 }
+
+func TestWelfarePaymentRecoveryAcrossLaunch(t *testing.T) {
+	for _, tc := range []struct {
+		name                                string
+		createdBefore, paidBefore, verified bool
+		draws                               int64
+	}{
+		{"provider paid before launch", true, true, true, 0},
+		{"provider paid after launch", true, false, true, 2},
+		{"unknown time old order", true, false, false, 0},
+		{"unknown time new order", false, false, false, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, userID := welfarePaymentFixture(t)
+			orderID := welfarePaymentOrder(t, userID, "100", "100")
+			_, err := integrationDB.Exec(`UPDATE payment_orders SET created_at=CASE WHEN $2 THEN NOW()-interval '3 hours' ELSE NOW() END,
+                paid_at=CASE WHEN $3 THEN NOW()-interval '2 hours' ELSE NOW() END,
+                provider_snapshot=provider_snapshot || jsonb_build_object('provider_paid_at_verified',$4::boolean) WHERE id=$1`, orderID, tc.createdBefore, tc.paidBefore, tc.verified)
+			require.NoError(t, err)
+			for i := 0; i < 2; i++ {
+				require.NoError(t, welfarePaymentApply(repo, orderID, false))
+			}
+			require.Equal(t, tc.draws, welfarePaymentStateFor(t, userID).Draws)
+		})
+	}
+}
