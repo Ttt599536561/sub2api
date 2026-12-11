@@ -1440,7 +1440,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	// must judge it rather than the client's alias.
 	forwardInput := openAIChannelForwardModel(channelMappingMsg, reqModel)
 	routingModel := service.NormalizeOpenAICompatRequestedModel(forwardInput)
-	c.Request = c.Request.WithContext(service.WithOpenAIMessagesModelRouting(c.Request.Context(), forwardInput, preferredMappedModel))
+	c.Request = c.Request.WithContext(service.WithOpenAIMessagesModelRouting(c.Request.Context(), reqModel, forwardInput, preferredMappedModel))
 	mappedBodyForMessages := newOpenAIModelMappedBodyCache(body, h.gatewayService.ReplaceModelInBody)
 
 	// 绑定错误透传服务，允许 service 层在非 failover 错误场景复用规则。

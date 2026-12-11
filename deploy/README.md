@@ -25,7 +25,7 @@ This directory contains files for deploying Sub2API on Linux servers and Apple-s
 
 升级涉及旧管理页面或旧 API 副本时，先在网关暂停用户平台配额的 PUT 与窗口重置 POST，等待所有旧副本已接收的写请求结束，再开始配置 Ollama Cloud 限额。恢复编辑时，把配额 GET 和写请求一起固定到含本修复的副本，刷新打开的配额弹窗。回退期间同样暂停编辑，直至保护生效。旧服务会整表替换配额，单独更新前端无法保护已在途的写入。
 
-新版服务处理非空 PUT 时，会保留旧表单没有列出的 Ollama Cloud 配额及其累计用量。旧页面若提交空的 Ollama 行，且该平台已有配额，服务返回 409，刷新并重新载入该用户后再编辑。要通过 API 清除已有 Ollama 限额，请在该平台条目上提交 `"clear": true` 并清空三档限额。新版页面会在管理员清空已载入的限额时发送此标记。批量 API 的 `{"quotas":[]}` 仍明确清空该用户的全部平台。
+新版服务处理非空 PUT 时，会保留旧表单没有列出的 Ollama Cloud 配额及其累计用量。启用 `database.user_platform_quota_flusher_enabled` 时，Redis 中尚未写入数据库的该平台用量会随下一批正常写入。旧页面若提交空的 Ollama 行，且该平台已有配额，服务返回 409，刷新并重新载入该用户后再编辑。要通过 API 清除已有 Ollama 限额，请在该平台条目上提交 `"clear": true` 并清空三档限额。新版页面会在管理员清空已载入的限额时发送此标记。批量 API 的 `{"quotas":[]}` 仍明确清空该用户的全部平台。
 
 ## Deployment Methods
 

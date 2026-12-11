@@ -3,11 +3,116 @@
 package service
 
 import (
+	"context"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestOpenAITextReservationMatchesRecordedCost(t *testing.T) {
+	const gid int64 = 730
+	for _, tc := range []struct {
+		name, groupPlatform, platform, input, mappingInput, mapped, wire string
+	}{
+		{"ordinary_messages", PlatformOpenAI, PlatformOpenAI, "gpt-5.4-xhigh", "gpt-5.4", "converted-target", "converted-target"},
+		{"composite_chat", PlatformComposite, PlatformDeepseek, "deepseek-v4-pro[1m]", "deepseek-v4-pro[1m]", "deepseek-v4-pro[1m]", "deepseek-v4-pro"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, rates := range []struct {
+				name        string
+				input, wire float64
+			}{{"input_costs_more", 2, .25}, {"wire_costs_more", .25, 2}} {
+				t.Run(rates.name, func(t *testing.T) {
+					a := compositePoolTestAccount(1, tc.platform, gid, 0, map[string]any{tc.mappingInput: tc.mapped})
+					a.Credentials["api_key"] = "unit"
+					group := &Group{ID: gid, Platform: tc.groupPlatform, RateMultiplier: 1, AllowMessagesDispatch: true}
+					key := &APIKey{GroupID: &group.ID, Group: group, User: &User{ID: 1}}
+					ch := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{gid}, BillingModelSource: BillingModelSourceUpstream, ModelPricing: []ChannelModelPricing{
+						{Platform: tc.platform, Models: []string{tc.input}, BillingMode: BillingModePerRequest, PerRequestPrice: &rates.input},
+						{Platform: tc.platform, Models: []string{tc.wire}, BillingMode: BillingModePerRequest, PerRequestPrice: &rates.wire},
+					}}
+					var ctx context.Context
+					var res *OpenAIForwardResult
+					var err error
+					var up *httpUpstreamRecorder
+					if tc.groupPlatform == PlatformComposite {
+						a.Credentials["api_protocol"] = APIProtocolChatCompletions
+						ctx = WithCompositeRouteDecision(t.Context(), CompositeRouteDecision{Matched: true, GroupID: gid, PublicModel: tc.input, UpstreamModel: tc.input,
+							Endpoint: CompositeRouteEndpointChatCompletions, TargetPlatform: tc.platform, Source: CompositeRouteSourceAccount, RequiredClaimStrength: CompositeClaimExplicit})
+						ctx = WithOpenAINativeModelMapping(ctx)
+						up = newOKChatCompletionsUpstream("price-chat", deepSeekChatFallbackOKBody)
+						fwd := &OpenAIGatewayService{cfg: deepSeekChatFallbackTestConfig(), httpUpstream: up}
+						body := []byte(`{"model":"deepseek-v4-pro[1m]","messages":[{"role":"user","content":"hi"}]}`)
+						res, err = fwd.ForwardAsChatCompletions(ctx, adaptiveProtocolTestContext("/v1/chat/completions", body), &a, body, "", "")
+					} else {
+						a.Extra = map[string]any{"openai_passthrough": true, "openai_passthrough_model_filter": true, "openai_responses_supported": true}
+						ctx = WithOpenAIMessagesModelRouting(t.Context(), tc.input, tc.input, "")
+						up = &httpUpstreamRecorder{resp: openAICompatSSECompletedResponse("price-msg", tc.wire)}
+						fwd := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: up}
+						body := []byte(`{"model":"gpt-5.4-xhigh","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`)
+						res, err = fwd.ForwardAsAnthropic(ctx, adaptiveProtocolTestContext("/v1/messages", body), &a, body, "", "")
+					}
+					require.NoError(t, err)
+					require.Equal(t, tc.wire, gjson.GetBytes(up.lastBody, "model").String())
+					gateway := newInflightEstimateGateway(t, newTestChannelService(makeStandardRepo(ch, map[int64]string{gid: tc.groupPlatform})))
+					attachInflightSnapshot(gateway, &inflightSnapshotCacheStub{byBucket: map[string][]Account{inflightBucketKey(gid, tc.platform): {a}}})
+					logs := &openAIRecordUsageLogRepoStub{inserted: true}
+					svc := newOpenAIRecordUsageServiceForTest(logs, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+					svc.channelService, svc.resolver, svc.schedulerSnapshot = gateway.channelService, gateway.resolver, gateway.schedulerSnapshot
+					svc.cfg.RunMode = config.RunModeSimple
+					quote, complete := svc.EstimateInflightReservation(ctx, key, InflightEstimateRequest{Model: tc.input, MaxTokens: 16})
+					err = svc.RecordUsage(ctx, &OpenAIRecordUsageInput{Result: res, APIKey: key, Account: &a, User: key.User, QuotaPlatform: tc.platform,
+						ChannelUsageFields: ChannelMappingResult{BillingModelSource: BillingModelSourceUpstream}.ToUsageFields(tc.input, tc.wire)})
+					require.NoError(t, err)
+					require.NotNil(t, logs.lastLog)
+					require.Equal(t, rates.wire, logs.lastLog.ActualCost)
+					require.True(t, complete)
+					require.Equal(t, logs.lastLog.ActualCost, quote)
+				})
+			}
+		})
+	}
+}
+
+func TestOrdinaryMessagesReservationWithoutSnapshot(t *testing.T) {
+	const gid int64 = 736
+	const standard = "gpt-5.4"
+	for _, tc := range []struct {
+		name, input, mapped, source string
+		withAccount                 bool
+	}{
+		{"known_requested", standard, "", BillingModelSourceRequested, false},
+		{"known_channel_mapping", "public-alias", standard, BillingModelSourceChannelMapped, false},
+		{"unpriced_requested_uses_account", "public-alias", "", BillingModelSourceRequested, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ch := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{gid}, BillingModelSource: tc.source}
+			forwardInput := tc.input
+			if tc.mapped != "" {
+				forwardInput = tc.mapped
+				ch.ModelMapping = map[string]map[string]string{PlatformOpenAI: {tc.input: tc.mapped}}
+			}
+			gateway := newInflightEstimateGateway(t, newTestChannelService(makeStandardRepo(ch, map[int64]string{gid: PlatformOpenAI})))
+			svc := &OpenAIGatewayService{cfg: gateway.cfg, channelService: gateway.channelService, billingService: gateway.billingService, resolver: gateway.resolver}
+			if tc.withAccount {
+				a := compositePoolTestAccount(1, PlatformOpenAI, gid, 0, map[string]any{tc.input: standard})
+				svc.accountRepo = groupAwareStubOpenAIAccountRepo{stubOpenAIAccountRepo{accounts: []Account{a}}}
+			}
+			group := &Group{ID: gid, Platform: PlatformOpenAI, RateMultiplier: 1}
+			key := &APIKey{GroupID: &group.ID, Group: group, User: &User{ID: 1}}
+			req := InflightEstimateRequest{Model: tc.input, BodyBytes: 4000, MaxTokens: 1000}
+			ctx := WithOpenAIMessagesModelRouting(t.Context(), tc.input, forwardInput, "")
+			want, priced := svc.inflightEstimateDeps().estimateOne(ctx, key, standard, req, 1, 1, false)
+			require.True(t, priced)
+			require.Positive(t, want)
+			got, complete := svc.EstimateInflightReservation(ctx, key, req)
+			require.True(t, complete)
+			require.Equal(t, want, got)
+		})
+	}
+}
 
 func TestCompositeMessagesAdmissionMatchesForwarder(t *testing.T) {
 	const raw, base = "gpt-5.4-xhigh", "gpt-5.4"
@@ -53,7 +158,7 @@ func TestCompositeMessagesAdmissionMatchesForwarder(t *testing.T) {
 					fallback := group.MessagesDispatchModelForRoute(ctx, raw)
 					estimate := gateway.EstimateInflightReservation
 					if route == "dedicated" {
-						ctx = WithOpenAIMessagesModelRouting(ctx, raw, fallback)
+						ctx = WithOpenAIMessagesModelRouting(ctx, raw, raw, fallback)
 						estimate = openai.EstimateInflightReservation
 					}
 					upstream := &httpUpstreamRecorder{resp: openAICompatSSECompletedResponse("resp_messages", convertedTarget)}
@@ -98,7 +203,7 @@ func TestCompositeMessagesAttemptWhitelistUsesConvertedModel(t *testing.T) {
 	a := compositePoolTestAccount(1, PlatformOpenAI, gid, 0, map[string]any{raw: "raw-target", base: "converted-target"})
 	a.Extra = map[string]any{"openai_passthrough": true, "openai_responses_supported": true}
 	ctx := WithCompositeRouteDecision(t.Context(), CompositeRouteDecision{Matched: true, GroupID: gid, PublicModel: raw, Endpoint: CompositeRouteEndpointMessages, Source: CompositeRouteSourceAccountPool, CandidatePlatforms: []string{PlatformOpenAI, PlatformDeepseek}})
-	ctx = WithOpenAIMessagesModelRouting(ctx, raw, "")
+	ctx = WithOpenAIMessagesModelRouting(ctx, raw, raw, "")
 	for _, allowed := range []string{"converted-target", "raw-target"} {
 		ch := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{gid}, RestrictModels: true, BillingModelSource: BillingModelSourceUpstream,
 			ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{allowed}}}}
@@ -116,7 +221,7 @@ func TestCompositeMessagesSelectorMapsChannelBeforeDispatchFallback(t *testing.T
 	a.Extra = map[string]any{"openai_passthrough": true, "openai_responses_supported": true}
 	group := &Group{ID: gid, Platform: PlatformComposite, MessagesDispatchModelConfig: OpenAIMessagesDispatchModelConfig{ExactModelMappings: map[string]string{public: fallback}}}
 	ctx := WithCompositeRouteDecision(t.Context(), CompositeRouteDecision{Matched: true, GroupID: gid, PublicModel: public, Endpoint: CompositeRouteEndpointMessages, Source: CompositeRouteSourceAccountPool, CandidatePlatforms: []string{PlatformOpenAI}})
-	ctx = WithOpenAIMessagesModelRouting(ctx, public, fallback)
+	ctx = WithOpenAIMessagesModelRouting(ctx, public, public, fallback)
 	for _, allowed := range []string{target, "wrong-account-target", fallback} {
 		ch := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{gid}, RestrictModels: true, BillingModelSource: BillingModelSourceUpstream,
 			ModelMapping: map[string]map[string]string{PlatformOpenAI: {public: "gpt-5.4-xhigh"}},

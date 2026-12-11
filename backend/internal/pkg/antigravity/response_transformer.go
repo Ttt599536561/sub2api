@@ -27,6 +27,11 @@ var refusalFinishReasons = map[string]bool{
 	"RECITATION":         true,
 }
 
+// IsRefusalFinishReason reports a candidate filtered by Gemini.
+func IsRefusalFinishReason(reason string) bool {
+	return refusalFinishReasons[reason]
+}
+
 // invalidOutputFinishReasons 是模型产出的调用或响应无效的结束原因。
 var invalidOutputFinishReasons = map[string]bool{
 	"MALFORMED_FUNCTION_CALL": true,

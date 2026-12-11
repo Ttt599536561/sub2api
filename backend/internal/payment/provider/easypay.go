@@ -321,6 +321,7 @@ func (e *EasyPay) QueryOrder(ctx context.Context, tradeNo string) (*payment.Quer
 		TradeNo:  responseTradeNo,
 		Status:   result.status,
 		Amount:   amount,
+		PaidAt:   result.paidAt,
 		Metadata: e.MerchantIdentityMetadata(),
 	}, nil
 }
@@ -331,6 +332,7 @@ type easyPayQueryResult struct {
 	status  string
 	money   string
 	tradeNo string
+	paidAt  string
 }
 
 func (e *EasyPay) queryOrder(ctx context.Context, outTradeNo string) (*easyPayQueryResult, error) {
@@ -363,6 +365,7 @@ func (e *EasyPay) queryOrder(ctx context.Context, outTradeNo string) (*easyPayQu
 		Money       json.RawMessage `json:"money"`
 		TradeNo     json.RawMessage `json:"trade_no"`
 		OutTradeNo  json.RawMessage `json:"out_trade_no"`
+		EndTime     json.RawMessage `json:"endtime"`
 	}
 	var resp struct {
 		easyPayQueryData
@@ -403,11 +406,15 @@ func (e *EasyPay) queryOrder(ctx context.Context, outTradeNo string) (*easyPayQu
 		}
 	}
 
-	return &easyPayQueryResult{
+	result := &easyPayQueryResult{
 		status:  status,
 		money:   easyPayJSONScalar(pickEasyPayJSON(resp.Money, resp.Data.Money)),
 		tradeNo: easyPayJSONScalar(pickEasyPayJSON(resp.TradeNo, resp.Data.TradeNo)),
-	}, nil
+	}
+	if status == payment.ProviderStatusPaid {
+		result.paidAt = easyPayJSONScalar(pickEasyPayJSON(resp.EndTime, resp.Data.EndTime))
+	}
+	return result, nil
 }
 
 // ConfirmNotification checks a verified success notification against the
@@ -437,6 +444,7 @@ func (e *EasyPay) ConfirmNotification(ctx context.Context, n *payment.PaymentNot
 		}
 		n.TradeNo = result.tradeNo
 	}
+	n.PaidAt = result.paidAt
 	return nil
 }
 

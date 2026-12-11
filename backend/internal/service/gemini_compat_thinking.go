@@ -227,7 +227,7 @@ func isGeminiThoughtPart(part map[string]any) bool {
 // 重试在把思考块改写成正文之前使用。
 func dropClaudeHistoryThinkingBlocks(claudeBody []byte) []byte {
 	var req map[string]any
-	if err := json.Unmarshal(claudeBody, &req); err != nil {
+	if err := decodeOpenAIJSONUseNumber(claudeBody, &req); err != nil {
 		return claudeBody
 	}
 	messages, ok := req["messages"].([]any)

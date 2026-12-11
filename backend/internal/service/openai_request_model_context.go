@@ -63,6 +63,7 @@ type openAIRequestModelResolverKey struct{}
 type openAIRequestTransportKey struct{}
 type openAIMessagesModelRoutingKey struct{}
 type openAIMessagesModelRouting struct {
+	channelInput  string // before channel mapping or group dispatch fallback
 	forwardInput  string // before protocol conversion and account mapping
 	model         string
 	dispatchModel string
@@ -85,7 +86,7 @@ func openAIRoutingDiagnosisContextKey(ctx context.Context) string {
 	transport, _ := ctx.Value(openAIRequestTransportKey{}).(OpenAIUpstreamTransport)
 	key := ";transport=" + strconv.Quote(string(transport)) + ";resolver=" + resolver.mode
 	if routing, ok := openAIMessagesRoutingFromContext(ctx); ok {
-		key += ":" + strconv.Quote(routing.forwardInput) + ":" + strconv.Quote(routing.dispatchModel)
+		key += ":" + strconv.Quote(routing.channelInput) + ":" + strconv.Quote(routing.forwardInput) + ":" + strconv.Quote(routing.dispatchModel)
 	}
 	return key
 }
@@ -103,9 +104,9 @@ func WithOpenAINativeModelMapping(ctx context.Context) context.Context {
 // WithOpenAIMessagesModelRouting preserves the channel input separately from
 // the group dispatch fallback. Account mappings have first refusal on that
 // input; a selected fallback is already a wire model and is not mapped again.
-func WithOpenAIMessagesModelRouting(ctx context.Context, model, dispatchModel string) context.Context {
+func WithOpenAIMessagesModelRouting(ctx context.Context, channelInput, forwardInput, dispatchModel string) context.Context {
 	dispatchModel = strings.TrimSpace(dispatchModel)
-	routing := openAIMessagesModelRouting{forwardInput: model, model: NormalizeOpenAICompatRequestedModel(model), dispatchModel: dispatchModel}
+	routing := openAIMessagesModelRouting{channelInput: channelInput, forwardInput: forwardInput, model: NormalizeOpenAICompatRequestedModel(forwardInput), dispatchModel: dispatchModel}
 	ctx = context.WithValue(ctx, openAIMessagesModelRoutingKey{}, routing)
 	if dispatchModel == "" {
 		return WithOpenAINativeModelMapping(ctx)

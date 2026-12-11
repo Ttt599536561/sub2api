@@ -659,8 +659,16 @@ func (s *OpenAIGatewayService) checkChannelPricingRestriction(ctx context.Contex
 			return s.checkChannelPricingRestriction(candCtx, groupID, requestedModel)
 		})
 	}
+	publicModel := requestedModel
+	if routing, ok := openAIMessagesRoutingFromContext(ctx); ok {
+		requestedModel = routing.channelInput
+		publicModel = requestedModel
+		if original, ok := RequestedPublicModelFromContext(ctx); ok {
+			publicModel = original
+		}
+	}
 	mapping := s.channelService.ResolveChannelMapping(ctx, *groupID, requestedModel)
-	billingModel := billingModelForRestriction(mapping.BillingModelSource, requestedModel, mapping.MappedModel)
+	billingModel := billingModelForRestriction(mapping.BillingModelSource, publicModel, mapping.MappedModel)
 	if billingModel == "" {
 		return false
 	}

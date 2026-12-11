@@ -1655,15 +1655,7 @@ func (s *OpenAIGatewayService) listSchedulableAccountsSinglePlatform(ctx context
 		}
 		return accounts, nil
 	}
-	var accounts []Account
-	var err error
-	if s.cfg.UsesSharedSimpleModePool() {
-		accounts, err = s.accountRepo.ListSchedulableByPlatform(ctx, platform)
-	} else if groupID != nil {
-		accounts, err = s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, *groupID, platform)
-	} else {
-		accounts, err = s.accountRepo.ListSchedulableUngroupedByPlatform(ctx, platform)
-	}
+	accounts, err := s.listSchedulableOpenAIRepoBucket(ctx, groupID, platform)
 	if err != nil {
 		return nil, fmt.Errorf("query accounts failed: %w", err)
 	}
@@ -1672,6 +1664,16 @@ func (s *OpenAIGatewayService) listSchedulableAccountsSinglePlatform(ctx context
 		accounts = s.filterGrokFreeQuotaAccountsForOpenAI(ctx, accounts)
 	}
 	return accounts, nil
+}
+
+func (s *OpenAIGatewayService) listSchedulableOpenAIRepoBucket(ctx context.Context, groupID *int64, platform string) ([]Account, error) {
+	if s.cfg.UsesSharedSimpleModePool() {
+		return s.accountRepo.ListSchedulableByPlatform(ctx, platform)
+	}
+	if groupID != nil {
+		return s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, *groupID, platform)
+	}
+	return s.accountRepo.ListSchedulableUngroupedByPlatform(ctx, platform)
 }
 
 func (s *OpenAIGatewayService) tryAcquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int) (*AcquireResult, error) {

@@ -12,21 +12,33 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-func TestDedicatedCompositeChatAppliesAccountModelWhitelist(t *testing.T) {
+func TestDedicatedCompositeTextModelWhitelist(t *testing.T) {
 	const gid = int64(41011)
 	const public, target = "my-model", "vendor-text"
-	for _, allowed := range []string{public, target} {
-		t.Run(allowed, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, allowed string
+		messages, wantAllowed bool
+	}{
+		{"chat_upstream_allowed", service.BillingModelSourceUpstream, target, false, true},
+		{"chat_upstream_denied", service.BillingModelSourceUpstream, public, false, false},
+		{"messages_requested_allowed", service.BillingModelSourceRequested, public, true, true},
+		{"messages_requested_denied", service.BillingModelSourceRequested, "group-fallback", true, false},
+		{"messages_channel_mapped_allowed", service.BillingModelSourceChannelMapped, "channel-input", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			account := service.Account{ID: 7701, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
 				Status: service.StatusActive, Schedulable: true, Concurrency: 1, GroupIDs: []int64{gid},
-				Credentials: map[string]any{"api_key": "unit", "model_mapping": map[string]any{public: target}},
+				Credentials: map[string]any{"api_key": "unit", "model_mapping": map[string]any{public: target, "channel-input": target}},
 				Extra:       map[string]any{"openai_responses_supported": true, "openai_passthrough": true, "openai_passthrough_model_filter": true},
 			}
 			rate := .25
 			channel := service.Channel{ID: 7702, Status: service.StatusActive, GroupIDs: []int64{gid},
-				RestrictModels: true, BillingModelSource: service.BillingModelSourceUpstream, ModelPricing: []service.ChannelModelPricing{
-					{Platform: service.PlatformOpenAI, Models: []string{allowed}, BillingMode: service.BillingModePerRequest, PerRequestPrice: &rate},
+				RestrictModels: true, BillingModelSource: tc.source, ModelPricing: []service.ChannelModelPricing{
+					{Platform: service.PlatformOpenAI, Models: []string{tc.allowed}, BillingMode: service.BillingModePerRequest, PerRequestPrice: &rate},
 				}}
+			if tc.messages {
+				channel.ModelMapping = map[string]map[string]string{service.PlatformOpenAI: {public: "channel-input"}}
+			}
 			channels := service.NewChannelService(&openAIWSUsageHandlerChannelRepoStub{channels: []service.Channel{channel},
 				groupPlatforms: map[int64]string{gid: service.PlatformComposite}}, nil, nil, nil, nil)
 			up := &compositePoolFakeUpstream{respond: func(compositePoolUpstreamCall, int) *http.Response { return openAIResponsesSSEOKResponse(target) }}
@@ -38,11 +50,23 @@ func TestDedicatedCompositeChatAppliesAccountModelWhitelist(t *testing.T) {
 			gateway := service.NewOpenAIGatewayService(repo, &compositePoolUsageLogRepo{}, nil, nil, nil, nil, nil, cfg, nil, nil, pricing,
 				nil, billing, up, service.NewDeferredService(nil, nil, 0), nil, nil, service.NewModelPricingResolver(channels, pricing), channels, nil, nil, nil)
 			h := NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(&fakeConcurrencyCache{}), billing, &service.APIKeyService{}, nil, nil, nil, nil, cfg)
-			fixture := compositePoolMessagesHarness{group: &service.Group{ID: gid, Platform: service.PlatformComposite, Status: service.StatusActive, Hydrated: true}}
-			c, rec := fixture.newRequest(t, "/v1/chat/completions", poolChatCompletionsBody(), service.PlatformOpenAI, service.PlatformDeepseek)
-			h.ChatCompletions(c)
+			fixture := compositePoolMessagesHarness{group: &service.Group{ID: gid, Platform: service.PlatformComposite, Status: service.StatusActive, Hydrated: true, AllowMessagesDispatch: true,
+				MessagesDispatchModelConfig: service.OpenAIMessagesDispatchModelConfig{ExactModelMappings: map[string]string{public: "group-fallback"}}}}
+			path, body, handle := "/v1/chat/completions", poolChatCompletionsBody(), h.ChatCompletions
+			platforms := []string{service.PlatformOpenAI, service.PlatformDeepseek}
+			if tc.messages {
+				path, body, handle = "/v1/messages", poolMessagesBody(), h.Messages
+				platforms = nil
+			}
+			c, rec := fixture.newRequest(t, path, body, platforms...)
+			if tc.messages {
+				c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), service.CompositeRouteDecision{
+					Matched: true, GroupID: gid, PublicModel: public, UpstreamModel: public, Endpoint: service.CompositeRouteEndpointMessages,
+					Source: service.CompositeRouteSourceAccount, TargetPlatform: service.PlatformOpenAI, RequiredClaimStrength: service.CompositeClaimExplicit}))
+			}
+			handle(c)
 			calls := up.snapshot()
-			if allowed == public {
+			if !tc.wantAllowed {
 				require.GreaterOrEqual(t, rec.Code, 400)
 				require.Empty(t, calls)
 				return

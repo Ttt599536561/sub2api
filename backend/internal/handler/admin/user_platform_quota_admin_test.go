@@ -13,8 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/require"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -27,6 +32,7 @@ type upsertCapturingQuotaRepo struct {
 	upsertErr   error
 	resetCalls  []resetCall
 	resetErr    error
+	snapshots   []service.UserPlatformQuotaSnapshot
 }
 
 type upsertCall struct {
@@ -53,6 +59,11 @@ func (r *upsertCapturingQuotaRepo) UpsertForUser(_ context.Context, userID int64
 func (r *upsertCapturingQuotaRepo) ResetExpiredWindow(_ context.Context, userID int64, platform string, window string, newStart time.Time) error {
 	r.resetCalls = append(r.resetCalls, resetCall{userID, platform, window, newStart})
 	return r.resetErr
+}
+
+func (r *upsertCapturingQuotaRepo) BatchSnapshotUsage(_ context.Context, snapshots []service.UserPlatformQuotaSnapshot, _ time.Time) error {
+	r.snapshots = append(r.snapshots, snapshots...)
+	return nil
 }
 
 // billingCacheStub 实现 service.BillingCache 中本测试关心的 Delete 方法；其他方法 panic。
@@ -123,10 +134,55 @@ func TestUpdateUserPlatformQuotas_Success(t *testing.T) {
 			t.Errorf("platform %q has no configured limit and must not be upserted", r.Platform)
 		}
 	}
-	// 缓存失效：按全部允许平台统一失效（含 kimi/zhipu/deepseek）。
-	if len(cache.deleteCalls) != len(service.AllowedQuotaPlatforms) {
-		t.Errorf("expected %d cache delete calls, got %d: %+v", len(service.AllowedQuotaPlatforms), len(cache.deleteCalls), cache.deleteCalls)
+	for _, platform := range service.AllowedQuotaPlatforms {
+		call := deleteCall{userID: 42, platform: platform}
+		if platform == service.PlatformOllamaCloud {
+			require.NotContains(t, cache.deleteCalls, call)
+		} else {
+			require.Contains(t, cache.deleteCalls, call)
+		}
 	}
+}
+
+func TestLegacyQuotaSavePreservesPendingOllamaUsageForFlush(t *testing.T) {
+	ctx := t.Context()
+	const platform = service.PlatformOllamaCloud
+	limit := 10.0
+	repo := &upsertCapturingQuotaRepo{listRecords: []service.UserPlatformQuotaRecord{
+		{UserID: 42, Platform: platform, DailyLimitUSD: &limit, DailyUsageUSD: 3},
+	}}
+	server := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	cache := repository.NewBillingCache(rdb)
+	now := time.Now().UTC().Truncate(time.Second)
+	entry := &service.UserPlatformQuotaCacheEntry{
+		SchemaVersion: service.UserPlatformQuotaCacheSchemaV1, DailyLimitUSD: &limit,
+		DailyUsageUSD: 3, WeeklyUsageUSD: 3, MonthlyUsageUSD: 3,
+		DailyWindowStart: &now, WeeklyWindowStart: &now, MonthlyWindowStart: &now,
+	}
+	require.NoError(t, cache.SetUserPlatformQuotaCache(ctx, 42, platform, entry, time.Hour))
+	require.NoError(t, cache.IncrUserPlatformQuotaUsageCache(ctx, 42, platform, 2, time.Hour, true))
+
+	c, w := putReq(t, `{"quotas":[{"platform":"openai","daily_limit_usd":20}]}`)
+	buildTestHandler(repo, cache).UpdateUserPlatformQuotas(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, []string{platform}, repo.upsertCalls[0].preserved)
+
+	wheel, err := service.NewTimingWheelService()
+	require.NoError(t, err)
+	t.Cleanup(wheel.Stop)
+	cfg := &config.Config{}
+	cfg.Database.UserPlatformQuotaFlusherEnabled = true
+	cfg.Database.UserPlatformQuotaFlushIntervalMs = 60000
+	flusher := service.NewUserPlatformQuotaUsageFlusher(cfg, cache, repo, wheel)
+	flusher.Start()
+	flusher.Stop() // Synchronously flush the pending batch.
+	require.Len(t, repo.snapshots, 1)
+	require.Equal(t, service.UserPlatformQuotaSnapshot{
+		UserID: 42, Platform: platform, DailyUsageUSD: 5, WeeklyUsageUSD: 5, MonthlyUsageUSD: 5,
+		DailyWindowStart: now, WeeklyWindowStart: now, MonthlyWindowStart: now,
+	}, repo.snapshots[0])
 }
 
 // TestUpdateUserPlatformQuotas_AllUnlimitedClearsRows 锁定：全部平台三档全空等价于清空，
@@ -384,13 +440,15 @@ func TestPlatformQuotaReplacementScope(t *testing.T) {
 		{"old GET and old tab save other platforms", legacy, true},
 		{"old tab clears its displayed platforms", []PlatformQuotaInput{{Platform: "openai"}}, true},
 		{"confirmed clear of previously loaded row", []PlatformQuotaInput{{Platform: service.PlatformOllamaCloud, Clear: true}}, false},
+		{"explicit Ollama limit edit", []PlatformQuotaInput{{Platform: service.PlatformOllamaCloud, DailyLimitUSD: &limit}}, false},
 		{"API explicit full replacement with empty list", []PlatformQuotaInput{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &upsertCapturingQuotaRepo{listRecords: []service.UserPlatformQuotaRecord{
 				{Platform: service.PlatformOllamaCloud, DailyLimitUSD: &limit},
 			}}
-			h := buildTestHandler(repo, nil)
+			cache := &billingCacheStub{}
+			h := buildTestHandler(repo, cache)
 			body, err := json.Marshal(UpdateUserPlatformQuotasRequest{Quotas: tc.rows})
 			if err != nil {
 				t.Fatal(err)
@@ -402,11 +460,13 @@ func TestPlatformQuotaReplacementScope(t *testing.T) {
 			}
 			preserved := repo.upsertCalls[0].preserved
 			if tc.protected {
+				require.NotContains(t, cache.deleteCalls, deleteCall{42, service.PlatformOllamaCloud})
 				if len(preserved) != 1 || preserved[0] != service.PlatformOllamaCloud {
 					t.Fatalf("preserved %v", preserved)
 				}
-			} else if len(preserved) != 0 {
-				t.Fatalf("explicit clear kept %v", preserved)
+			} else {
+				require.Empty(t, preserved)
+				require.Contains(t, cache.deleteCalls, deleteCall{42, service.PlatformOllamaCloud})
 			}
 		})
 	}

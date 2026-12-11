@@ -109,6 +109,12 @@ func (s *GeminiMessagesCompatService) ForwardAsResponses(
 	})
 }
 
+// Gemini reports a provider-side filter separately from a normal completion.
+func markGeminiContentFiltered(resp *apicompat.ResponsesResponse) {
+	resp.Status = "incomplete"
+	resp.IncompleteDetails = &apicompat.ResponsesIncompleteDetails{Reason: "content_filter"}
+}
+
 func geminiResponseToResponses(
 	geminiResp map[string]any,
 	originalModel string,
@@ -136,6 +142,9 @@ func geminiResponseToResponses(
 		return nil, nil, err
 	}
 	responsesResp := apicompat.AnthropicToResponsesResponse(&anthropicResp)
+	if geminiResponseFiltered(geminiResp) {
+		markGeminiContentFiltered(responsesResp)
+	}
 
 	if groundingInfo := extractGeminiGroundingMetadata(geminiResp); groundingInfo != nil {
 		var fullText strings.Builder

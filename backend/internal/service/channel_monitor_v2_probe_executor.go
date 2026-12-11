@@ -202,7 +202,11 @@ func (e *monitorProbeExecutor) run(ctx context.Context, job monitorProbeJob, ena
 	if probeCtx.Err() != nil || (!GenericCompositePoolActive(probeCtx) && !slices.Contains(enabledPlatforms, platform)) {
 		return notDispatched()
 	}
-	probeCtx = context.WithValue(probeCtx, monitorProbeRequestedModelKey{}, model)
+	// Native Gemini scheduling may also select a mixed-scheduling Antigravity
+	// account in this group, provided monitoring has enabled both platforms.
+	if platform != PlatformComposite && (platform != PlatformGemini || !slices.Contains(enabledPlatforms, PlatformAntigravity)) {
+		probeCtx = context.WithValue(probeCtx, ctxkey.ForcePlatform, platform)
+	}
 	response, err := e.sender.Probe(probeCtx, group.ID, platform, model)
 	if !monitorProbeWasDispatched(probeCtx) {
 		return notDispatched()
@@ -309,13 +313,17 @@ func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, pl
 	model = strings.TrimSpace(model)
 	pool := platform == PlatformComposite && GenericCompositePoolActive(ctx)
 	requestedModel := model
-	if !pool {
-		ctx = context.WithValue(ctx, ctxkey.ForcePlatform, platform)
-		// System One forwards its validated public body to the account mapper.
-		if platform != PlatformTypeSafe {
-			model = s.channelForwardModel(ctx, groupID, model)
-		}
+	// System One forwards its validated public body to the account mapper.
+	if !pool && platform != PlatformTypeSafe {
+		model = s.channelForwardModel(ctx, groupID, model)
 	}
+	thresholdModel := model
+	if pool && slices.Contains(CompositeCandidatePlatformsFromContext(ctx), PlatformAnthropic) {
+		// The Fable utilization window is specific to Anthropic accounts.
+		// Resolve that platform's channel alias before the pool filters accounts.
+		thresholdModel = s.channelForwardModel(WithResolvedTargetPlatform(ctx, PlatformAnthropic), groupID, model)
+	}
+	ctx = context.WithValue(ctx, monitorProbeRequestedModelKey{}, thresholdModel)
 	account, release, err := s.selectAndAcquireAccount(ctx, groupID, func(excluded map[int64]struct{}) (*Account, error) {
 		if pool {
 			if s.gateway == nil {
@@ -332,8 +340,9 @@ func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, pl
 				return s.openai.selectMonitorProbeAccount(ctx, &groupID, platform, model, excluded)
 			}
 		case domain.PlatformGatewayGemini, domain.PlatformGatewayAntigravity:
-			if s.gemini != nil {
-				return s.gemini.SelectAccountForModelWithExclusions(ctx, &groupID, "", model, excluded)
+			if s.gateway != nil {
+				forced, _ := ctx.Value(ctxkey.ForcePlatform).(string)
+				return s.gateway.selectAccountForResolvedGroup(ctx, &groupID, "", model, excluded, platform, platform == PlatformGemini && forced == "")
 			}
 		case domain.PlatformGatewayAnthropic:
 			if s.gateway != nil {
@@ -359,7 +368,7 @@ func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, pl
 	case domain.PlatformGatewayOpenAI:
 		response, err = s.probeOpenAI(ctx, account, model)
 	case domain.PlatformGatewayGemini, domain.PlatformGatewayAntigravity:
-		response, err = s.probeGemini(ctx, account, platform, model)
+		response, err = s.probeGemini(ctx, account, model)
 	case domain.PlatformGatewayAnthropic:
 		response, err = s.probeAnthropicGateway(ctx, groupID, account, platform, model)
 	default:
@@ -400,29 +409,37 @@ func (s *monitorProbeGatewaySender) selectAndAcquireAccount(ctx context.Context,
 		if err != nil {
 			return nil, nil, err
 		}
-		if account != nil {
-			if _, seen := excluded[account.ID]; seen {
-				return nil, nil, errors.New("probe selector returned an excluded account")
-			}
-			publicModel, _ := RequestedPublicModelFromContext(ctx)
-			source, _ := CompositeRouteSourceFromContext(ctx)
-			// Pool selection already applies the ordinary claim tier and its
-			// unfiltered OpenAI passthrough exception.
-			if source == CompositeRouteSourceAccount && !CompositeAccountMeetsClaimTier(ctx, account, publicModel) {
+		if account == nil {
+			return nil, nil, errors.New("no account selected")
+		}
+		if _, seen := excluded[account.ID]; seen {
+			return nil, nil, errors.New("probe selector returned an excluded account")
+		}
+		// Shared scheduling buckets can include accounts bound to other groups.
+		// Keep looking for an in-group candidate before taking a slot.
+		if !account.matchesSchedulingGroup(&groupID) {
+			excluded[account.ID] = struct{}{}
+			continue
+		}
+		publicModel, _ := RequestedPublicModelFromContext(ctx)
+		source, _ := CompositeRouteSourceFromContext(ctx)
+		// Pool selection already applies the ordinary claim tier and its
+		// unfiltered OpenAI passthrough exception.
+		if source == CompositeRouteSourceAccount && !compositeMixedSchedulingExpandedAccount(ctx, account) && !CompositeAccountMeetsClaimTier(ctx, account, publicModel) {
+			excluded[account.ID] = struct{}{}
+			continue
+		}
+		if GenericCompositePoolActive(ctx) {
+			scoped := WithResolvedTargetPlatform(ctx, account.Platform)
+			if !slices.Contains(CompositeCandidatePlatformsFromContext(ctx), account.Platform) ||
+				s.gateway.checkChannelPricingRestriction(scoped, &groupID, publicModel) ||
+				s.gateway.isStickyAccountUpstreamRestricted(ctx, &groupID, account, publicModel) {
 				excluded[account.ID] = struct{}{}
 				continue
 			}
-			if GenericCompositePoolActive(ctx) {
-				scoped := WithResolvedTargetPlatform(ctx, account.Platform)
-				if !slices.Contains(CompositeCandidatePlatformsFromContext(ctx), account.Platform) ||
-					s.gateway.checkChannelPricingRestriction(scoped, &groupID, publicModel) ||
-					s.gateway.isStickyAccountUpstreamRestricted(ctx, &groupID, account, publicModel) {
-					excluded[account.ID] = struct{}{}
-					continue
-				}
-			}
 		}
-		release, err := s.acquireAccount(ctx, groupID, account)
+
+		release, err := s.acquireAccount(ctx, account)
 		if !errors.Is(err, errMonitorProbeAccountBusy) {
 			return account, release, err
 		}
@@ -430,15 +447,7 @@ func (s *monitorProbeGatewaySender) selectAndAcquireAccount(ctx context.Context,
 	}
 }
 
-func (s *monitorProbeGatewaySender) acquireAccount(ctx context.Context, groupID int64, account *Account) (func(), error) {
-	if account == nil {
-		return nil, errors.New("no account selected")
-	}
-	if !slices.Contains(account.GroupIDs, groupID) && !slices.ContainsFunc(account.AccountGroups, func(membership AccountGroup) bool {
-		return membership.GroupID == groupID
-	}) {
-		return nil, errors.New("selected account does not belong to the probe group")
-	}
+func (s *monitorProbeGatewaySender) acquireAccount(ctx context.Context, account *Account) (func(), error) {
 	if s.concurrency == nil {
 		return nil, errors.New("account capacity service is unavailable")
 	}
@@ -513,7 +522,7 @@ func (s *monitorProbeGatewaySender) probeAnthropicGateway(ctx context.Context, g
 	return response, err
 }
 
-func (s *monitorProbeGatewaySender) probeGemini(ctx context.Context, account *Account, platform, model string) (monitorProbeResponse, error) {
+func (s *monitorProbeGatewaySender) probeGemini(ctx context.Context, account *Account, model string) (monitorProbeResponse, error) {
 	if s.gemini == nil {
 		return monitorProbeResponse{}, errors.New("probe gateway is unavailable for Gemini")
 	}
@@ -521,7 +530,8 @@ func (s *monitorProbeGatewaySender) probeGemini(ctx context.Context, account *Ac
 	c, recorder := newMonitorProbeContext(ctx, "/v1beta/models/"+url.PathEscape(model)+":generateContent", body)
 	var forward *ForwardResult
 	var err error
-	if account.Platform == PlatformAntigravity || platform == PlatformAntigravity {
+	// Match the native Gemini handler: Antigravity API keys use generateContent.
+	if account.Platform == PlatformAntigravity && account.Type != AccountTypeAPIKey {
 		if s.antigravity == nil {
 			return monitorProbeResponse{}, errors.New("probe gateway is unavailable for Antigravity")
 		}

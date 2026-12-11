@@ -150,7 +150,7 @@ func TestMessagesRoutingContextKeepsAccountPriorityAndLiteralFallback(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			account := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"model_mapping": tc.mapping}}
-			ctx := WithOpenAIMessagesModelRouting(context.Background(), "claude-opus-4-6", tc.fallback)
+			ctx := WithOpenAIMessagesModelRouting(context.Background(), "claude-opus-4-6", "claude-opus-4-6", tc.fallback)
 			require.Equal(t, tc.actual, resolveOpenAIRequestModelWithContext(ctx, account, tc.fallback, false))
 			require.Equal(t, tc.allowed, supportsOpenAIRequestModelWithContext(ctx, account, tc.fallback, false))
 		})

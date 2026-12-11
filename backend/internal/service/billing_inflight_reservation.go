@@ -887,6 +887,14 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		if platform, pinned := ResolvedTargetPlatformFromContext(ctx); pinned && (len(candidates) > 0 || source == CompositeRouteSourceAccount || source == CompositeRouteSourceExplicit || source == CompositeRouteSourceDetector) {
 			candidates = []string{platform}
 		}
+	} else if _, messages := openAIMessagesRoutingFromContext(ctx); d.openAI != nil && messages {
+		// Ordinary Messages uses the same account-specific conversions and group
+		// dispatch fallback as the dedicated composite handler.
+		platform, ok := ResolvedTargetPlatformFromContext(ctx)
+		if !ok {
+			platform = PlatformFromAPIKey(apiKey)
+		}
+		candidates = []string{NormalizeOpenAICompatiblePlatform(platform)}
 	}
 	if len(candidates) > 0 {
 		if d.openAI != nil {
@@ -940,7 +948,11 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 	mapping := ChannelMappingResult{MappedModel: routed}
 	if d.channel != nil && key.GroupID != nil {
 		mapping = d.channel.ResolveChannelMapping(ctx, *key.GroupID, routed)
-		basis := billingModelForRestriction(mapping.BillingModelSource, routed, mapping.MappedModel)
+		restrictionInput := routed
+		if _, messages := openAIMessagesRoutingFromContext(ctx); messages {
+			restrictionInput = public
+		}
+		basis := billingModelForRestriction(mapping.BillingModelSource, restrictionInput, mapping.MappedModel)
 		if basis != "" && d.channel.IsModelRestricted(ctx, *key.GroupID, basis) {
 			return inflightPoolQuote{}
 		}
@@ -960,10 +972,6 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 			fixed = mapping.MappedModel
 		}
 	}
-	if fixed != "" && !compositeAliasHasExplicitChannelPrice(resolvePrice(fixed), fixed) {
-		fixed = ""
-	}
-
 	var searchCost float64
 	if req.Kind == InflightEstimateToken && req.SearchCalls > 0 {
 		// A known surcharge cannot supply the missing base token price.
@@ -971,11 +979,12 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		req.SearchCalls = 0
 	}
 	cache := make(map[string]inflightPoolQuote)
+	forceGroupUltrafast := inflightForceGroupUltrafast(ctx, key, req)
 	quoteModel := func(model string) inflightPoolQuote {
 		if q, ok := cache[model]; ok {
 			return q
 		}
-		cost, priced := d.estimateOne(ctx, key, model, req, textRate, imageRate, false)
+		cost, priced := d.estimateOne(ctx, key, model, req, textRate, imageRate, forceGroupUltrafast)
 		q := inflightPoolQuote{cost: cost + searchCost, priced: priced, eligible: true}
 		cache[model] = q
 		return q
@@ -988,6 +997,19 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 	} else if endpoint == CompositeRouteEndpointMessages {
 		messagesFallback = key.Group.MessagesDispatchModelForRoute(selectionCtx, routed)
 	}
+	ordinaryMessages := d.openAI != nil && endpoint == CompositeRouteEndpointMessages && (key.Group == nil || key.Group.Platform != PlatformComposite)
+	if fixed != "" && ordinaryMessages {
+		// A configured source can fix the ordinary group's charge even at
+		// catalog pricing. Hosted providers may still discard a Claude alias.
+		allowed := d.openAI.filterCNProviderBillingModelCandidates(ctx, &Account{Platform: platform}, key, []string{fixed})
+		if len(allowed) == 0 || !quoteModel(fixed).priced {
+			fixed = ""
+		} else if d.snapshot == nil {
+			return quoteModel(fixed)
+		}
+	} else if fixed != "" && !compositeAliasHasExplicitChannelPrice(resolvePrice(fixed), fixed) {
+		fixed = ""
+	}
 	if d.openAI != nil {
 		selectionCtx = d.openAI.withOpenAIQuotaAutoPauseContext(selectionCtx)
 	} else if d.gateway != nil {
@@ -995,12 +1017,17 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 	}
 	var accounts []Account
 	var err error
+	hasRepository := ordinaryMessages && d.openAI.accountRepo != nil
 	if d.snapshot != nil {
 		// The generic pool forces single-platform buckets. A pinned native
 		// route may also select a mixed-scheduling Antigravity account.
 		accounts, _, err = d.snapshot.ListSchedulableAccounts(ctx, key.GroupID, platform, pool && d.openAI == nil)
+	} else if hasRepository {
+		// Match the scheduler's repository-only configuration. Read the same
+		// bucket only when the charge still depends on which account forwards.
+		accounts, err = d.openAI.listSchedulableOpenAIRepoBucket(ctx, key.GroupID, platform)
 	}
-	if d.snapshot == nil || err != nil {
+	if (d.snapshot == nil && !hasRepository) || err != nil {
 		if fixed != "" {
 			return quoteModel(fixed)
 		}
@@ -1041,7 +1068,7 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		}
 
 		include := func(billingModel, wireModel string) {
-			candidates := d.poolAccountBillingModels(account, openAI, public, mapping, billingModel, wireModel, resolvePrice)
+			candidates := d.poolAccountBillingModels(key.Group, account, openAI, public, mapping, billingModel, wireModel, resolvePrice)
 			result.eligible = true
 			for _, model := range candidates {
 				q := quoteModel(model)
@@ -1111,10 +1138,11 @@ func (d inflightEstimateDeps) poolQuoteAccountEligible(ctx context.Context, a *A
 	return isOpenAICompatibleAccountEligibleForRequestBeforeProfit(ctx, a, platform, channelModel, req.OpenAICompactPath, capability)
 }
 
-func (d inflightEstimateDeps) poolAccountBillingModels(a *Account, openAI bool, public string, mapping ChannelMappingResult, billingModel, upstream string, resolvePrice func(string) *ResolvedPricing) []string {
+func (d inflightEstimateDeps) poolAccountBillingModels(group *Group, a *Account, openAI bool, public string, mapping ChannelMappingResult, billingModel, upstream string, resolvePrice func(string) *ResolvedPricing) []string {
 	var models []string
 	if openAI {
-		models = usageBillingModelCandidates(billingModel, upstream, mapping.MappedModel, public)
+		projected := OpenAIForwardResult{Model: mapping.MappedModel, BillingModel: billingModel, UpstreamModel: upstream}
+		models = openAIUsageBillingModels(d.billing, group, &projected, mapping.ToUsageFields(public, upstream), resolvePrice)
 	} else {
 		models = []string{upstream, mapping.MappedModel}
 		// Mirror recordUsageBillingModel's preference for an identified
@@ -1135,14 +1163,18 @@ func (d inflightEstimateDeps) poolAccountBillingModels(a *Account, openAI bool, 
 	return models
 }
 
-func (d inflightEstimateDeps) estimateForContext(ctx context.Context, apiKey *APIKey, req InflightEstimateRequest, textRate, imageRate float64, composite bool) (float64, bool) {
-	primary, fallbacks, upstreamInput, fixedBillingModel := inflightBillingModelCandidates(ctx, d, apiKey, req.Model)
+func inflightForceGroupUltrafast(ctx context.Context, apiKey *APIKey, req InflightEstimateRequest) bool {
 	// Group-forced Ultrafast applies to every text model on the actual OpenAI
 	// platform, independently of pricing aliases. Forced/resolved routes to
 	// other platforms and media keep their existing rates.
 	group := apiKey.Group
-	forceGroupUltrafast := req.Kind == InflightEstimateToken && !req.SkipGroupUltrafast && group != nil &&
+	return req.Kind == InflightEstimateToken && !req.SkipGroupUltrafast && group != nil &&
 		group.Platform == PlatformOpenAI && group.ForceOpenAIUltrafast && QuotaPlatform(ctx, apiKey) == PlatformOpenAI
+}
+
+func (d inflightEstimateDeps) estimateForContext(ctx context.Context, apiKey *APIKey, req InflightEstimateRequest, textRate, imageRate float64, composite bool) (float64, bool) {
+	primary, fallbacks, upstreamInput, fixedBillingModel := inflightBillingModelCandidates(ctx, d, apiKey, req.Model)
+	forceGroupUltrafast := inflightForceGroupUltrafast(ctx, apiKey, req)
 	// A price alias is not proof of an image route. The request must remain
 	// explicitly image-only after channel and every possible account mapping.
 	// Compact routes and unknown snapshots keep the conservative text estimate.

@@ -3440,11 +3440,15 @@ func asInt(v any) (int, bool) {
 	case int64:
 		return int(t), true
 	case json.Number:
-		i, err := t.Int64()
-		if err != nil {
+		if i, err := t.Int64(); err == nil {
+			return int(i), true
+		}
+		// A number such as 2.56e2 previously arrived here as float64.
+		f, err := t.Float64()
+		if err != nil || f < math.MinInt || f >= math.MaxInt {
 			return 0, false
 		}
-		return int(i), true
+		return int(f), true
 	default:
 		return 0, false
 	}
@@ -3645,7 +3649,7 @@ func ensureGeminiFunctionCallThoughtSignatures(body []byte) []byte {
 	}
 
 	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := decodeOpenAIJSONUseNumber(body, &payload); err != nil {
 		return body
 	}
 
@@ -3688,6 +3692,17 @@ func ensureGeminiFunctionCallThoughtSignatures(body []byte) []byte {
 		return body
 	}
 	return b
+}
+
+// A prompt-level filter has no candidate; candidate filters carry finishReason.
+func geminiResponseFiltered(response map[string]any) bool {
+	candidates, _ := response["candidates"].([]any)
+	if len(candidates) > 0 {
+		return antigravity.IsRefusalFinishReason(extractGeminiFinishReason(response))
+	}
+	feedback, _ := response["promptFeedback"].(map[string]any)
+	reason, _ := feedback["blockReason"].(string)
+	return reason != ""
 }
 
 func extractGeminiFinishReason(geminiResp map[string]any) string {
@@ -3775,7 +3790,7 @@ func convertClaudeMessagesToGeminiGenerateContent(body []byte, model string) ([]
 // markedThinkingSignatures 见 convertClaudeMessagesToGeminiContents。
 func convertClaudeMessagesToGeminiRequest(body []byte, model string, markedThinkingSignatures bool) ([]byte, error) {
 	var req map[string]any
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := decodeOpenAIJSONUseNumber(body, &req); err != nil {
 		return nil, err
 	}
 
@@ -4357,7 +4372,7 @@ func convertClaudeToolsToGeminiTools(tools any) []any {
 
 func normalizeGeminiRequestForAIStudio(body []byte) []byte {
 	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := decodeOpenAIJSONUseNumber(body, &payload); err != nil {
 		return body
 	}
 
@@ -4648,12 +4663,12 @@ func incrementIntegralSchemaBound(value any) (any, bool) {
 }
 
 func schemaNumberLess(left, right any) bool {
-	leftNumber, leftOK := schemaNumberFloat64(left)
-	rightNumber, rightOK := schemaNumberFloat64(right)
+	leftNumber, leftOK := geminiNumberFloat64(left)
+	rightNumber, rightOK := geminiNumberFloat64(right)
 	return leftOK && rightOK && leftNumber < rightNumber
 }
 
-func schemaNumberFloat64(value any) (float64, bool) {
+func geminiNumberFloat64(value any) (float64, bool) {
 	switch v := value.(type) {
 	case float64:
 		return v, !math.IsNaN(v) && !math.IsInf(v, 0)
@@ -4674,10 +4689,10 @@ func convertClaudeGenerationConfig(req map[string]any) map[string]any {
 	if mt, ok := asInt(req["max_tokens"]); ok && mt > 0 {
 		out["maxOutputTokens"] = mt
 	}
-	if temp, ok := req["temperature"].(float64); ok {
+	if temp, ok := geminiNumberFloat64(req["temperature"]); ok {
 		out["temperature"] = temp
 	}
-	if topP, ok := req["top_p"].(float64); ok {
+	if topP, ok := geminiNumberFloat64(req["top_p"]); ok {
 		out["topP"] = topP
 	}
 	if stopSeq, ok := req["stop_sequences"].([]any); ok && len(stopSeq) > 0 {

@@ -179,12 +179,13 @@ func expectedNotificationProviderKey(registry *payment.Registry, orderPaymentTyp
 	return strings.TrimSpace(orderPaymentType)
 }
 
-// Alipay can return a Beijing wall-clock time. A malformed or impossible
+// Alipay and EasyPay can return a Beijing wall-clock time. A malformed or impossible
 // timestamp cannot establish when the order became eligible for a reward.
 func providerPaymentTime(raw, provider string, createdAt, confirmedAt time.Time) (time.Time, bool) {
 	raw = strings.TrimSpace(raw)
 	paid, err := time.Parse(time.RFC3339, raw)
-	if err != nil && payment.GetBasePaymentType(provider) == payment.TypeAlipay {
+	baseProvider := payment.GetBasePaymentType(provider)
+	if err != nil && (baseProvider == payment.TypeAlipay || baseProvider == payment.TypeEasyPay) {
 		paid, err = time.ParseInLocation(time.DateTime, raw, time.FixedZone("UTC+8", 8*60*60))
 	}
 	if err != nil || paid.IsZero() || paid.Before(createdAt.Truncate(time.Second)) || paid.After(confirmedAt) {

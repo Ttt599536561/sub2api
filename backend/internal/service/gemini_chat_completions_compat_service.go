@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
@@ -502,7 +503,7 @@ func (s *GeminiMessagesCompatService) handleOpenAINonStreamingResponseFromGemini
 	}
 
 	var geminiResp map[string]any
-	if err := json.Unmarshal(respBody, &geminiResp); err != nil {
+	if err := decodeOpenAIJSONUseNumber(respBody, &geminiResp); err != nil {
 		return nil, s.writeGeminiOpenAIError(c, opts.protocol, http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
 	}
 
@@ -616,6 +617,10 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 
 	emitResponsesEvents := func(responsesEvents []apicompat.ResponsesStreamEvent) bool {
 		for _, resEvt := range responsesEvents {
+			if finishReason == "refusal" && resEvt.Type == "response.completed" && resEvt.Response != nil {
+				resEvt.Type = "response.incomplete"
+				markGeminiContentFiltered(resEvt.Response)
+			}
 			if opts.protocol == geminiOpenAIProtocolResponses {
 				payload, err := json.Marshal(resEvt)
 				if err != nil {
@@ -719,7 +724,10 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 			trimmed := strings.TrimRight(line, "\r\n")
 			if strings.HasPrefix(trimmed, "data:") {
 				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
-				if payload != "" && payload != "[DONE]" {
+				if payload == "[DONE]" {
+					break
+				}
+				if payload != "" {
 					rawBytes := []byte(payload)
 					if isOAuth {
 						if innerBytes, uwErr := unwrapGeminiResponse(rawBytes); uwErr == nil {
@@ -728,7 +736,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 					}
 
 					var geminiResp map[string]any
-					if err := json.Unmarshal(rawBytes, &geminiResp); err == nil {
+					if err := decodeOpenAIJSONUseNumber(rawBytes, &geminiResp); err == nil {
 						if firstChunk {
 							firstChunk = false
 							ms := int(time.Since(startTime).Milliseconds())
@@ -736,6 +744,16 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 						}
 						if fr := extractGeminiFinishReason(geminiResp); fr != "" {
 							finishReason = fr
+						}
+						if geminiResponseFiltered(geminiResp) {
+							finishReason = "refusal"
+							// Finish the client stream now, then use the same reader (including
+							// buffered lines) to account for any usage trailers before the deadline.
+							timeout := pkghttputil.DefaultUpstreamDrainTimeout
+							if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 {
+								timeout = time.Duration(s.cfg.Gateway.StreamDataIntervalTimeout) * time.Second
+							}
+							defer drainGeminiFilteredUsage(resp.Body, reader, time.Now().Add(timeout), isOAuth, &statsMetadata, &usage)
 						}
 						grounding.Observe(geminiResp)
 						if u := extractGeminiUsageWithStats(rawBytes, &statsMetadata); u != nil {
@@ -872,7 +890,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 			}
 		}
 
-		if errors.Is(err, io.EOF) {
+		if finishReason == "refusal" || errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -910,7 +928,9 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 	}
 
 	stopReason := mapGeminiFinishReasonToClaudeStopReason(finishReason)
-	if sawToolUse {
+	if finishReason == "refusal" {
+		stopReason = "refusal"
+	} else if sawToolUse {
 		stopReason = "tool_use"
 	}
 	anthState.InputTokens = usage.InputTokens
@@ -949,6 +969,44 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 	}
 
 	return streamResult(), nil
+}
+
+// After a content filter, ignore further content but retain partial usage
+// snapshots for billing. Closing the upstream body unblocks a silent reader.
+func drainGeminiFilteredUsage(body io.ReadCloser, reader *boundedSSELineReader, deadline time.Time, isOAuth bool, metadata *antigravity.GeminiUsageMetadata, usage *ClaudeUsage) {
+	closed := make(chan struct{})
+	timer := time.AfterFunc(time.Until(deadline), func() {
+		_ = body.Close()
+		close(closed)
+	})
+	defer func() {
+		if !timer.Stop() {
+			<-closed
+		}
+	}()
+	for time.Now().Before(deadline) {
+		line, err := reader.ReadLineString()
+		if data, ok := strings.CutPrefix(line, "data:"); ok {
+			data = strings.TrimSpace(data)
+			if data == "[DONE]" {
+				return
+			}
+			raw := []byte(data)
+			if isOAuth {
+				raw, _ = unwrapGeminiResponse(raw)
+			}
+			if next := extractGeminiUsageWithStats(raw, metadata); next != nil {
+				*usage = *next
+				usage.InputTokens = max(metadata.PromptTokenCount-metadata.CachedContentTokenCount, 0)
+				usage.CacheReadInputTokens = metadata.CachedContentTokenCount
+				usage.OutputTokens = metadata.CandidatesTokenCount + metadata.ThoughtsTokenCount
+				usage.ImageOutputTokens = metadata.ImageOutputTokens()
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 func (s *GeminiMessagesCompatService) writeGeminiOpenAIMappedError(
