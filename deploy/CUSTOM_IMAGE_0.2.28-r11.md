@@ -1,6 +1,25 @@
 # 0.2.28-r11 Linux 镜像
 
-**2026-12-12 发布准备。** 发行源码已推送，等待精确提交的 GitHub CI、安全扫描和镜像验证。当前尚未发布本版镜像，上一公开版本为 [0.2.24-r11](CUSTOM_IMAGE_0.2.24-r11.md)。服务器由用户自行升级。
+**2026-12-12 已发布。** GitHub Actions 在两台原生 Linux 运行器上构建并验证镜像，GitHub Container Registry 已提供匿名拉取。服务器由用户自行升级。本次没有构建 macOS 产物或部署服务器。
+
+```sh
+docker pull ghcr.io/ttt599536561/sub2api-custom:0.2.28-r11
+```
+
+| 清单 | SHA-256 |
+| --- | --- |
+| 镜像索引 | `sha256:98f62c845a1af2aa95c7f0e6e2ed473ca8ce94d1ed7a956d0a73749ab608532e` |
+| linux/amd64 | `sha256:a32ec7ef787607adaa92c86b68f5d7797b942a59b11ecbb07ce45078826de281` |
+| linux/arm64 | `sha256:c2685c613b985420d4c11d43bea07f74f746926004979bde964a09424876987b` |
+
+## 构建与验证
+
+| 对象 | 固定提交 | GitHub 检查 |
+| --- | --- | --- |
+| 发行源码 | [`a6192d11a881cd280ed10665d85b87a564894da2`](https://github.com/Ttt599536561/sub2api/commit/a6192d11a881cd280ed10665d85b87a564894da2) | [CI](https://github.com/Ttt599536561/sub2api/actions/runs/48886047503) · [安全扫描](https://github.com/Ttt599536561/sub2api/actions/runs/48886047368) |
+| 发布工作流与文档 | [`ec0d86a837860aaf4700be2af2ff87542eb3d3cd`](https://github.com/Ttt599536561/sub2api/commit/ec0d86a837860aaf4700be2af2ff87542eb3d3cd) | [CI](https://github.com/Ttt599536561/sub2api/actions/runs/48886181265) · [安全扫描](https://github.com/Ttt599536561/sub2api/actions/runs/48886181344) |
+
+[构建和发布](https://github.com/Ttt599536561/sub2api/actions/runs/48889177739)校验两份提交的 CI 与安全扫描、两种架构的二进制版本、源码标记、运行资源及启动响应。独立匿名拉取两个架构的配置和共 24 个不同运行层（94,006,873 字节），逐层校对大小和摘要，复读正式标签得到相同的索引摘要。
 
 ## 发行范围
 

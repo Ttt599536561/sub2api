@@ -18,7 +18,7 @@ English | [中文](README_CN.md) | [日本語](README_JA.md)
 
 </div>
 
-> This fork includes custom welfare, subscription, promotion, monitoring and QQ image features. Start with the [current maintenance handoff](docs/HANDOFF.md#当前代码和发布状态), [changelog](CHANGELOG.md) and [development guide](DEV_GUIDE.md). The handoff links to the latest custom image and upgrade instructions; a published image does not establish the version running on your server.
+> This fork includes rewards, subscriptions, referrals, channel monitoring, per-key paid Fast and cache read rates. Paid QQ image generation has been retired. Start with the [current maintenance handoff](docs/HANDOFF.md#当前代码和发布状态), [changelog](CHANGELOG.md) and [development guide](DEV_GUIDE.md). The handoff links to the latest custom image and upgrade instructions; a published image does not establish the version running on your server.
 
 ## ⚠️ Important Notice
 
