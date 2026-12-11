@@ -96,7 +96,7 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 			}
 			if openAISchedulingModelSupported(ctx, &accounts[i], requestedModel, false) {
 				diag.HasModelSupport = true
-				if remaining := accountCooldownRemaining(ctx, &accounts[i], channelModel); remaining > 0 {
+				if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {
 					if earliestRecovery == 0 || remaining < earliestRecovery {
 						earliestRecovery = remaining
 					}

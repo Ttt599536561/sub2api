@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -416,4 +417,49 @@ func TestVertexMessagesDoesNotEmitIncompleteTool(t *testing.T) {
 			require.Equal(t, "error", events[len(events)-1].Get("type").String())
 		})
 	}
+}
+
+func TestVertexMessagesTerminalDrainHasFixedDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc, stub, c, rec := newGeminiVertexMessagesTestForward(t, "data: {}")
+		svc.cfg.Gateway.StreamDataIntervalTimeout = 30
+		reader, writer := io.Pipe()
+		defer reader.Close()
+		defer writer.Close()
+		stub.response.Body = reader
+		type outcome struct {
+			r   *ForwardResult
+			err error
+		}
+		done := make(chan outcome, 1)
+		go func() {
+			r, err := svc.Forward(t.Context(), c, geminiVertexAPIKeyTestAccount(""), []byte(vertexStreamTestRequest))
+			done <- outcome{r, err}
+		}()
+		_, err := io.WriteString(writer, geminiTestSSE(`{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}`))
+		require.NoError(t, err)
+		synctest.Wait()
+		time.Sleep(5 * time.Second)
+		_, err = io.WriteString(writer, geminiTestSSE(`{"usageMetadata":{"promptTokenCount":40,"candidatesTokenCount":2}}`))
+		require.NoError(t, err)
+		for i := 0; i < 4; i++ {
+			time.Sleep(5 * time.Second)
+			_, err = io.WriteString(writer, ": heartbeat\n\n")
+			require.NoError(t, err)
+		}
+		time.Sleep(6 * time.Second)
+		synctest.Wait()
+		select {
+		case got := <-done:
+			require.NoError(t, got.err)
+			require.Equal(t, 40, got.r.Usage.InputTokens)
+			require.Equal(t, 2, got.r.Usage.OutputTokens)
+			require.Nil(t, got.r.FirstTokenMs)
+			require.Equal(t, 1, strings.Count(rec.Body.String(), "event: message_stop"))
+		default:
+			t.Error("upstream heartbeat prolonged the post-terminal usage drain")
+			_ = writer.Close()
+			<-done
+		}
+	})
 }

@@ -561,7 +561,7 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	if compositePoolPlatformDenied(ctx, account.Platform) {
 		return nil, false, nil
 	}
-	if shouldClearStickySession(account, req.RequestedModel) || !openAISchedulingPlatformMatchesAccount(ctx, account, req.Platform) || !account.IsOpenAICompatible() || !account.IsSchedulable() {
+	if shouldClearOpenAIStickySession(ctx, account, req.RequestedModel) || !openAISchedulingPlatformMatchesAccount(ctx, account, req.Platform) || !account.IsOpenAICompatible() || !account.IsSchedulable() {
 		clearBinding()
 		return nil, false, nil
 	}

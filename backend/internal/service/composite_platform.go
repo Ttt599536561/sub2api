@@ -83,9 +83,14 @@ func CompositeCandidatePlatformsFromContext(ctx context.Context) []string {
 	return slices.Clone(platforms)
 }
 
+type compositeRouteEndpointKey struct{}
+
 func WithCompositeRouteDecision(ctx context.Context, decision CompositeRouteDecision) context.Context {
 	if ctx == nil || !decision.Matched {
 		return ctx
+	}
+	if decision.Endpoint != "" && decision.Endpoint != CompositeRouteEndpointAny {
+		ctx = context.WithValue(ctx, compositeRouteEndpointKey{}, decision.Endpoint)
 	}
 	if isCompositePoolDecision(decision) {
 		// pool 决策：只携带候选集合与公开模型/来源，不写 ResolvedTargetPlatform /
@@ -129,6 +134,7 @@ func WithoutCompositeRouteContext(ctx context.Context) context.Context {
 	ctx = context.WithValue(ctx, ctxkey.ResolvedTargetPlatform, "")
 	ctx = context.WithValue(ctx, ctxkey.ResolvedUpstreamModel, "")
 	ctx = context.WithValue(ctx, ctxkey.RequestedPublicModel, "")
+	ctx = context.WithValue(ctx, compositeRouteEndpointKey{}, "")
 	ctx = context.WithValue(ctx, ctxkey.CompositeRouteSource, "")
 	ctx = context.WithValue(ctx, ctxkey.CompositeRequiredClaimStrength, CompositeClaimNone)
 	ctx = context.WithValue(ctx, ctxkey.CompositeCandidatePlatforms, ([]string)(nil))

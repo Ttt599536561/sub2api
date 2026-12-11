@@ -603,7 +603,7 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 		_ = store.DeleteResponseAccountIfBound(ctx, derefGroupID(groupID), responseID, accountID)
 		return 0, nil, "", nil
 	}
-	if shouldClearStickySession(account, requestedModel) {
+	if shouldClearOpenAIStickySession(ctx, account, requestedModel) {
 		dropTransient()
 		return 0, nil, "", nil
 	}
@@ -648,7 +648,7 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 			_ = store.DeleteResponseAccountIfBound(ctx, derefGroupID(groupID), responseID, accountID)
 			return 0, nil, "", nil
 		}
-		if shouldClearStickySession(latest, requestedModel) {
+		if shouldClearOpenAIStickySession(ctx, latest, requestedModel) {
 			dropTransient()
 			return 0, nil, "", nil
 		}

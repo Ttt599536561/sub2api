@@ -258,6 +258,7 @@ export default {
       description: 'Configure content moderation and review audit records',
       loadFailed: 'Failed to load risk control',
       saveFailed: 'Failed to save content moderation config',
+      exclusionsNotConfirmed: 'An older server saved the other settings. Save the account exclusions again after the upgrade finishes.',
       logsFailed: 'Failed to load audit records',
       saved: 'Content moderation config saved',
       refresh: 'Refresh',

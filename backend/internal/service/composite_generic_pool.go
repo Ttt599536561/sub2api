@@ -99,6 +99,25 @@ func genericCompositePoolAccountServable(account *Account) bool {
 	return account.IsOpenAICompatible()
 }
 
+// CompositePoolDelegatesToOpenAI selects the forwarding and settlement
+// implementation for an account chosen by the generic pool.
+func (a *Account) CompositePoolDelegatesToOpenAI(endpoint string) bool {
+	if a == nil {
+		return false
+	}
+	if endpoint == CompositeRouteEndpointChatCompletions {
+		return a.IsOpenAICompatible() && !a.IsAnthropicProtocol()
+	}
+	if endpoint == CompositeRouteEndpointResponses && a.UsesNativeCNResponses() {
+		return true
+	}
+	switch a.Platform {
+	case PlatformAnthropic, PlatformGemini, PlatformAntigravity:
+		return false
+	}
+	return a.RequiresOpenAIProtocolChain() || (!a.IsAnthropicProtocol() && !a.IsAdaptiveAPIProtocol())
+}
+
 // GenericCompositePoolCountableAccount 报告账号可被 generic count_tokens 链路服务
 // （端点转发或本地估算兜底由 handler 分发决定）：anthropic 原生 / anthropic-协议 /
 // adaptive / gemini / antigravity 可计数；纯 OpenAI 族（无 Anthropic 协议能力）不算。

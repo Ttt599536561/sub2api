@@ -463,3 +463,76 @@ func TestCompositePoolWSSelectsByProviderMappedModel(t *testing.T) {
 		})
 	}
 }
+
+func TestCompositePoolWSPersistedCooldownUsesWireModel(t *testing.T) {
+	const public = "gpt-5.4"
+	const wire = "gpt-6.1-sol"
+	groupID := poolAttemptGroupID
+	for _, advanced := range []bool{false, true} {
+		for _, cooldown := range []string{public, wire} {
+			t.Run(fmt.Sprintf("advanced=%t/limited=%s", advanced, cooldown), func(t *testing.T) {
+				resetOpenAIAdvancedSchedulerSettingCacheForTest()
+				defer resetOpenAIAdvancedSchedulerSettingCacheForTest()
+				preferred := compositePoolTestAccount(1, PlatformOpenAI, groupID, 0, nil)
+				preferred.Type = AccountTypeOAuth
+				preferred.Extra = map[string]any{
+					"openai_oauth_responses_websockets_v2_mode": "ctx_pool",
+					modelRateLimitsKey:                          map[string]any{cooldown: map[string]any{"rate_limit_reset_at": time.Now().Add(time.Hour).Format(time.RFC3339)}},
+				}
+				peer := compositePoolTestAccount(2, PlatformGrok, groupID, 10, map[string]any{public: "grok-4.3"})
+				accounts := []Account{preferred, peer}
+				svc := newCompositePoolTestService(accounts, &compositePoolTestCache{})
+				if advanced {
+					svc = newCompositePoolAdvancedTestService(t, accounts, &compositePoolTestCache{})
+				}
+				svc.channelService = newPoolAttemptChannelService(t, Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{groupID},
+					ModelMapping: map[string]map[string]string{PlatformOpenAI: {public: wire}}})
+				svc.cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
+				svc.cfg.Gateway.OpenAIWS.Enabled = true
+				svc.cfg.Gateway.OpenAIWS.OAuthEnabled = true
+				svc.cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+				ctx := WithCompositeRouteDecision(t.Context(), CompositeRouteDecision{Matched: true, GroupID: groupID, PublicModel: public, Source: CompositeRouteSourceAccountPool, RequiredClaimStrength: CompositeClaimExplicit, CandidatePlatforms: []string{PlatformOpenAI, PlatformGrok}})
+				ctx = svc.WithOpenAIWSModelRouting(ctx, nil)
+				const id = "resp_cooldown"
+				require.NoError(t, svc.getOpenAIWSStateStore().BindResponseAccount(ctx, groupID, id, preferred.ID, time.Hour))
+				var excluded map[int64]struct{}
+				want := peer.ID
+				if cooldown == public {
+					excluded = map[int64]struct{}{peer.ID: {}}
+					want = preferred.ID
+				}
+				for _, previous := range []string{"", id} {
+					selected, d, err := svc.SelectAccountWithSchedulerForCapability(ctx, &groupID, previous, "", public, excluded, OpenAIUpstreamTransportResponsesWebsocketV2Ingress, OpenAIEndpointCapabilityChatCompletions, false, false, false)
+					require.NoError(t, err)
+					if selected.ReleaseFunc != nil {
+						selected.ReleaseFunc()
+					}
+					require.Equal(t, want, selected.Account.ID)
+					require.Equal(t, previous != "" && cooldown == public, d.StickyPreviousHit)
+				}
+				bound, err := svc.getOpenAIWSStateStore().GetResponseAccount(ctx, groupID, id)
+				require.NoError(t, err)
+				require.Equal(t, preferred.ID, bound)
+			})
+		}
+	}
+}
+
+func TestCompositePoolWSCooldownUsesTransportMappingOnce(t *testing.T) {
+	const public, provider, wire = "alias", "provider-input", "account-wire"
+	gid := poolAttemptGroupID
+	for _, tc := range []struct{ mode, want string }{{"ctx_pool", wire}, {"passthrough", provider}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			account := compositePoolTestAccount(1, PlatformOpenAI, gid, 0, map[string]any{provider: wire, wire: "second-mapping"})
+			account.Extra = map[string]any{"openai_apikey_responses_websockets_v2_mode": tc.mode}
+			svc := newCompositePoolTestService([]Account{account}, &compositePoolTestCache{})
+			svc.cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
+			svc.channelService = newPoolAttemptChannelService(t, Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{gid},
+				ModelMapping: map[string]map[string]string{PlatformOpenAI: {public: provider}}})
+			ctx := WithCompositeRouteDecision(t.Context(), CompositeRouteDecision{Matched: true, GroupID: gid, PublicModel: public,
+				Source: CompositeRouteSourceAccountPool, CandidatePlatforms: []string{PlatformOpenAI, PlatformGrok}})
+			ctx = svc.withOpenAIWSPoolChannelModels(svc.WithOpenAIWSModelRouting(ctx, nil), &gid, public)
+			require.Equal(t, []string{tc.want}, account.modelRateLimitKeysForRequest(ctx, public))
+		})
+	}
+}

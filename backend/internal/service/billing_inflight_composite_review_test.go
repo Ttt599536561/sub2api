@@ -14,7 +14,7 @@ func TestInflightCompositePoolRequiresPricingForEveryEligiblePlatform(t *testing
 	groupID := int64(707)
 	zero, paid := 0.0, 0.75
 	channel := Channel{
-		ID: 1, Status: StatusActive, GroupIDs: []int64{groupID},
+		ID: 1, Status: StatusActive, GroupIDs: []int64{groupID}, BillingModelSource: BillingModelSourceRequested,
 		ModelPricing: []ChannelModelPricing{
 			{Platform: PlatformAnthropic, Models: []string{model}, BillingMode: BillingModePerRequest, PerRequestPrice: &zero},
 			{Platform: PlatformOpenAI, Models: []string{model}, BillingMode: BillingModePerRequest, PerRequestPrice: &paid},
@@ -47,11 +47,139 @@ func TestInflightCompositePoolRequiresPricingForEveryEligiblePlatform(t *testing
 	}
 }
 
+func TestInflightCompositePoolQuotesOnlyReachableAccountRoutes(t *testing.T) {
+	const public = "shared-alias"
+	const gid = int64(707)
+	paid, free := 0.75, 0.0
+	price := func(platform, model string, amount *float64) ChannelModelPricing {
+		return ChannelModelPricing{Platform: platform, Models: []string{model}, BillingMode: BillingModePerRequest, PerRequestPrice: amount}
+	}
+	for _, tc := range []struct {
+		name       string
+		source     string
+		restricted bool
+		cards      []ChannelModelPricing
+		want       float64
+		complete   bool
+	}{
+		{"account target before alias fallback", BillingModelSourceUpstream, false, []ChannelModelPricing{price(PlatformOpenAI, "private-model-a", &free), price(PlatformOpenAI, "private-model-b", &free), price(PlatformOpenAI, public, &paid), price(PlatformDeepseek, "private-model-c", &free)}, 0, true},
+		{"unpriced sibling", BillingModelSourceUpstream, false, []ChannelModelPricing{price(PlatformOpenAI, "private-model-a", &paid), price(PlatformDeepseek, "private-model-c", &free)}, paid, false},
+		{"forbidden provider", BillingModelSourceRequested, true, []ChannelModelPricing{price(PlatformOpenAI, public, &paid)}, paid, true},
+		{"forbidden account target", BillingModelSourceUpstream, true, []ChannelModelPricing{price(PlatformOpenAI, "private-model-a", &paid), price(PlatformDeepseek, "private-model-c", &free)}, paid, true},
+		{"shared explicit free alias", BillingModelSourceRequested, false, []ChannelModelPricing{price(PlatformOpenAI, public, &free), price(PlatformDeepseek, public, &free), price(PlatformOpenAI, "private-model-a", &paid)}, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			channel := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{gid}, RestrictModels: tc.restricted, BillingModelSource: tc.source, ModelPricing: tc.cards}
+			svc := newInflightEstimateGateway(t, newTestChannelService(makeStandardRepo(channel, map[int64]string{gid: PlatformComposite})))
+			a := compositePoolTestAccount(1, PlatformOpenAI, gid, 0, map[string]any{public: "private-model-a"})
+			b := compositePoolTestAccount(2, PlatformOpenAI, gid, 1, map[string]any{public: "private-model-b"})
+			c := compositePoolTestAccount(3, PlatformDeepseek, gid, 2, map[string]any{public: "private-model-c"})
+			attachInflightSnapshot(svc, &inflightSnapshotCacheStub{byBucket: map[string][]Account{
+				inflightBucketKey(gid, a.Platform): {a, b}, inflightBucketKey(gid, c.Platform): {c},
+			}})
+			ownership := GatewayService{accountRepo: &compositeOwnershipAccountRepo{accounts: []Account{a, b, c}}}
+			r := NewCompositeRouteResolver(nil)
+			r.SetModelOwnershipResolver(ownership.resolveCompositeModelOwnership)
+			decision, err := r.Resolve(t.Context(), gid, public, CompositeRouteEndpointResponses)
+			require.NoError(t, err)
+			require.ElementsMatch(t, []string{PlatformOpenAI, PlatformDeepseek}, decision.CandidatePlatforms)
+			ctx := WithCompositeRouteDecision(t.Context(), decision)
+			group := &Group{ID: gid, Platform: PlatformComposite, RateMultiplier: 1}
+			key := &APIKey{GroupID: &group.ID, Group: group, User: &User{ID: 1}}
+			openai := &OpenAIGatewayService{cfg: svc.cfg, billingService: svc.billingService, channelService: svc.channelService, resolver: svc.resolver, schedulerSnapshot: svc.schedulerSnapshot}
+			for _, estimate := range []inflightEstimateDeps{svc.inflightEstimateDeps(), openai.inflightEstimateDeps()} {
+				amount, complete := estimate.estimate(ctx, key, InflightEstimateRequest{Model: public, MaxTokens: 100})
+				require.Equal(t, tc.complete, complete)
+				require.InDelta(t, tc.want, amount, 1e-12)
+			}
+		})
+	}
+}
+
+func TestInflightSingleOwnerChecksEachAccountPrice(t *testing.T) {
+	const public = "shared-alias"
+	const gid = int64(707)
+	price := 0.75
+	channel := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{gid}, BillingModelSource: BillingModelSourceUpstream, ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{"target-a"}, BillingMode: BillingModePerRequest, PerRequestPrice: &price}}}
+	svc := newInflightEstimateGateway(t, newTestChannelService(makeStandardRepo(channel, map[int64]string{gid: PlatformComposite})))
+	a := compositePoolTestAccount(1, PlatformOpenAI, gid, 0, map[string]any{public: "target-a"})
+	b := compositePoolTestAccount(2, PlatformOpenAI, gid, 1, map[string]any{public: "target-b"})
+	ownership := GatewayService{accountRepo: &compositeOwnershipAccountRepo{accounts: []Account{a, b}}}
+	r := NewCompositeRouteResolver(nil)
+	r.SetModelOwnershipResolver(ownership.resolveCompositeModelOwnership)
+	decision, err := r.Resolve(t.Context(), gid, public, CompositeRouteEndpointResponses)
+	require.NoError(t, err)
+	require.Equal(t, CompositeRouteSourceAccount, decision.Source)
+	require.Empty(t, decision.CandidatePlatforms)
+	ctx := WithCompositeRouteDecision(t.Context(), decision)
+	group := &Group{ID: gid, Platform: PlatformComposite, RateMultiplier: 1}
+	key := &APIKey{GroupID: &group.ID, Group: group, User: &User{ID: 1}}
+	req := InflightEstimateRequest{Model: public, MaxTokens: 100}
+	got, ok := svc.EstimateInflightReservation(ctx, key, req)
+	require.False(t, ok, "without an account snapshot an account-specific price is unknown")
+	require.Zero(t, got)
+	attachInflightSnapshot(svc, &inflightSnapshotCacheStub{byBucket: map[string][]Account{inflightBucketKey(gid, a.Platform): {a, b}}})
+	got, ok = svc.EstimateInflightReservation(ctx, key, req)
+	require.False(t, ok)
+	require.InDelta(t, price, got, 1e-12)
+}
+
+func TestInflightExplicitRouteChecksEveryAccountAfterChannelMapping(t *testing.T) {
+	const gid = int64(708)
+	paid := 0.75
+	channel := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{gid}, BillingModelSource: BillingModelSourceUpstream, ModelMapping: map[string]map[string]string{PlatformOpenAI: {"route-input": "channel-target"}}, ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{"account-a"}, BillingMode: BillingModePerRequest, PerRequestPrice: &paid}}}
+	svc := newInflightEstimateGateway(t, newTestChannelService(makeStandardRepo(channel, map[int64]string{gid: PlatformComposite})))
+	a := compositePoolTestAccount(1, PlatformOpenAI, gid, 0, map[string]any{"route-input": "account-a", "channel-target": "account-a"})
+	b := compositePoolTestAccount(2, PlatformOpenAI, gid, 1, map[string]any{"route-input": "account-b", "channel-target": "account-b"})
+	snap := &inflightSnapshotCacheStub{byBucket: map[string][]Account{inflightBucketKey(gid, PlatformOpenAI): {a, b}}}
+	attachInflightSnapshot(svc, snap)
+	ctx := WithCompositeRouteDecision(t.Context(), CompositeRouteDecision{Matched: true, GroupID: gid, Source: CompositeRouteSourceExplicit, TargetPlatform: PlatformOpenAI, PublicModel: "public-rule", UpstreamModel: "route-input"})
+	group := &Group{ID: gid, Platform: PlatformComposite, RateMultiplier: 1}
+	key := &APIKey{GroupID: &group.ID, Group: group, User: &User{ID: 1}}
+	openai := &OpenAIGatewayService{cfg: svc.cfg, billingService: svc.billingService, channelService: svc.channelService, resolver: svc.resolver, schedulerSnapshot: svc.schedulerSnapshot}
+	for _, unrelated := range []bool{false, true} {
+		if unrelated {
+			b.Credentials = map[string]any{"model_mapping": map[string]any{"unrelated": "account-b"}}
+			snap.set(gid, PlatformOpenAI, []Account{a, b})
+		}
+		for _, estimate := range []inflightEstimateDeps{svc.inflightEstimateDeps(), openai.inflightEstimateDeps()} {
+			for _, model := range []string{"public-rule", "route-input"} {
+				got, ok := estimate.estimate(ctx, key, InflightEstimateRequest{Model: model, MaxTokens: 100})
+				require.InDelta(t, paid, got, 1e-12)
+				require.Equal(t, unrelated, ok, "only accounts selectable for this rule need quotes")
+			}
+		}
+	}
+}
+
+func TestInflightExplicitNativeRouteKeepsConfiguredPublicPrice(t *testing.T) {
+	const gid = int64(711)
+	free, paid := 0.0, 0.75
+	channel := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{gid}, BillingModelSource: BillingModelSourceChannelMapped, ModelPricing: []ChannelModelPricing{
+		{Platform: PlatformAnthropic, Models: []string{"public-rule"}, BillingMode: BillingModePerRequest, PerRequestPrice: &free},
+		{Platform: PlatformAnthropic, Models: []string{"native-target"}, BillingMode: BillingModePerRequest, PerRequestPrice: &paid},
+	}}
+	svc := newInflightEstimateGateway(t, newTestChannelService(makeStandardRepo(channel, map[int64]string{gid: PlatformComposite})))
+	account := compositePoolTestAccount(4, PlatformAnthropic, gid, 0, map[string]any{"routed-input": "native-target"})
+	attachInflightSnapshot(svc, &inflightSnapshotCacheStub{byBucket: map[string][]Account{inflightBucketKey(gid, PlatformAnthropic): {account}}})
+	ctx := WithCompositeRouteDecision(t.Context(), CompositeRouteDecision{Matched: true, GroupID: gid, Source: CompositeRouteSourceExplicit, Endpoint: CompositeRouteEndpointMessages, TargetPlatform: PlatformAnthropic, PublicModel: "public-rule", UpstreamModel: "routed-input"})
+	group := &Group{ID: gid, Platform: PlatformComposite, RateMultiplier: 1}
+	key := &APIKey{GroupID: &group.ID, Group: group, User: &User{ID: 1}}
+	mapping := svc.channelService.ResolveChannelMapping(ctx, gid, "routed-input")
+	require.False(t, mapping.Mapped)
+	require.Equal(t, "public-rule", svc.recordUsageBillingModel(ctx, key, &account, &ForwardResult{Model: "routed-input", UpstreamModel: "native-target"}, mapping.ToUsageFields("public-rule", "native-target")))
+	got, ok := svc.EstimateInflightReservation(ctx, key, InflightEstimateRequest{Model: "routed-input", MaxTokens: 100})
+	require.True(t, ok)
+	require.Zero(t, got)
+}
+
 func TestReviewInflightCompositeRouteUsesConcreteModel(t *testing.T) {
 	groupID := int64(703)
 	apiKey := &APIKey{User: &User{ID: 7}, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformComposite, RateMultiplier: 1}}
 	gateway := newInflightEstimateGateway(t, nil)
-	openai := &OpenAIGatewayService{cfg: gateway.cfg, billingService: gateway.billingService, resolver: gateway.resolver}
+	account := compositePoolTestAccount(6, PlatformOpenAI, groupID, 0, nil)
+	attachInflightSnapshot(gateway, &inflightSnapshotCacheStub{byBucket: map[string][]Account{inflightBucketKey(groupID, PlatformOpenAI): {account}}})
+	openai := &OpenAIGatewayService{cfg: gateway.cfg, billingService: gateway.billingService, resolver: gateway.resolver, schedulerSnapshot: gateway.schedulerSnapshot}
 	ctx := WithCompositeRouteDecision(context.Background(), CompositeRouteDecision{
 		Matched: true, GroupID: groupID, PublicModel: "public-alias", TargetPlatform: PlatformOpenAI, UpstreamModel: "gpt-5.4", Source: CompositeRouteSourceExplicit,
 	})
@@ -85,6 +213,11 @@ func TestReviewInflightCompositeRouteUsesChannelMapping(t *testing.T) {
 		Matched: true, GroupID: groupID, PublicModel: "public-alias", TargetPlatform: PlatformOpenAI, UpstreamModel: "route-target", Source: CompositeRouteSourceExplicit,
 	})
 	req := InflightEstimateRequest{Model: "public-alias", BodyBytes: 4000, MaxTokens: 1000}
+	known, complete := gateway.EstimateInflightReservation(ctx, apiKey, req)
+	require.Positive(t, known)
+	require.False(t, complete, "a known catalog model cannot determine the price of an unenumerated account mapping")
+	account := compositePoolTestAccount(6, PlatformOpenAI, groupID, 0, nil)
+	attachInflightSnapshot(gateway, &inflightSnapshotCacheStub{byBucket: map[string][]Account{inflightBucketKey(groupID, PlatformOpenAI): {account}}})
 	got, ok := gateway.EstimateInflightReservation(ctx, apiKey, req)
 	require.True(t, ok)
 	req.Model = "gpt-5.4"

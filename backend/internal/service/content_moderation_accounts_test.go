@@ -159,6 +159,21 @@ func TestContentModeration_ExcludedAccountSkipsAllStagesWithZeroSideEffects(t *t
 	require.False(t, decision.Blocked)
 }
 
+func TestContentModerationExplicitClearStoresEmptyExclusionList(t *testing.T) {
+	const key = SettingKeyContentModerationConfig
+	settings := &contentModerationTestSettingRepo{values: map[string]string{key: `{"excluded_account_ids":[101]}`}}
+	svc := NewContentModerationService(settings, &moderationAccountDirTestRepo{}, nil, nil, nil, nil, nil, nil)
+	defer svc.Stop()
+	empty := []int64{}
+	_, err := svc.UpdateConfig(t.Context(), UpdateContentModerationConfigInput{ExcludedAccountIDs: &empty})
+	require.NoError(t, err)
+	stored, err := settings.GetValue(t.Context(), key)
+	require.NoError(t, err)
+	var doc map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(stored), &doc))
+	require.Equal(t, "[]", string(doc["excluded_account_ids"]))
+}
+
 func TestContentModeration_CleanCacheAndSingleflightOptimization(t *testing.T) {
 	var upstreamCalls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

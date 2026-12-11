@@ -443,6 +443,10 @@ type inflightEstimateDeps struct {
 	billing        *BillingService
 	resolver       *ModelPricingResolver
 	resolveMapping func(ctx context.Context, groupID int64, model string) ChannelMappingResult
+	channel        *ChannelService
+	snapshot       *SchedulerSnapshotService
+	gateway        *GatewayService
+	openAI         *OpenAIGatewayService
 	userGroupRate  func(ctx context.Context, userID, groupID int64, groupDefault float64) float64
 	// accountMappedModels 返回调度器可选账号对 model 的账号级映射结果（去重，不含 model 本身）。
 	// 准入时账号尚未选定，计费侧 billableModelWithFallback 会回退到实际转发模型（UpstreamModel，
@@ -874,30 +878,36 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		return 0, true
 	}
 	composite := apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite
+	var candidates []string
 	if composite {
-		if _, resolved := ResolvedTargetPlatformFromContext(ctx); !resolved {
-			if candidates := CompositeCandidatePlatformsFromContext(ctx); len(candidates) > 0 {
-				best := 0.0
-				anyEligible, allPriced := false, true
-				for _, candPlatform := range candidates {
-					if compositePoolPlatformDenied(ctx, candPlatform) {
-						continue
-					}
-					candCtx := WithResolvedTargetPlatform(ctx, candPlatform)
-					c, ok := d.estimateForContext(candCtx, apiKey, req, textRate, imageRate, true)
-					anyEligible = true
-					allPriced = allPriced && ok
-					best = math.Max(best, c)
-				}
-				if !anyEligible || !allPriced {
-					logInflightUnpriced(req.Model, apiKey.GroupID)
-					// Strict admission requires a quote for every selectable platform.
-					// Fail-open balances can still reserve the highest known amount.
-					return best, false
-				}
-				return best, true
+		candidates = CompositeCandidatePlatformsFromContext(ctx)
+		source, _ := CompositeRouteSourceFromContext(ctx)
+		if platform, pinned := ResolvedTargetPlatformFromContext(ctx); pinned && (len(candidates) > 0 || source == CompositeRouteSourceAccount || source == CompositeRouteSourceExplicit || source == CompositeRouteSourceDetector) {
+			candidates = []string{platform}
+		}
+	}
+	if len(candidates) > 0 {
+		if d.openAI != nil {
+			ctx = d.openAI.withOpenAIWSPoolChannelModels(ctx, apiKey.GroupID, req.Model)
+		}
+		best := 0.0
+		anyEligible, allPriced := false, true
+		for _, platform := range candidates {
+			if compositePoolPlatformDenied(ctx, platform) {
+				continue
+			}
+			quote := d.estimatePoolPlatform(ctx, apiKey, req, textRate, imageRate, platform)
+			if quote.eligible {
+				anyEligible = true
+				allPriced = allPriced && quote.priced
+				best = math.Max(best, quote.cost)
 			}
 		}
+		if !anyEligible || !allPriced {
+			logInflightUnpriced(req.Model, apiKey.GroupID)
+			return best, false
+		}
+		return best, true
 	}
 	best, priced := d.estimateForContext(ctx, apiKey, req, textRate, imageRate, composite)
 	if !priced {
@@ -905,6 +915,192 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		return 0, false
 	}
 	return best, true
+}
+
+type inflightPoolQuote struct {
+	cost             float64
+	priced, eligible bool
+}
+
+// An account's fallback prices describe the same dispatch. Different accounts
+// can settle at different prices even when they belong to a single provider.
+func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *APIKey, req InflightEstimateRequest, textRate, imageRate float64, platform string) inflightPoolQuote {
+	selectionCtx := ctx
+	ctx = WithResolvedTargetPlatform(ctx, platform)
+	public, routed := req.Model, req.Model
+	original, _ := RequestedPublicModelFromContext(ctx)
+	if target, ok := ResolvedUpstreamModelFromContext(ctx); ok && (req.Model == original || req.Model == target) {
+		routed = target
+		if original != "" {
+			public = original
+		}
+	}
+	mapping := ChannelMappingResult{MappedModel: routed}
+	if d.channel != nil && key.GroupID != nil {
+		mapping = d.channel.ResolveChannelMapping(ctx, *key.GroupID, routed)
+		basis := billingModelForRestriction(mapping.BillingModelSource, routed, mapping.MappedModel)
+		if basis != "" && d.channel.IsModelRestricted(ctx, *key.GroupID, basis) {
+			return inflightPoolQuote{}
+		}
+	}
+	resolvePrice := func(model string) *ResolvedPricing {
+		if d.resolver == nil || model == "" {
+			return nil
+		}
+		return d.resolver.Resolve(ctx, PricingInput{Model: model, GroupID: key.GroupID, Group: key.Group})
+	}
+	fixed := ""
+	switch mapping.BillingModelSource {
+	case BillingModelSourceRequested:
+		fixed = public
+	case BillingModelSourceChannelMapped:
+		if mapping.Mapped && mapping.MappedModel != public {
+			fixed = mapping.MappedModel
+		}
+	}
+	if fixed != "" && !compositeAliasHasExplicitChannelPrice(resolvePrice(fixed), fixed) {
+		fixed = ""
+	}
+
+	var searchCost float64
+	if req.Kind == InflightEstimateToken && req.SearchCalls > 0 {
+		// A known surcharge cannot supply the missing base token price.
+		searchCost = d.searchCost(key, req.SearchCalls, textRate)
+		req.SearchCalls = 0
+	}
+	cache := make(map[string]inflightPoolQuote)
+	quoteModel := func(model string) inflightPoolQuote {
+		if q, ok := cache[model]; ok {
+			return q
+		}
+		cost, priced := d.estimateOne(ctx, key, model, req, textRate, imageRate, false)
+		q := inflightPoolQuote{cost: cost + searchCost, priced: priced, eligible: true}
+		cache[model] = q
+		return q
+	}
+	pool := len(CompositeCandidatePlatformsFromContext(ctx)) > 0
+	endpoint, _ := ctx.Value(compositeRouteEndpointKey{}).(string)
+	var accounts []Account
+	var err error
+	if d.snapshot != nil {
+		// The generic pool forces single-platform buckets. A pinned native
+		// route may also select a mixed-scheduling Antigravity account.
+		accounts, _, err = d.snapshot.ListSchedulableAccounts(ctx, key.GroupID, platform, pool && d.openAI == nil)
+	}
+	if d.snapshot == nil || err != nil {
+		if fixed != "" {
+			return quoteModel(fixed)
+		}
+		q := quoteModel(mapping.MappedModel)
+		// An account may override even an identified catalog model. Keep
+		// the known amount for fail-open, but only the pinned explicit
+		// charge above can prove completeness without the account snapshot.
+		q.priced = false
+		return q
+	}
+
+	result := inflightPoolQuote{priced: true}
+	for i := range accounts {
+		account := &accounts[i]
+		if !d.poolQuoteAccountEligible(selectionCtx, account, platform, routed, mapping.MappedModel, endpoint, pool, req.OpenAICompactPath) {
+			continue
+		}
+		openAI := d.openAI != nil || (account.IsOpenAICompatible() && account.CompositePoolDelegatesToOpenAI(endpoint))
+		upstream := resolveAccountUpstreamModel(account, mapping.MappedModel)
+		if openAI {
+			upstream = resolveOpenAIRequestModelWithContext(ctx, account, mapping.MappedModel, req.OpenAICompactPath)
+
+		}
+		if mapping.BillingModelSource == BillingModelSourceUpstream && d.channel != nil && key.GroupID != nil && upstream != "" && d.channel.IsModelRestricted(ctx, *key.GroupID, upstream) {
+			continue
+		}
+		if fixed != "" {
+			return quoteModel(fixed)
+		}
+
+		candidates := d.poolAccountBillingModels(ctx, account, openAI, public, mapping, upstream, req.OpenAICompactPath, resolvePrice)
+		result.eligible = true
+		priced := false
+		for _, model := range candidates {
+			q := quoteModel(model)
+			result.cost = math.Max(result.cost, q.cost)
+			if q.priced {
+				priced = true
+				break
+			}
+		}
+		result.priced = result.priced && priced
+	}
+	return result
+}
+
+func (d inflightEstimateDeps) poolQuoteAccountEligible(ctx context.Context, a *Account, platform, routed, channelModel, endpoint string, pool, compact bool) bool {
+	mixed := !pool && d.gateway != nil && compositeMixedSchedulingExpandedAccount(ctx, a)
+	if a.Platform != platform && !mixed {
+		return false
+	}
+	if a.IsOpenAICompatible() {
+		var capability OpenAIEndpointCapability
+		switch endpoint {
+		case CompositeRouteEndpointEmbeddings:
+			capability = OpenAIEndpointCapabilityEmbeddings
+		case CompositeRouteEndpointMessages, CompositeRouteEndpointChatCompletions, CompositeRouteEndpointResponses:
+			capability = OpenAIEndpointCapabilityChatCompletions
+		}
+		if !a.SupportsOpenAIEndpointCapability(capability) {
+			return false
+		}
+	}
+	if d.gateway != nil {
+		return (!pool || genericCompositePoolAccountServable(a)) && d.gateway.gatewaySchedulingModelSupported(ctx, a, routed)
+	}
+	if d.openAI == nil || !a.IsOpenAICompatible() {
+		return false
+	}
+	if source, _ := CompositeRouteSourceFromContext(ctx); source == CompositeRouteSourceAccount {
+		if public, ok := RequestedPublicModelFromContext(ctx); ok && !CompositeAccountMeetsClaimTier(ctx, a, public) {
+			return false
+		}
+	}
+	if transport, _ := ctx.Value(openAIRequestTransportKey{}).(OpenAIUpstreamTransport); transport != "" && !d.openAI.isOpenAIAccountTransportCompatible(a, transport) {
+		return false
+	}
+	// HTTP pools select using the public input. Single-target OpenAI
+	// routes select using the model after channel mapping.
+	if openAICompositePoolActive(ctx) {
+		channelModel = routed
+	}
+	return openAISchedulingModelSupported(ctx, a, channelModel, compact)
+}
+
+func (d inflightEstimateDeps) poolAccountBillingModels(ctx context.Context, a *Account, openAI bool, public string, mapping ChannelMappingResult, upstream string, compact bool, resolvePrice func(string) *ResolvedPricing) []string {
+	var models []string
+	if openAI {
+		// The normal Responses path keeps the ordinary billing model even
+		// when normalization or compact routing changes its wire spelling.
+		billingModel := upstream
+		if _, custom := ctx.Value(openAIRequestModelResolverKey{}).(openAIRequestModelResolver); !custom {
+			billingModel, _ = resolveOpenAIForwardMappedModels(a, mapping.MappedModel, compact)
+		}
+		models = usageBillingModelCandidates(billingModel, upstream, mapping.MappedModel, public)
+	} else {
+		models = []string{upstream, mapping.MappedModel}
+		// Mirror recordUsageBillingModel's preference for an identified
+		// native request model and its channel-mapped billing override.
+		if !accountServesHostedModels(a) {
+			if mapping.BillingModelSource == BillingModelSourceChannelMapped && !mapping.Mapped && compositeAliasHasExplicitChannelPrice(resolvePrice(public), public) {
+				// ToUsageFields preserves the original public name when there
+				// was no channel rewrite, including after an explicit route.
+				models = []string{public, upstream, mapping.MappedModel}
+			} else if d.billing != nil && d.billing.HasIdentifiedPositiveTokenPricing(mapping.MappedModel) {
+				models = []string{mapping.MappedModel, upstream}
+			}
+		}
+	}
+	if accountServesHostedModels(a) {
+		models = dropUnpricedClaudeBillingCandidates(models, func(m string) bool { return hasExplicitChannelOrGroupRate(resolvePrice(m)) })
+	}
+	return models
 }
 
 func (d inflightEstimateDeps) estimateForContext(ctx context.Context, apiKey *APIKey, req InflightEstimateRequest, textRate, imageRate float64, composite bool) (float64, bool) {
@@ -1015,10 +1211,11 @@ func inflightReservationCfg(cfg *config.Config) config.InflightReservationConfig
 }
 
 func (s *GatewayService) inflightEstimateDeps() inflightEstimateDeps {
-	d := inflightEstimateDeps{cfg: s.cfg, billing: s.billingService, resolver: s.resolver}
+	d := inflightEstimateDeps{cfg: s.cfg, billing: s.billingService, resolver: s.resolver, channel: s.channelService, snapshot: s.schedulerSnapshot}
 	if s.channelService != nil {
 		d.resolveMapping = s.channelService.ResolveChannelMapping
 	}
+	d.gateway = s
 	d.userGroupRate = s.getUserGroupRateMultiplier
 	if s.schedulerSnapshot != nil {
 		snap := s.schedulerSnapshot
@@ -1052,10 +1249,11 @@ func (s *GatewayService) EstimateInflightReservation(ctx context.Context, apiKey
 }
 
 func (s *OpenAIGatewayService) inflightEstimateDeps() inflightEstimateDeps {
-	d := inflightEstimateDeps{cfg: s.cfg, billing: s.billingService, resolver: s.resolver}
+	d := inflightEstimateDeps{cfg: s.cfg, billing: s.billingService, resolver: s.resolver, channel: s.channelService, snapshot: s.schedulerSnapshot}
 	if s.channelService != nil {
 		d.resolveMapping = s.channelService.ResolveChannelMapping
 	}
+	d.openAI = s
 	d.userGroupRate = s.ResolveUserGroupRateMultiplier
 	if s.schedulerSnapshot != nil {
 		snap := s.schedulerSnapshot

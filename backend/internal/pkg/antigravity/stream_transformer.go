@@ -142,14 +142,24 @@ func (p *StreamingProcessor) ProcessLine(line string) []byte {
 		Candidates     []GeminiCandidate     `json:"candidates"`
 		UsageMetadata  json.RawMessage       `json:"usageMetadata"`
 	}
+	decode := func(raw []byte, dst *streamResponse) bool {
+		if p.normalizeParts == nil {
+			return json.Unmarshal(raw, dst) == nil
+		}
+		// The Vertex normalizer compares object snapshots with streamed JSON.
+		// Retain exact tool argument numbers, including integers larger than 2^53.
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		return dec.Decode(dst) == nil && len(bytes.TrimSpace(raw[dec.InputOffset():])) == 0
+	}
 	var envelope streamResponse
-	if data == "null" || json.Unmarshal([]byte(data), &envelope) != nil {
+	if data == "null" || !decode([]byte(data), &envelope) {
 		return nil
 	}
 	parsed := envelope
 	if len(envelope.Response) > 0 {
 		parsed = streamResponse{}
-		if bytes.Equal(bytes.TrimSpace(envelope.Response), []byte("null")) || json.Unmarshal(envelope.Response, &parsed) != nil {
+		if bytes.Equal(bytes.TrimSpace(envelope.Response), []byte("null")) || !decode(envelope.Response, &parsed) {
 			return nil
 		}
 	}

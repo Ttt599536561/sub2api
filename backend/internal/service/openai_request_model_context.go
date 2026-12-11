@@ -8,31 +8,55 @@ import (
 
 type openAIWSPoolChannelModelsKey struct{}
 
+type openAIWSPoolModels struct {
+	publicModel string
+	byPlatform  map[string]string
+}
+
 // A WS pool is selected by public model, but each provider can map it to a
 // different model before account mapping. Freeze those inputs for this selection.
 func (s *OpenAIGatewayService) withOpenAIWSPoolChannelModels(ctx context.Context, groupID *int64, requestedModel string) context.Context {
 	transport, _ := ctx.Value(openAIRequestTransportKey{}).(OpenAIUpstreamTransport)
-	if transport != OpenAIUpstreamTransportResponsesWebsocketV2Ingress || !openAICompositePoolActive(ctx) || groupID == nil || s.channelService == nil {
+	if transport != OpenAIUpstreamTransportResponsesWebsocketV2Ingress || !openAICompositePoolActive(ctx) || groupID == nil {
 		return ctx
 	}
 	models := make(map[string]string)
-	for _, platform := range CompositeCandidatePlatformsFromContext(ctx) {
-		scoped := WithResolvedTargetPlatform(ctx, platform)
-		if mapping := s.channelService.ResolveChannelMapping(scoped, *groupID, requestedModel); mapping.Mapped {
-			models[platform] = mapping.MappedModel
+	if s.channelService != nil {
+		for _, platform := range CompositeCandidatePlatformsFromContext(ctx) {
+			scoped := WithResolvedTargetPlatform(ctx, platform)
+			if mapping := s.channelService.ResolveChannelMapping(scoped, *groupID, requestedModel); mapping.Mapped {
+				models[platform] = mapping.MappedModel
+			}
 		}
 	}
-	return context.WithValue(ctx, openAIWSPoolChannelModelsKey{}, models)
+	return context.WithValue(ctx, openAIWSPoolChannelModelsKey{}, openAIWSPoolModels{publicModel: requestedModel, byPlatform: models})
+}
+
+// Return the frozen provider-specific input only for the public model it belongs to.
+func openAIWSPoolChannelInput(ctx context.Context, account *Account, requestedModel string) (string, bool) {
+	if ctx != nil && account != nil {
+		models, ok := ctx.Value(openAIWSPoolChannelModelsKey{}).(openAIWSPoolModels)
+		if ok && models.publicModel == requestedModel {
+			if mapped := models.byPlatform[account.Platform]; mapped != "" {
+				return mapped, true
+			}
+			return requestedModel, true
+		}
+	}
+	return requestedModel, false
 }
 
 func openAIWSPoolModelForAccount(ctx context.Context, account *Account, requestedModel string) string {
-	if ctx != nil && account != nil {
-		models, _ := ctx.Value(openAIWSPoolChannelModelsKey{}).(map[string]string)
-		if mapped := models[account.Platform]; mapped != "" {
-			return mapped
-		}
+	model, _ := openAIWSPoolChannelInput(ctx, account, requestedModel)
+	return model
+}
+
+// A WS pool checks the same wire-model cooldown for sticky and ordinary selections.
+func shouldClearOpenAIStickySession(ctx context.Context, account *Account, requestedModel string) bool {
+	if _, pool := openAIWSPoolChannelInput(ctx, account, requestedModel); pool {
+		return !account.IsSchedulableForModelWithContext(ctx, requestedModel)
 	}
-	return requestedModel
+	return shouldClearStickySession(account, requestedModel)
 }
 
 type openAIRequestModelResolverKey struct{}

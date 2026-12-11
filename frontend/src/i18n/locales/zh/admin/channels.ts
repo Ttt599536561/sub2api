@@ -258,6 +258,7 @@ export default {
       description: '配置内容审计策略并查看审核记录',
       loadFailed: '加载风控中心失败',
       saveFailed: '保存内容审计配置失败',
+      exclusionsNotConfirmed: '旧版服务已保存其他设置。请在服务升级完成后重新保存账号排除名单。',
       logsFailed: '加载审核记录失败',
       saved: '内容审计配置已保存',
       refresh: '刷新',

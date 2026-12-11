@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 // SetContentModerationConfig holds live group rows until the setting is written.
 // Deletion takes FOR UPDATE on the group before cleaning this setting, so both
 // operations follow the same lock order: groups, then settings.
-func (r *settingRepository) SetContentModerationConfig(ctx context.Context, value string, groupIDs []int64) error {
+func (r *settingRepository) SetContentModerationConfig(ctx context.Context, value string, groupIDs []int64, previous *string) error {
 	tx, err := r.client.Tx(ctx)
 	if err != nil && !errors.Is(err, ent.ErrTxStarted) {
 		return err
@@ -26,11 +27,24 @@ func (r *settingRepository) SetContentModerationConfig(ctx context.Context, valu
 	if err := lockLiveGroups(ctx, client, groupIDs); err != nil {
 		return err
 	}
-	now := time.Now()
-	if err := client.Setting.Create().SetKey(service.SettingKeyContentModerationConfig).
-		SetValue(value).SetUpdatedAt(now).OnConflictColumns(setting.FieldKey).
-		UpdateNewValues().Exec(ctx); err != nil {
+	// An unrelated edit must not restore an exclusion list read before another write.
+	var result sql.Result
+	if previous == nil {
+		result, err = client.ExecContext(ctx, `INSERT INTO settings(key,value,updated_at) VALUES ($1,$2,NOW())
+			ON CONFLICT(key) DO NOTHING`, service.SettingKeyContentModerationConfig, value)
+	} else {
+		result, err = client.ExecContext(ctx, `UPDATE settings SET value=$2, updated_at=NOW()
+			WHERE key=$1 AND value=$3`, service.SettingKeyContentModerationConfig, value, *previous)
+	}
+	if err != nil {
 		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return service.ErrContentModerationConfigChanged
 	}
 	if tx != nil {
 		return tx.Commit()

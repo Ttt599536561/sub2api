@@ -1076,7 +1076,7 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 
 	// 检查账号是否需要清理粘性会话
 	// Check if sticky session should be cleared
-	if shouldClearStickySession(account, requestedModel) {
+	if shouldClearOpenAIStickySession(ctx, account, requestedModel) {
 		_ = s.deleteStickySessionAccountIfBound(ctx, groupID, sessionHash, accountID)
 		return nil
 	}
@@ -1313,7 +1313,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			if err == nil && account != nil && !compositePoolPlatformDenied(ctx, account.Platform) {
 				// composite pool denied 平台：sticky 账号暂时排除——不 delete、
 				// 不计 spillover，直接落 Layer 2。
-				clearSticky := shouldClearStickySession(account, requestedModel)
+				clearSticky := shouldClearOpenAIStickySession(ctx, account, requestedModel)
 				if clearSticky {
 					_ = s.deleteStickySessionAccountIfBound(ctx, groupID, sessionHash, accountID)
 				}

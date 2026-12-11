@@ -329,24 +329,7 @@ func respondCompositePoolAttemptPolicyFailure(c *gin.Context, failure compositeP
 // 上游 base）；其余纯 OpenAI 族账号（openai/grok/国产供应商/OpenCode Go，无
 // Anthropic 协议能力）由委派链完成协议转换。仅池激活时调用。
 func compositePoolAccountDelegatesToOpenAI(account *service.Account) bool {
-	if account == nil {
-		return false
-	}
-	switch account.Platform {
-	case service.PlatformAnthropic, service.PlatformGemini, service.PlatformAntigravity:
-		return false
-	}
-	if account.RequiresOpenAIProtocolChain() {
-		// 按模型分流的聚合平台与无 Anthropic 原生端点的供应商：只有 OpenAI 网关链
-		// 能按模型选协议或完成协议转换。
-		return true
-	}
-	if account.IsAnthropicProtocol() || account.IsAdaptiveAPIProtocol() {
-		// 多协议账号走既有 generic Forward（servable 门已保证 Anthropic 协议
-		// base 非空）；不应停留在 Chat Completions 协议上被误委派。
-		return false
-	}
-	return true
+	return account.CompositePoolDelegatesToOpenAI(service.CompositeRouteEndpointMessages)
 }
 
 // compositePoolAccountDelegatesResponsesToOpenAI 报告池请求选中的账号在入站
@@ -357,10 +340,7 @@ func compositePoolAccountDelegatesToOpenAI(account *service.Account) bool {
 // gemini / antigravity / anthropic-协议 / 无原生 Responses 的 adaptive 账号走
 // 既有 generic Responses→Anthropic 转换。仅池激活时调用。
 func compositePoolAccountDelegatesResponsesToOpenAI(account *service.Account) bool {
-	if account == nil {
-		return false
-	}
-	return compositePoolAccountDelegatesToOpenAI(account) || account.UsesNativeCNResponses()
+	return account.CompositePoolDelegatesToOpenAI(service.CompositeRouteEndpointResponses)
 }
 
 // compositePoolAccountDelegatesChatCompletionsToOpenAI 报告池请求选中的账号在入站
@@ -370,10 +350,7 @@ func compositePoolAccountDelegatesResponsesToOpenAI(account *service.Account) bo
 // adaptive 分支，与其在纯 OpenAI 族池中的行为一致）；anthropic-协议 / gemini /
 // antigravity 走既有 generic CC→Anthropic 转换。仅池激活时调用。
 func compositePoolAccountDelegatesChatCompletionsToOpenAI(account *service.Account) bool {
-	if account == nil {
-		return false
-	}
-	return account.IsOpenAICompatible() && !account.IsAnthropicProtocol()
+	return account.CompositePoolDelegatesToOpenAI(service.CompositeRouteEndpointChatCompletions)
 }
 
 // adaptOpenAIForwardResultToForwardResult 把委派链（OpenAIGatewayService 转发方法）

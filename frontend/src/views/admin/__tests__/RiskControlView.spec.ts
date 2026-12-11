@@ -642,16 +642,31 @@ describe('admin RiskControlView', () => {
     })
 
     await wrapper.get('[data-test="excluded-account-option-202"]').trigger('click')
+    updateConfig.mockRejectedValueOnce({ status: 409, reason: 'CONTENT_MODERATION_CONFIG_CHANGED' })
+    await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
+    await flushPromises()
+    expect(showSuccess).not.toHaveBeenCalled()
+    expect(showError).toHaveBeenCalledWith('admin.riskControl.saveFailed')
+    const legacy = { ...baseConfig(), all_groups: false, group_ids: [1, 2] } as Partial<ContentModerationConfig>
+    delete legacy.excluded_accounts
+    delete legacy.excluded_account_ids
+    updateConfig.mockResolvedValueOnce(legacy)
+    await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
+    await flushPromises()
+    expect(showSuccess).not.toHaveBeenCalled()
+    expect(showError).toHaveBeenCalledWith('admin.riskControl.exclusionsNotConfirmed')
+    expect(wrapper.find('[data-test="excluded-accounts-section"]').exists()).toBe(true)
     await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
     await flushPromises()
 
-    expect(updateConfig).toHaveBeenCalledWith(
+    expect(updateConfig).toHaveBeenLastCalledWith(
       expect.objectContaining({
         all_groups: false,
         group_ids: [1, 2],
         excluded_account_ids: [101, 202],
       })
     )
+    expect(showSuccess).toHaveBeenCalledWith('admin.riskControl.saved')
     wrapper.unmount()
   })
 })

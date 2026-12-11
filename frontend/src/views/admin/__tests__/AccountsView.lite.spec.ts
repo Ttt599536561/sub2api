@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
+import axios from 'axios'
+import { apiClient } from '@/api/client'
+import { update as updateAccountRequest } from '@/api/admin/accounts'
 
 import AccountsView from '../AccountsView.vue'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
@@ -312,6 +315,35 @@ describe('admin AccountsView lite account list', () => {
     expect(updateAccount).not.toHaveBeenCalled()
   })
 
+  it('does not resend a group update after leaving the page during token refresh', async () => {
+    const account = { ...listRow, type: 'apikey' }
+    listAccounts.mockResolvedValue({ items: [account], total: 1, page: 1, page_size: 20, pages: 1 })
+    previewUpstreamGroup.mockResolvedValueOnce({ name: 'New group' })
+    updateAccount.mockReset().mockImplementation(updateAccountRequest)
+    localStorage.setItem('auth_token', 'expired')
+    localStorage.setItem('refresh_token', 'refresh')
+    const previousAdapter = apiClient.defaults.adapter
+    const adapter = vi.fn().mockImplementationOnce(config => Promise.reject({ config, response: { status: 401 } }))
+      .mockResolvedValue({ status: 200, data: { code: 0, data: account }, headers: {}, config: {} })
+    apiClient.defaults.adapter = adapter
+    let finishRefresh!: (response: unknown) => void
+    const refresh = vi.spyOn(axios, 'post').mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve }))
+    try {
+      const wrapper = mountView()
+      await flushPromises()
+      await wrapper.get('button[aria-label="admin.accounts.upstreamBilling.saveGroup"]').trigger('click')
+      await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce())
+      wrapper.unmount()
+      finishRefresh({ data: { code: 0, data: { access_token: 'new', refresh_token: 'next', expires_in: 3600 } } })
+      await flushPromises()
+      expect(localStorage.getItem('auth_token')).toBe('new')
+      expect(adapter).toHaveBeenCalledTimes(1)
+    } finally {
+      refresh.mockRestore()
+      apiClient.defaults.adapter = previousAdapter
+    }
+  })
+
   it('syncs the selected row without clearing notes missing from the upstream', async () => {
     const account = { ...listRow, type: 'apikey', notes: 'local notes' }
     listAccounts.mockResolvedValue({ items: [account], total: 1, page: 1, page_size: 20, pages: 1 })
@@ -325,11 +357,14 @@ describe('admin AccountsView lite account list', () => {
     expect(updateAccount).not.toHaveBeenCalled()
     await sync.trigger('click')
     await flushPromises()
-    const owner = { authIdentity: { userID: null, sessionID: null } }
-    expect(previewUpstreamGroup).toHaveBeenLastCalledWith({ account_id: account.id }, undefined, owner)
+    const signal = previewUpstreamGroup.mock.lastCall?.[1]
+    expect(signal).toBeInstanceOf(AbortSignal)
+    const owner = { authIdentity: { userID: null, sessionID: null }, signal }
+    expect(previewUpstreamGroup).toHaveBeenLastCalledWith({ account_id: account.id }, signal, owner)
     expect(updateAccount).toHaveBeenCalledWith(account.id, { name: 'New group' }, owner)
     expect(wrapper.find('[data-account-name="New group"]').exists()).toBe(true)
     wrapper.unmount()
+    expect(signal.aborted).toBe(true)
   })
 
   it.each([

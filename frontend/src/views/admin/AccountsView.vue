@@ -673,6 +673,7 @@ const menu = reactive<{show:boolean, acc:Account|null, anchorRect:DOMRect|null}>
 const exportingData = ref(false)
 const probingUpstreamBilling = reactive(new Set<number>())
 const syncingUpstreamGroup = reactive(new Set<number>())
+const upstreamGroupSyncController = new AbortController()
 const upstreamBillingProbeGloballyEnabled = ref<boolean | undefined>(undefined)
 const upstreamBillingNow = ref(Date.now())
 const upstreamBillingRateETag = ref<string | null>(null)
@@ -2416,14 +2417,14 @@ const handleAccountUpdated = (updatedAccount: Account) => {
 }
 const syncUpstreamGroup = async (account: AccountListItem) => {
   if (syncingUpstreamGroup.has(account.id)) return
-  const owner = ownedAuthRequestConfig()
+  const owner = { ...ownedAuthRequestConfig(), signal: upstreamGroupSyncController.signal }
   const isCurrent = () => {
     const current = ownedAuthRequestConfig().authIdentity
     return !disposed && current.sessionID === owner.authIdentity.sessionID && current.userID === owner.authIdentity.userID
   }
   syncingUpstreamGroup.add(account.id)
   try {
-    const fields = await adminAPI.accounts.previewUpstreamGroup({ account_id: account.id }, undefined, owner)
+    const fields = await adminAPI.accounts.previewUpstreamGroup({ account_id: account.id }, owner.signal, owner)
     if (!isCurrent()) return
     if (!fields.name && !fields.notes) {
       appStore.showInfo(t('admin.accounts.upstreamBilling.groupUnavailable'))
@@ -2758,6 +2759,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   disposed = true
+  upstreamGroupSyncController.abort()
   cancelCacheRateRequest()
   upstreamBillingRateAbortController?.abort()
   if (usageBatchFlushTimer !== null) {

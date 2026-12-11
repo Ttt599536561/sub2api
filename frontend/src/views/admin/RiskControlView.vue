@@ -1991,6 +1991,12 @@ async function saveConfig() {
     }
     payload.engine_configs = Object.fromEntries(Object.entries(engineDrafts.value).map(([engine, draft]) => [engine, engineDraftPayload(draft)]))
     const updated = await adminAPI.riskControl.updateConfig(payload)
+    if (payload.excluded_account_ids && !Array.isArray(updated.excluded_accounts)) {
+      // The legacy replica accepted the other fields. Keep only the exclusion draft for retry.
+      applyConfig({ ...updated, excluded_accounts: configForm.excluded_accounts })
+      appStore.showError(t('admin.riskControl.exclusionsNotConfirmed'))
+      return
+    }
     applyConfig(updated)
     settingsOpen.value = false
     appStore.showSuccess(t('admin.riskControl.saved'))

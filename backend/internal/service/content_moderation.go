@@ -153,7 +153,7 @@ type ContentModerationConfig struct {
 	SampleRate           int                          `json:"sample_rate"`
 	AllGroups            bool                         `json:"all_groups"`
 	GroupIDs             []int64                      `json:"group_ids"`
-	ExcludedAccountIDs   []int64                      `json:"excluded_account_ids,omitempty"`
+	ExcludedAccountIDs   []int64                      `json:"excluded_account_ids"`
 	RecordNonHits        bool                         `json:"record_non_hits"`
 	Thresholds           map[string]float64           `json:"thresholds"`
 	WorkerCount          int                          `json:"worker_count"`
@@ -691,8 +691,10 @@ func (s *ContentModerationService) GetConfig(ctx context.Context) (*ContentModer
 	return s.engineConfigViewWithContext(ctx, cfg)
 }
 
+var ErrContentModerationConfigChanged = infraerrors.Conflict("CONTENT_MODERATION_CONFIG_CHANGED", "风控配置已被其他操作更新，请刷新后重试")
+
 func (s *ContentModerationService) UpdateConfig(ctx context.Context, input UpdateContentModerationConfigInput) (*ContentModerationConfigView, error) {
-	cfg, err := s.loadConfig(ctx)
+	cfg, previous, err := s.loadConfigWithPreviousValue(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -791,9 +793,9 @@ func (s *ContentModerationService) UpdateConfig(ctx context.Context, input Updat
 	}
 	var saveErr error
 	if writer, ok := s.settingRepo.(interface {
-		SetContentModerationConfig(context.Context, string, []int64) error
+		SetContentModerationConfig(context.Context, string, []int64, *string) error
 	}); ok {
-		saveErr = writer.SetContentModerationConfig(ctx, string(raw), cfg.GroupIDs)
+		saveErr = writer.SetContentModerationConfig(ctx, string(raw), cfg.GroupIDs, previous)
 		if errors.Is(saveErr, ErrGroupNotFound) {
 			return nil, infraerrors.BadRequest("INVALID_CONTENT_MODERATION_GROUP", "审计分组不存在")
 		}
@@ -1784,14 +1786,21 @@ func (s *ContentModerationService) runCleanupOnce() {
 }
 
 func (s *ContentModerationService) loadConfig(ctx context.Context) (*ContentModerationConfig, error) {
+	cfg, _, err := s.loadConfigWithPreviousValue(ctx)
+	return cfg, err
+}
+
+func (s *ContentModerationService) loadConfigWithPreviousValue(ctx context.Context) (*ContentModerationConfig, *string, error) {
 	raw, err := s.settingRepo.GetValue(ctx, SettingKeyContentModerationConfig)
-	if err != nil {
-		if errors.Is(err, ErrSettingNotFound) {
-			return parseContentModerationConfig("")
-		}
-		return nil, fmt.Errorf("get content moderation config: %w", err)
+	if errors.Is(err, ErrSettingNotFound) {
+		cfg, err := parseContentModerationConfig("")
+		return cfg, nil, err
 	}
-	return parseContentModerationConfig(raw)
+	if err != nil {
+		return nil, nil, fmt.Errorf("get content moderation config: %w", err)
+	}
+	cfg, err := parseContentModerationConfig(raw)
+	return cfg, &raw, err
 }
 
 func parseContentModerationConfig(raw string) (*ContentModerationConfig, error) {

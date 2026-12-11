@@ -11,6 +11,12 @@ This directory contains files for deploying Sub2API on Linux servers and Apple-s
 
 下文保留上游通用安装说明，含官方仓库下载和初始化命令。现有二开实例升级须按上述发布记录核对目标镜像，保留原 Compose、数据及密钥；不要把通用安装、官方在线更新或 `latest` 当作本仓库二开升级入口。
 
+### 0.2.28-r3 风控账号排除名单
+
+已有排除名单的多副本实例在升级期间先暂停风控配置修改。让首个 r3 副本执行迁移 280，确认 `schema_migrations` 已登记 `280_protect_moderation_account_exclusions.sql`；再将后台风控配置的读写流量切到 r3，或等旧副本全部下线后恢复编辑。迁移仅安装在 `settings` 表上的更新触发器，安装时需要短暂的表锁。
+
+迁移生效后，旧副本若试图整份覆盖含有账号排除名单的配置，数据库会拒绝这次保存，名单和其他设置均保持原值。若原名单为空，旧副本仍能保存其识别的其他设置；r3 页面会提示重新保存旧副本无法确认的名单。清空现有名单须通过 r3 提交。若回退到旧版，保留触发器，并等待重新升级后再改动名单。运行旧版网关的副本仍按该版本自身的审计规则处理请求。
+
 ## Deployment Methods
 
 | Method | Best For | Setup Wizard |

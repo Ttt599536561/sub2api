@@ -13,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 )
@@ -1116,8 +1117,13 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 		return convertUsage(agUsage)
 	}
 
+	// Once downstream is terminal, heartbeats cannot extend the accounting window.
+	var trailerDeadline <-chan time.Time
 	for {
 		select {
+		case <-trailerDeadline:
+			_ = resp.Body.Close()
+			return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, nil
 		case ev, ok := <-events:
 			if ok {
 				queueBudget.release(len(ev.line))
@@ -1166,6 +1172,14 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 				// Closing it also releases the scanner's pending read.
 				_ = resp.Body.Close()
 				return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, nil
+			}
+
+			if trailerDeadline == nil && processor.MessageStopSent() {
+				timeout := streamInterval
+				if timeout <= 0 {
+					timeout = pkghttputil.DefaultUpstreamDrainTimeout
+				}
+				trailerDeadline = time.After(timeout)
 			}
 
 		case <-intervalCh:

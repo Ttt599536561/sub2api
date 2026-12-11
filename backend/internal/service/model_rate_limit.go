@@ -158,9 +158,15 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 		return nil
 	}
 
-	modelKey := a.GetMappedModel(requestedModel)
-	if a.Platform == PlatformAntigravity {
+	var modelKey string
+	if input, pool := openAIWSPoolChannelInput(ctx, a, requestedModel); pool {
+		// This is already the wire name, including WS passthrough semantics.
+		// Applying the account's mapping again can pick an unrelated cooldown.
+		modelKey = canonicalOpenAIAccountSchedulingModelWithContext(ctx, a, input, false)
+	} else if a.Platform == PlatformAntigravity {
 		modelKey = resolveFinalAntigravityModelKey(ctx, a, requestedModel)
+	} else {
+		modelKey = a.GetMappedModel(requestedModel)
 	}
 	modelKey = strings.TrimSpace(modelKey)
 	if modelKey == "" {
