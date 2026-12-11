@@ -27,7 +27,8 @@ func TestHTTPUpstreamTimingIsOptInAndPreservesReuse(t *testing.T) {
 	}))
 	defer srv.Close()
 	cfg := &config.Config{}
-	client := NewHTTPUpstream(cfg).(*httpUpstreamService)
+	client, ok := NewHTTPUpstream(cfg).(*httpUpstreamService)
+	require.True(t, ok)
 	req, err := http.NewRequestWithContext(t.Context(), "GET", srv.URL, nil)
 	require.NoError(t, err)
 	original, trace := client.traceUpstream(req)
@@ -71,9 +72,9 @@ func TestHTTPUpstreamTimingIsOptInAndPreservesReuse(t *testing.T) {
 		require.Equal(t, float64(37), event["account_id"])
 		require.Equal(t, i == 1, event["reused"])
 		require.Equal(t, float64(1), event["conn_attempts"])
-		require.GreaterOrEqual(t, event["acquire_ms"].(float64), 0.0)
-		require.Greater(t, event["wait_first_byte_ms"].(float64), 0.0)
-		require.GreaterOrEqual(t, event["ttfb_ms"].(float64), event["wait_first_byte_ms"].(float64))
+		require.GreaterOrEqual(t, event["acquire_ms"], 0.0)
+		require.Greater(t, event["wait_first_byte_ms"], 0.0)
+		require.GreaterOrEqual(t, event["ttfb_ms"], event["wait_first_byte_ms"])
 	}
 }
 

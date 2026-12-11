@@ -961,7 +961,7 @@ func TestPassthroughFirstNonCreateFrameKeepsCacheKey(t *testing.T) {
 			})
 			defer server.Close()
 			client := dialPassthroughLifecycleClientWithPayload(t, server, tc.frame)
-			defer client.CloseNow()
+			defer func() { _ = client.CloseNow() }()
 			wire := requirePassthroughUpstreamWrite(t, upstream, 3*time.Second)
 			key := gjson.GetBytes(wire, "prompt_cache_key")
 			require.Equal(t, tc.want, key.Str)

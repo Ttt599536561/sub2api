@@ -140,7 +140,7 @@ func (r *apiKeyRepository) GetAPIKeyFastPolicy(ctx context.Context, keyID int64)
 	if err != nil {
 		return p, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
 			return p, err

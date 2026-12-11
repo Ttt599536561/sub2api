@@ -361,16 +361,6 @@ func TestChannelMonitorV2ProbeSenderRejectsUnknownPlatform(t *testing.T) {
 	require.Error(t, err)
 }
 
-// Select the fixture account while exercising the real gateway's wire codec.
-type measurementTestGateway struct {
-	*OpenAIGatewayService
-	account *Account
-}
-
-func (g measurementTestGateway) selectMonitorProbeAccount(context.Context, *int64, string, string, map[int64]struct{}) (*Account, error) {
-	return g.account, nil
-}
-
 type monitorProbeOpenAIGatewayStub struct {
 	account   *Account
 	accountID int64

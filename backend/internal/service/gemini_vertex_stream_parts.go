@@ -59,29 +59,29 @@ func (a *vertexToolFragments) append(chunk string) {
 	// string) or a replay. Retain the latter interpretation as a fallback.
 	if a.replay == nil && len(chunk) < len(prefix) && strings.HasPrefix(prefix, chunk) {
 		a.replay = &strings.Builder{}
-		a.replay.WriteString(prefix)
+		_, _ = a.replay.WriteString(prefix)
 	}
 	replayExtended := false
 	if a.replay != nil {
 		seen := a.replay.String()
 		if strings.HasPrefix(chunk, seen) {
-			a.replay.WriteString(chunk[len(seen):])
+			_, _ = a.replay.WriteString(chunk[len(seen):])
 			replayExtended = true
 		} else if !strings.HasPrefix(seen, chunk) {
-			a.replay.WriteString(chunk)
+			_, _ = a.replay.WriteString(chunk)
 		}
 	}
 	if !a.rawInvalid {
-		a.raw.WriteString(chunk)
+		_, _ = a.raw.WriteString(chunk)
 	}
 	if overlap {
 		if a.snapshot == nil {
 			a.snapshot = &strings.Builder{}
 		}
 		a.snapshot.Reset()
-		a.snapshot.WriteString(chunk)
+		_, _ = a.snapshot.WriteString(chunk)
 	} else if a.snapshot != nil {
-		a.snapshot.WriteString(chunk)
+		_, _ = a.snapshot.WriteString(chunk)
 	}
 	if replayExtended && (overlap || a.snapshot == nil || invalidVertexToolPrefix(a.snapshot.String())) {
 		a.snapshot = a.replay

@@ -139,7 +139,12 @@ func (c *concurrencyCache) refreshRequestSlots() {
 			return
 		}
 		for i, result := range results {
-			if renewed, err := result.(*redis.Cmd).Int(); err == nil && renewed == 0 {
+			cmd, ok := result.(*redis.Cmd)
+			if !ok {
+				logger.LegacyPrintf("repository.concurrency", "Warning: unexpected slot renewal result %T", result)
+				continue
+			}
+			if renewed, err := cmd.Int(); err == nil && renewed == 0 {
 				c.restoreActiveRequestSlot(ctx, slots[i])
 			}
 		}

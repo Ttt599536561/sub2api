@@ -18,7 +18,9 @@ func newSlotTestCache(t *testing.T) (*concurrencyCache, *miniredis.Miniredis) {
 	server.SetTime(time.Unix(1700000000, 0))
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
-	return NewConcurrencyCache(client, 30, 120).(*concurrencyCache), server
+	cache, ok := NewConcurrencyCache(client, 30, 120).(*concurrencyCache)
+	require.True(t, ok)
+	return cache, server
 }
 
 func TestConcurrencyStartupPreservesOtherReplica(t *testing.T) {

@@ -39,7 +39,7 @@ func TestResponsesPromptCachePolicyWebSocketTurns(t *testing.T) {
 				if err != nil {
 					return
 				}
-				defer ws.CloseNow()
+				defer func() { _ = ws.CloseNow() }()
 				for turn := 1; ; turn++ {
 					_, body, err := ws.Read(ctx)
 					if err != nil {
@@ -75,7 +75,7 @@ func TestResponsesPromptCachePolicyWebSocketTurns(t *testing.T) {
 			keyed := `{"type":"response.create","model":"gpt-5.1","input":"hello","prompt_cache_key":"client-key"}`
 			derived := `{"type":"response.create","input":"continue"}`
 			client := dialPassthroughLifecycleClientWithPayload(t, server, keyed)
-			defer client.CloseNow()
+			defer func() { _ = client.CloseNow() }()
 			receive := func() gjson.Result {
 				t.Helper()
 				var body []byte
