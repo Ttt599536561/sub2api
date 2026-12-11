@@ -3,6 +3,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
 
 import UsageView from '../UsageView.vue'
+import Pagination from '@/components/common/Pagination.vue'
+import UsageTable from '@/components/admin/usage/UsageTable.vue'
 
 const { list, exportList, getStats, getSnapshotV2, getById, getModelStats, listErrorLogs, routeQuery, aoaToSheet, sheetAddAoa, saveAs, xlsxWrite } = vi.hoisted(() => {
   vi.stubGlobal('localStorage', {
@@ -107,7 +109,8 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => messages[key] ?? key,
+      t: (key: string, params?: { percent: string }) =>
+        key === 'usage.cacheShare' ? `缓存率 ${params?.percent}%` : messages[key] ?? key,
     }),
   }
 })
@@ -120,6 +123,7 @@ vi.mock('vue-router', () => ({
 
 const AppLayoutStub = { template: '<div><slot /></div>' }
 const UsageFiltersStub = defineComponent({
+  props: ['modelValue'],
   setup(_, { expose }) {
     const userKeyword = ref('')
     let userSearchRevision = 0
@@ -168,7 +172,7 @@ const GroupDistributionChartStub = {
 
 const mountRouteFilteredUsageView = () => mount(UsageView, {
   global: { stubs: {
-    AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
+    AppLayout: AppLayoutStub, UsageFilters: UsageFiltersStub,
     UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
     UserBalanceHistoryModal: true, Pagination: true, Select: true,
     DateRangePicker: true, Icon: true, TokenUsageTrend: true,
@@ -200,6 +204,65 @@ describe('admin UsageView route filters', () => {
   afterEach(() => {
     Object.keys(routeQuery).forEach((key) => delete routeQuery[key])
     vi.useRealTimers()
+  })
+
+  it('keeps the all-user rate across pages and only shows the latest filtered totals', async () => {
+    list.mockResolvedValue({ items: [], total: 100, pages: 2 })
+    getStats.mockResolvedValueOnce({ total_cache_read_tokens: 90, total_cache_rate_input_tokens: 1000 })
+    const wrapper = mountRouteFilteredUsageView()
+    await flushPromises()
+    const badge = () => wrapper.find('[data-testid="usage-cache-share"]')
+    expect(badge().text()).toBe('缓存率 9.00%')
+    wrapper.getComponent(Pagination).vm.$emit('update:page', 2)
+    await flushPromises()
+    wrapper.getComponent(Pagination).vm.$emit('update:pageSize', 50)
+    await flushPromises()
+    expect(list).toHaveBeenCalledTimes(3)
+    expect(getStats).toHaveBeenCalledTimes(1)
+    expect(badge().text()).toBe('缓存率 9.00%')
+
+    let resolveOld!: (value: unknown) => void
+    getStats.mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve }))
+    const filters = wrapper.getComponent(UsageFiltersStub)
+    const selectUser = (user_id: number) => {
+      filters.vm.$emit('update:modelValue', { ...filters.props('modelValue'), user_id })
+      filters.vm.$emit('change')
+      return flushPromises()
+    }
+    await selectUser(1)
+    expect(badge().exists()).toBe(false)
+    getStats.mockResolvedValueOnce({ total_cache_read_tokens: 90, total_cache_rate_input_tokens: 100 })
+    await selectUser(2)
+    expect(getStats).toHaveBeenLastCalledWith(expect.objectContaining({ user_id: 2 }))
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ user_id: 2, page: 1 }), expect.anything())
+    resolveOld({ total_cache_read_tokens: 0, total_cache_rate_input_tokens: 900 })
+    await flushPromises()
+    expect(badge().text()).toBe('缓存率 90.00%')
+
+    getStats.mockRejectedValueOnce(new Error('timeout'))
+    await selectUser(3)
+    expect(badge().exists()).toBe(false)
+    expect(wrapper.text()).toContain('usage.statsUnavailable')
+    wrapper.unmount()
+  })
+
+  it('does not pair the new summary with a previous user’s rows if the list fails', async () => {
+    const oldRow = { input_tokens: 20, cache_read_tokens: 80, cache_creation_tokens: 0 }
+    list.mockResolvedValueOnce({ items: [oldRow], total: 1 })
+    const wrapper = mountRouteFilteredUsageView()
+    await flushPromises()
+    const rows = () => wrapper.getComponent(UsageTable).props('data')
+    expect(rows()).toEqual([oldRow])
+
+    list.mockRejectedValueOnce(new Error('timeout'))
+    getStats.mockResolvedValueOnce({ total_cache_read_tokens: 0, total_cache_rate_input_tokens: 100 })
+    const filters = wrapper.getComponent(UsageFiltersStub)
+    filters.vm.$emit('update:modelValue', { ...filters.props('modelValue'), user_id: 7 })
+    filters.vm.$emit('change')
+    await flushPromises()
+    expect(rows()).toEqual([])
+    expect(wrapper.get('[data-testid="usage-cache-share"]').text()).toBe('缓存率 0.00%')
+    wrapper.unmount()
   })
 
   it('shows the routed user while applying user_id to usage requests', async () => {

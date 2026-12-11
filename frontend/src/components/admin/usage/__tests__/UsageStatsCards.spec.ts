@@ -14,7 +14,7 @@ const messages: Record<string, string> = {
   'usage.cacheCreationTokensLabel': 'Cache Creation',
   'usage.cacheReadTokensLabel': 'Cache Read',
   'usage.totalCost': 'Total Cost',
-  'usage.accountCost': 'Cost',
+  'usage.accountCost': 'Account cost',
   'usage.standardCost': 'Standard',
   'usage.avgDuration': 'Avg Duration',
 }
@@ -44,7 +44,7 @@ const stats = {
 }
 
 describe('UsageStatsCards', () => {
-  it('uses filtered input totals for the user card and keeps the admin card unchanged', async () => {
+  it('uses filtered input totals for both views and respects account cost visibility', async () => {
     const totals = (read: number, input: number, created = 0, denominator = input + read + created) => ({
       ...stats,
       total_input_tokens: input,
@@ -59,15 +59,19 @@ describe('UsageStatsCards', () => {
       global: { stubs: { Icon: true, Teleport: true } },
     })
     const badge = () => wrapper.get('[data-testid=usage-cache-share]')
-    expect(wrapper.find('[data-testid=usage-cache-share]').exists()).toBe(false)
-    await wrapper.setProps({ showCacheShare: true })
     expect(badge().text()).toBe('缓存率 9.00%')
+    expect(wrapper.text()).toContain('Account cost $0.0010')
     await wrapper.setProps({ stats: totals(90, 10) })
     expect(badge().text()).toBe('缓存率 90.00%')
     // 50 historical writes are only present in the corrected denominator.
     await wrapper.setProps({ stats: totals(200, 100, 50, 400) })
     expect(badge().text()).toBe('缓存率 50.00%')
     expect(wrapper.text()).toContain('Cache: 250')
+    await wrapper.setProps({ stats: totals(200, 100, 50, 0) })
+    expect(badge().text()).toBe('—')
+    await wrapper.setProps({ showAccountCost: false, stats: totals(200, 100, 50, 400) })
+    expect(wrapper.text()).not.toContain('Account cost $0.0010')
+    expect(badge().text()).toBe('缓存率 50.00%')
     await wrapper.setProps({ stats: totals(2675, 97325) })
     expect(badge().text()).toBe('缓存率 2.68%')
     await wrapper.setProps({ stats: totals(1, 99999) })

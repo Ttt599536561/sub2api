@@ -1,8 +1,5 @@
 <template>
-  <div
-    class="grid gap-4"
-    :class="showCacheShare ? 'user-stats grid-cols-1 min-[375px]:grid-cols-2 xl:grid-cols-4' : 'grid-cols-2 lg:grid-cols-4'"
-  >
+  <div class="usage-stats grid grid-cols-1 gap-4 min-[375px]:grid-cols-2 xl:grid-cols-4">
     <div class="card p-4 flex items-center gap-3">
       <div class="rounded-lg bg-blue-100 p-2 dark:bg-blue-900/30 text-blue-600">
         <Icon name="document" size="md" />
@@ -56,7 +53,7 @@
               </span>
             </span>
           </HelpTooltip>
-          <UsageCacheShare v-if="showCacheShare" :stats="stats" />
+          <UsageCacheShare :stats="stats" />
         </p>
       </div>
     </div>
@@ -101,7 +98,6 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 
 const props = withDefaults(defineProps<{
   stats: (AdminUsageStatsResponse | UsageStatsResponse) | null
-  showCacheShare?: boolean
   showAccountCost?: boolean
   strikeStandardCost?: boolean
 }>(), {
@@ -135,10 +131,10 @@ const cacheDetailLabel = () => t('usage.cacheBreakdown')
 <style scoped>
 /* Keep the complete English cache rate on the card at narrow widths. */
 @media (min-width: 375px) and (max-width: 499px) {
-  .user-stats > .card {
+  .usage-stats > .card {
     padding-inline: 0.625rem;
   }
-  .user-stats > .card > .rounded-lg {
+  .usage-stats > .card > .rounded-lg {
     display: none;
   }
 }

@@ -1,7 +1,10 @@
 <template>
   <AppLayout>
     <div class="space-y-6">
-      <UsageStatsCards :stats="usageStats" />
+      <UsageStatsCards v-if="usageStats" :stats="usageStats" />
+      <p v-else class="card p-4 text-sm text-gray-500" role="status">
+        {{ endpointStatsLoading ? t('common.loading') : t('usage.statsUnavailable') }}
+      </p>
       <!-- Charts Section -->
       <div class="space-y-4">
         <div class="card p-4">
@@ -395,11 +398,21 @@ const loadLogs = async () => {
       buildUsageListParams(pagination.page, pagination.page_size, false),
       { signal: c.signal }
     )
-    if(!c.signal.aborted) { usageLogs.value = res.items; pagination.total = res.total }
-  } catch (error: any) { if(error?.name !== 'AbortError') console.error('Failed to load usage logs:', error) } finally { if(abortController === c) loading.value = false }
+    if (c.signal.aborted) return
+    usageLogs.value = res.items
+    pagination.total = res.total
+  } catch {
+    if (c.signal.aborted) return
+    usageLogs.value = []
+    pagination.total = 0
+    appStore.showError(t('usage.failedToLoad'))
+  } finally {
+    if (abortController === c) loading.value = false
+  }
 }
 const loadStats = async (force = false) => {
   const seq = ++statsReqSeq
+  usageStats.value = null
   endpointStatsLoading.value = true
   try {
     const requestType = filters.value.request_type

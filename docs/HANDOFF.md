@@ -2,13 +2,15 @@
 
 ## 当前代码和发布状态
 
-**当前本地版本（2026-12-12）**　`0.2.28-r12` 基于 `b87ae7c97`。用户已反馈部署 r11 后的区间显示，r12 改为同组同轮抽取一个值，卡片仅显示「平均TPS」和单值，保留实测与抽值的统计边界。沿用现有区间，无新增迁移，需配套更新前后端。仅本地验证，未推送、发布或部署 r12。[规则与验收](../tasks/prd-channel-monitor-v2-average-tps.md#本机验收记录)
+**当前本地版本（2026-12-12）**　`0.2.28-r13` 基于 r12 提交 `c1683e8fc`。管理员使用记录在「总 Token」卡片和逐笔 Token 栏显示缓存率，切换用户无需等待密钥列表。沿用 r12 统计接口，无新增迁移。仅本地验证，未推送、发布或部署 r13。[计算与验收](../tasks/prd-user-usage-cache-share.md#r13-管理员验收)
+
+**从 r11 升级**　需配套更新前后端。r12 将渠道监控空闲分组改为同组同轮抽取一个值，卡片显示「平均TPS」和单值，保留实测与抽值的统计边界。[规则与验收](../tasks/prd-channel-monitor-v2-average-tps.md#本机验收记录)
 
 **当前公开版本（2026-12-12）**　[0.2.28-r11 Linux 镜像与升级记录](../deploy/CUSTOM_IMAGE_0.2.28-r11.md) 已发布，固定发行源码 `a6192d11a`、发布配置 `ec0d86a83`。GitHub CI、安全扫描、双架构构建、启动验证和匿名拉取校验通过。业务源码 `9be81ddba` 已通过本地用户验收，验收实例已停止。此次未部署服务器，运行版本须按目标实例核实。
 
 **升级重点**　从 0.2.24-r11 升级包含 243 Ollama Cloud 及 273–282 共 11 个新增迁移。为 274 回填预留写锁时间，先暂停退款与查单、风控及配额写入，排空旧连接。后端及 worker 全部切换后更新前端，刷新旧页面并核对待确认退款。参见[升级顺序](../deploy/CUSTOM_IMAGE_0.2.28-r11.md#从-0224-r11-升级)。
 
-**功能与验收入口**　[分组 TPS](../tasks/prd-channel-monitor-v2-average-tps.md) · [Responses 缓存键](../tasks/prd-group-responses-prompt-cache-key.md) · [密钥付费 Fast](../tasks/prd-api-key-user-fast.md) · [用户缓存率](../tasks/prd-user-usage-cache-share.md) · [退款、并发与上游耗时](changes/2026-12-12-v0228-r10-audit.md)。
+**功能与验收入口**　[分组 TPS](../tasks/prd-channel-monitor-v2-average-tps.md) · [Responses 缓存键](../tasks/prd-group-responses-prompt-cache-key.md) · [密钥付费 Fast](../tasks/prd-api-key-user-fast.md) · [使用记录缓存率](../tasks/prd-user-usage-cache-share.md) · [退款、并发与上游耗时](changes/2026-12-12-v0228-r10-audit.md)。
 
 **0.2.28 修订记录**　[上游合并](changes/2026-12-11-upstream-v0228.md) · [r2](changes/2026-12-11-v0228-r2-review-fixes.md) · [r3](changes/2026-12-11-v0228-r3-review-fixes.md) · [r4](changes/2026-12-11-v0228-r4-review-fixes.md) · [r5](changes/2026-12-12-v0228-r5-audit-fixes.md) · [r6](changes/2026-12-12-v0228-r6-review-fixes.md) · [r7](changes/2026-12-12-group-responses-prompt-cache-key.md) · [r8](changes/2026-12-12-user-key-fast-and-cache-share.md) · [r9](changes/2026-12-12-v0228-r9-review-fixes.md) · [r10](changes/2026-12-12-v0228-r10-audit.md) · [r11](../tasks/prd-user-usage-cache-share.md#本地验收与升级)。
 

@@ -184,6 +184,37 @@ describe('UsageFilters — user search dropdown', () => {
     expect(wrapper.props('modelValue').user_id).toBe(1)
   })
 
+  it('refreshes usage immediately and ignores API keys returned for a previous user', async () => {
+    const previousKeys = deferred<Array<{ id: number; name: string; user_id: number }>>()
+    mockSearchUsers.mockResolvedValue([
+      { id: 1, email: 'first@test.com', deleted: false },
+      { id: 2, email: 'second@test.com', deleted: false },
+    ])
+    mockSearchApiKeys
+      .mockReturnValueOnce(previousKeys.promise)
+      .mockResolvedValueOnce([{ id: 22, name: 'current-key', user_id: 2 }])
+    const wrapper = mountFilters()
+    const [user, key] = wrapper.findAll('input[type="text"]')
+    await user.trigger('focus')
+    await user.setValue('test')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    const choose = (email: string) => wrapper.findAll('button').find(b => b.text().includes(email))!.trigger('click')
+    await choose('first@test.com')
+    expect(wrapper.emitted('change')).toHaveLength(1)
+    await user.trigger('focus')
+    await choose('second@test.com')
+    await flushPromises()
+    previousKeys.resolve([{ id: 11, name: 'previous-key', user_id: 1 }])
+    await flushPromises()
+    await key.trigger('focus')
+    expect(wrapper.props('modelValue').user_id).toBe(2)
+    expect(wrapper.emitted('change')).toHaveLength(2)
+    expect(wrapper.text()).toContain('current-key')
+    expect(wrapper.text()).not.toContain('previous-key')
+    wrapper.unmount()
+  })
+
   it('keeps results from the latest user search when responses arrive out of order', async () => {
     const firstSearch = deferred<Array<{ id: number; email: string; deleted: boolean }>>()
     const secondSearch = deferred<Array<{ id: number; email: string; deleted: boolean }>>()

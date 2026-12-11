@@ -363,35 +363,28 @@ const debounceUserSearch = () => {
   }, 300)
 }
 
-const debounceApiKeySearch = () => {
-  if (apiKeySearchTimeout) clearTimeout(apiKeySearchTimeout)
-  apiKeySearchTimeout = setTimeout(async () => {
-    try {
-      apiKeyResults.value = await adminAPI.usage.searchApiKeys(
-        filters.value.user_id,
-        apiKeyKeyword.value || ''
-      )
-    } catch {
-      apiKeyResults.value = []
-    }
-  }, 300)
+const loadApiKeys = async () => {
+  const userId = filters.value.user_id
+  const keyword = apiKeyKeyword.value
+  const results = await adminAPI.usage.searchApiKeys(userId, keyword).catch(() => [])
+  if (userId === filters.value.user_id && keyword === apiKeyKeyword.value) {
+    apiKeyResults.value = results
+  }
 }
 
-const selectUser = async (u: SimpleUser) => {
+const debounceApiKeySearch = () => {
+  if (apiKeySearchTimeout) clearTimeout(apiKeySearchTimeout)
+  apiKeySearchTimeout = setTimeout(loadApiKeys, 300)
+}
+
+const selectUser = (u: SimpleUser) => {
   clearPendingUserSearch()
   userKeyword.value = u.email
   showUserDropdown.value = false
   filters.value.user_id = u.id
   clearApiKey()
-
-  // Auto-load API keys for this user
-  try {
-    apiKeyResults.value = await adminAPI.usage.searchApiKeys(u.id, '')
-  } catch {
-    apiKeyResults.value = []
-  }
-
   emitChange()
+  void loadApiKeys()
 }
 
 const clearUser = () => {
@@ -412,6 +405,7 @@ const selectApiKey = (k: SimpleApiKey) => {
 }
 
 const clearApiKey = () => {
+  if (apiKeySearchTimeout) clearTimeout(apiKeySearchTimeout)
   apiKeyKeyword.value = ''
   apiKeyResults.value = []
   showApiKeyDropdown.value = false
@@ -534,6 +528,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   clearPendingUserSearch()
+  if (apiKeySearchTimeout) clearTimeout(apiKeySearchTimeout)
   document.removeEventListener('click', onDocumentClick)
 })
 

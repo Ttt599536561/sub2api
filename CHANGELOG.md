@@ -6,6 +6,8 @@
 
 ## 2026-12-12
 
+- **v0.2.28-r13 管理员使用记录补齐缓存率。** 「总 Token」卡片按筛选范围内全部请求的输入量加权，Token 栏逐笔显示缓存率。切换用户立即刷新，过期的密钥候选不覆盖当前选择。与用户端共用计算和历史创建量补算规则，计费和导出不变。前端专项 117 项、Go 专项 32 项及本机浏览器验收通过。从 r12 升级无需迁移。[计算与验收](tasks/prd-user-usage-cache-share.md#r13-管理员验收)
+
 - **v0.2.28-r12 本地修订。** 渠道监控 V2 的普通分组和已发布分组统一显示「平均TPS」。原来显示区间的空闲场景改为每组每轮抽取一个区间内的单值，同轮刷新保持稳定。保留原有实测和计费逻辑。无需新增迁移，前后端配套升级。[规则与验收](tasks/prd-channel-monitor-v2-average-tps.md#本机验收记录)
 
 - **v0.2.28-r11 Linux 镜像已发布。** 发行源码 `a6192d11a` 与[发布配置](.github/workflows/publish-custom-v0228-r11.yml) `ec0d86a83` 均通过 GitHub CI 和安全扫描。[GitHub Actions](https://github.com/Ttt599536561/sub2api/actions/runs/48889177739) 已完成 linux/amd64、linux/arm64 原生构建、启动验证和多架构清单发布，匿名拉取校验通过。从 0.2.24-r11 升级新增 11 个 SQL 迁移，服务器由用户自行升级。[发行记录与升级顺序](deploy/CUSTOM_IMAGE_0.2.28-r11.md)
