@@ -20,8 +20,8 @@ type moderationSettingsAfterRead struct {
 	afterRead func()
 }
 
-func (r *moderationSettingsAfterRead) GetValue(ctx context.Context, key string) (string, error) {
-	value, err := r.settingRepository.GetValue(ctx, key)
+func (r *moderationSettingsAfterRead) Get(ctx context.Context, key string) (*service.Setting, error) {
+	value, err := r.settingRepository.Get(ctx, key)
 	r.afterRead()
 	return value, err
 }
@@ -110,6 +110,29 @@ func TestModerationExclusionsSurviveLegacyConfigReplacement(t *testing.T) {
 			require.JSONEq(t, "[]", ids)
 		})
 	}
+	t.Run("browser revision and concurrent identical rewrite", func(t *testing.T) {
+		first, err := writer.GetConfig(ctx)
+		require.NoError(t, err)
+		sample := 37
+		saved, err := writer.UpdateConfig(ctx, service.UpdateContentModerationConfigInput{ExpectedRevision: first.Revision, SampleRate: &sample})
+		require.NoError(t, err)
+		require.NotEqual(t, first.Revision, saved.Revision)
+		actual, err := writer.GetConfig(ctx)
+		require.NoError(t, err)
+		require.Equal(t, saved.Revision, actual.Revision)
+		_, err = writer.UpdateConfig(ctx, service.UpdateContentModerationConfigInput{ExpectedRevision: first.Revision})
+		require.ErrorIs(t, err, service.ErrContentModerationConfigChanged)
+
+		// Advance only the row revision after the service read: value equality alone would pass.
+		interleaved := &moderationSettingsAfterRead{settings, func() {
+			_, err := db.ExecContext(ctx, "UPDATE settings SET updated_at=updated_at + interval '1 microsecond' WHERE key=$1", key)
+			require.NoError(t, err)
+		}}
+		racing := service.NewContentModerationService(interleaved, nil, nil, nil, nil, nil, nil, nil)
+		defer racing.Stop()
+		_, err = racing.UpdateConfig(ctx, service.UpdateContentModerationConfigInput{ExpectedRevision: saved.Revision})
+		require.ErrorIs(t, err, service.ErrContentModerationConfigChanged)
+	})
 	// Both a missing setting and an existing blank value are legitimate first saves.
 	_, err = db.ExecContext(ctx, "DELETE FROM settings WHERE key=$1", key)
 	require.NoError(t, err)

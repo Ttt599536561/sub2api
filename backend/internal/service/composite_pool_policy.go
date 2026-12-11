@@ -86,6 +86,13 @@ func checkCompositePoolChannelPricingRestriction(ctx context.Context, restricted
 // 并区分平台级限制（requested / channel_mapped / response）与逐账号限制（upstream）：
 // 后者仅代表当前账号映射后的上游模型受限，不得将同平台其它合法账号整平台屏蔽。
 func (s *OpenAIGatewayService) CompositePoolAttemptChannelRestriction(ctx context.Context, groupID *int64, account *Account, requestedModel string, requireCompact bool) (platformRestricted bool, accountRestricted bool) {
+	return s.CompositePoolAttemptChannelRestrictionForEndpoint(ctx, groupID, account, requestedModel, requireCompact, "", nil)
+}
+
+// CompositePoolAttemptChannelRestrictionForEndpoint applies the selected generic
+// forwarding protocol to an upstream whitelist. An empty endpoint retains the
+// OpenAI handler's transport-specific mapping.
+func (s *OpenAIGatewayService) CompositePoolAttemptChannelRestrictionForEndpoint(ctx context.Context, groupID *int64, account *Account, requestedModel string, requireCompact bool, genericEndpoint string, group *Group) (platformRestricted bool, accountRestricted bool) {
 	if s == nil || groupID == nil || account == nil || requestedModel == "" {
 		return false, false
 	}
@@ -99,6 +106,13 @@ func (s *OpenAIGatewayService) CompositePoolAttemptChannelRestriction(ctx contex
 				effectiveModel = mapping.MappedModel
 			}
 		}
+		fallback := ""
+		if genericEndpoint == CompositeRouteEndpointMessages {
+			fallback = group.MessagesDispatchModelForRoute(ctx, requestedModel)
+		}
+		if routes := delegatedCompositeTextModels(account, genericEndpoint, effectiveModel, fallback); len(routes) != 0 {
+			return false, s.channelService.compositeForwardModelsRestricted(ctx, *groupID, routes)
+		}
 		var upstreamModel string
 		if account.Platform == PlatformAntigravity {
 			upstreamModel = mapAntigravityModel(account, effectiveModel)
@@ -110,6 +124,17 @@ func (s *OpenAIGatewayService) CompositePoolAttemptChannelRestriction(ctx contex
 		}
 	}
 	return false, false
+}
+
+// For an adaptive catalog with multiple possible wire names, the forwarder can
+// choose its protocol after selection. Every possible wire name must be allowed.
+func (s *ChannelService) compositeForwardModelsRestricted(ctx context.Context, groupID int64, routes []compositeTextForwardModel) bool {
+	for _, route := range routes {
+		if route.wire != "" && s.IsModelRestricted(ctx, groupID, route.wire) {
+			return true
+		}
+	}
+	return false
 }
 
 // CompositePoolAttemptChannelRestricted 报告选中账号平台作用域下该模型是否被

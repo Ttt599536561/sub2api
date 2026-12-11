@@ -316,7 +316,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		isPoolAttempt := false
 		if isPoolRequest && compositePoolAttemptPolicyApplies(c, schedAPIKey) {
 			attemptPolicy = evaluateCompositePoolAttemptPolicyForBillingGroup(
-				c.Request.Context(), h.billingCacheService, h.openAIGatewayService, apiKey, schedAPIKey, subscription, account, reqModel, false)
+				c.Request.Context(), h.billingCacheService, h.openAIGatewayService, apiKey, schedAPIKey, subscription, account, reqModel, false, service.CompositeRouteEndpointChatCompletions)
 			isPoolAttempt = true
 			if attemptPolicy.Failure.denied() {
 				releaseCompositePoolSelection(selection)

@@ -178,6 +178,7 @@ type ContentModerationConfig struct {
 }
 
 type ContentModerationConfigView struct {
+	Revision                       string                                  `json:"revision,omitempty"`
 	Engine                         string                                  `json:"engine"`
 	EngineConfigs                  map[string]*ContentModerationConfigView `json:"engine_configs,omitempty"`
 	Enabled                        bool                                    `json:"enabled"`
@@ -276,12 +277,13 @@ type ContentModerationTestAuditResult struct {
 }
 
 type UpdateContentModerationConfigInput struct {
-	Engine        *string                                       `json:"engine"`
-	EngineConfigs map[string]UpdateContentModerationEngineInput `json:"engine_configs"`
-	Enabled       *bool                                         `json:"enabled"`
-	Mode          *string                                       `json:"mode"`
-	BaseURL       *string                                       `json:"base_url"`
-	Model         *string                                       `json:"model"`
+	ExpectedRevision string                                        `json:"-"`
+	Engine           *string                                       `json:"engine"`
+	EngineConfigs    map[string]UpdateContentModerationEngineInput `json:"engine_configs"`
+	Enabled          *bool                                         `json:"enabled"`
+	Mode             *string                                       `json:"mode"`
+	BaseURL          *string                                       `json:"base_url"`
+	Model            *string                                       `json:"model"`
 	// ProxyID nil 表示不修改；<=0 表示清除代理（恢复直连）；>0 表示指定代理。
 	ProxyID                        *int64                        `json:"proxy_id"`
 	APIKey                         *string                       `json:"api_key"`
@@ -684,19 +686,22 @@ func (s *ContentModerationService) sleepUnlessStopped(d time.Duration) {
 }
 
 func (s *ContentModerationService) GetConfig(ctx context.Context) (*ContentModerationConfigView, error) {
-	cfg, err := s.loadConfig(ctx)
+	cfg, stored, err := s.loadStoredConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return s.engineConfigViewWithContext(ctx, cfg)
+	return s.engineConfigViewWithContext(ctx, cfg, stored)
 }
 
 var ErrContentModerationConfigChanged = infraerrors.Conflict("CONTENT_MODERATION_CONFIG_CHANGED", "风控配置已被其他操作更新，请刷新后重试")
 
 func (s *ContentModerationService) UpdateConfig(ctx context.Context, input UpdateContentModerationConfigInput) (*ContentModerationConfigView, error) {
-	cfg, previous, err := s.loadConfigWithPreviousValue(ctx)
+	cfg, stored, err := s.loadStoredConfig(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if input.ExpectedRevision != "" && input.ExpectedRevision != moderationSettingRevision(stored) {
+		return nil, ErrContentModerationConfigChanged
 	}
 	if input.Engine != nil {
 		if !validModerationEngine(*input.Engine) {
@@ -791,24 +796,26 @@ func (s *ContentModerationService) UpdateConfig(ctx context.Context, input Updat
 	if err != nil {
 		return nil, fmt.Errorf("marshal content moderation config: %w", err)
 	}
-	var saveErr error
 	if writer, ok := s.settingRepo.(interface {
-		SetContentModerationConfig(context.Context, string, []int64, *string) error
+		SetContentModerationConfig(context.Context, string, []int64, *Setting) (*Setting, error)
 	}); ok {
-		saveErr = writer.SetContentModerationConfig(ctx, string(raw), cfg.GroupIDs, previous)
-		if errors.Is(saveErr, ErrGroupNotFound) {
+		stored, err = writer.SetContentModerationConfig(ctx, string(raw), cfg.GroupIDs, stored)
+		if errors.Is(err, ErrGroupNotFound) {
 			return nil, infraerrors.BadRequest("INVALID_CONTENT_MODERATION_GROUP", "审计分组不存在")
 		}
 	} else {
-		saveErr = s.settingRepo.Set(ctx, SettingKeyContentModerationConfig, string(raw))
+		err = s.settingRepo.Set(ctx, SettingKeyContentModerationConfig, string(raw))
+		if err == nil {
+			stored, err = s.settingRepo.Get(ctx, SettingKeyContentModerationConfig)
+		}
 	}
-	if err := saveErr; err != nil {
+	if err != nil {
 		return nil, fmt.Errorf("save content moderation config: %w", err)
 	}
 	s.replaceRuntimeConfig(cfg, raw)
 	// 代理选择可能已变化，丢弃已解析的代理 URL 缓存，下次调用即时生效。
 	s.moderationProxyCache.Store(nil)
-	return s.engineConfigViewWithContext(ctx, cfg)
+	return s.engineConfigViewWithContext(ctx, cfg, stored)
 }
 
 func (s *ContentModerationService) TestAPIKeys(ctx context.Context, input TestContentModerationAPIKeysInput) (*TestContentModerationAPIKeysResult, error) {
@@ -1786,12 +1793,21 @@ func (s *ContentModerationService) runCleanupOnce() {
 }
 
 func (s *ContentModerationService) loadConfig(ctx context.Context) (*ContentModerationConfig, error) {
-	cfg, _, err := s.loadConfigWithPreviousValue(ctx)
+	cfg, _, err := s.loadStoredConfig(ctx)
 	return cfg, err
 }
 
-func (s *ContentModerationService) loadConfigWithPreviousValue(ctx context.Context) (*ContentModerationConfig, *string, error) {
-	raw, err := s.settingRepo.GetValue(ctx, SettingKeyContentModerationConfig)
+// The revision contains only row metadata. Group deletion also updates this timestamp
+// when it removes a group from the moderation scope.
+func moderationSettingRevision(stored *Setting) string {
+	if stored == nil {
+		return "absent"
+	}
+	return fmt.Sprintf("%d.%d", stored.ID, stored.UpdatedAt.UnixMicro())
+}
+
+func (s *ContentModerationService) loadStoredConfig(ctx context.Context) (*ContentModerationConfig, *Setting, error) {
+	stored, err := s.settingRepo.Get(ctx, SettingKeyContentModerationConfig)
 	if errors.Is(err, ErrSettingNotFound) {
 		cfg, err := parseContentModerationConfig("")
 		return cfg, nil, err
@@ -1799,8 +1815,8 @@ func (s *ContentModerationService) loadConfigWithPreviousValue(ctx context.Conte
 	if err != nil {
 		return nil, nil, fmt.Errorf("get content moderation config: %w", err)
 	}
-	cfg, err := parseContentModerationConfig(raw)
-	return cfg, &raw, err
+	cfg, err := parseContentModerationConfig(stored.Value)
+	return cfg, stored, err
 }
 
 func parseContentModerationConfig(raw string) (*ContentModerationConfig, error) {

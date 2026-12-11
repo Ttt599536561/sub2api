@@ -31,6 +31,7 @@ export interface SearchContentModerationAccountsParams {
 }
 
 export interface ContentModerationConfig {
+  revision?: string
   engine?: ModerationEngine
   engine_configs?: Record<ModerationEngine, ContentModerationConfig>
   enabled: boolean
@@ -294,9 +295,12 @@ export async function searchAccounts(
 }
 
 export async function updateConfig(
-  payload: UpdateContentModerationConfig
+  payload: UpdateContentModerationConfig,
+  revision?: string
 ): Promise<ContentModerationConfig> {
-  const { data } = await apiClient.put<ContentModerationConfig>('/admin/risk-control/config', payload)
+  // A replica without revision support must reject a conditional write at routing time.
+  const path = revision ? `/admin/risk-control/config/revisions/${encodeURIComponent(revision)}` : '/admin/risk-control/config'
+  const { data } = await apiClient.put<ContentModerationConfig>(path, payload)
   return data
 }
 

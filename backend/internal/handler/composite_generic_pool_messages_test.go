@@ -554,3 +554,39 @@ func TestCompositePoolMessagesRespectsAllowMessagesDispatch(t *testing.T) {
 		require.Empty(t, h.gwUpstream.snapshot())
 	})
 }
+
+func TestCompositeMessagesReservationHonorsDispatchPolicy(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		t.Run(fmt.Sprintf("allow_openai=%t", allow), func(t *testing.T) {
+			const gid = int64(41011)
+			const alias = "my-model"
+			openAI := poolOpenAIAccount(41321, gid, 0)
+			openAI.Credentials["model_mapping"] = map[string]any{alias: "unpriced-custom-target"}
+			h := newCompositePoolMessagesHarness(t, []*service.Account{openAI, poolAnthropicAccount(41322, gid, 10)})
+			h.group.AllowMessagesDispatch = allow
+			h.group.RateMultiplier = 1
+			cfg := &config.Config{RunMode: config.RunModeStandard}
+			cfg.Billing.InflightReservation.Enabled = true
+			cfg.Billing.InflightReservation.FailClosedOnUnpriced = true
+			billing := service.NewBillingCacheService(newHandlerInflightCache(100), nil, nil, nil, nil, nil, cfg, nil)
+			t.Cleanup(billing.Stop)
+			h.handler.billingCacheService = billing
+			h.gwUpstream.respond = func(compositePoolUpstreamCall, int) *http.Response { return anthropicMessagesOKResponse() }
+			providers := []string{service.PlatformAnthropic, service.PlatformOpenAI}
+			c, rec := h.newRequest(t, "/v1/messages", poolMessagesBody(), providers...)
+			ctx := service.WithCompositeRouteDecision(c.Request.Context(), service.CompositeRouteDecision{Matched: true, GroupID: gid, Source: service.CompositeRouteSourceAccountPool, Endpoint: service.CompositeRouteEndpointMessages, PublicModel: alias, CandidatePlatforms: providers, RequiredClaimStrength: service.CompositeClaimExplicit})
+			c.Request = c.Request.WithContext(ctx)
+			h.handler.Messages(c)
+			require.Empty(t, h.openAIUpstream.snapshot())
+			if allow {
+				require.Equal(t, http.StatusForbidden, rec.Code)
+				require.Contains(t, rec.Body.String(), "billing_error")
+				require.Empty(t, h.gwUpstream.snapshot(), "an eligible account with unknown price must fail strict admission")
+			} else {
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				require.Len(t, h.gwUpstream.snapshot(), 1, "the priced Anthropic account remains eligible")
+				require.Positive(t, service.InflightReservationFromContext(c.Request.Context()).Amount())
+			}
+		})
+	}
+}

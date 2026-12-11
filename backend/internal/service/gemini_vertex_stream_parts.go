@@ -43,14 +43,34 @@ type vertexToolFragments struct {
 	raw        strings.Builder
 	rawInvalid bool
 	snapshot   *strings.Builder
+	replay     *strings.Builder
 }
 
 func (a *vertexToolFragments) append(chunk string) {
+	if chunk == "" {
+		return
+	}
 	prefix := a.raw.String()
 	if a.snapshot != nil {
 		prefix = a.snapshot.String()
 	}
 	overlap := len(prefix) > 0 && strings.HasPrefix(chunk, prefix) && strings.HasPrefix(strings.TrimSpace(prefix), "{")
+	// A shorter prefix might be a literal delta (such as "{" inside a
+	// string) or a replay. Retain the latter interpretation as a fallback.
+	if a.replay == nil && len(chunk) < len(prefix) && strings.HasPrefix(prefix, chunk) {
+		a.replay = &strings.Builder{}
+		a.replay.WriteString(prefix)
+	}
+	replayExtended := false
+	if a.replay != nil {
+		seen := a.replay.String()
+		if strings.HasPrefix(chunk, seen) {
+			a.replay.WriteString(chunk[len(seen):])
+			replayExtended = true
+		} else if !strings.HasPrefix(seen, chunk) {
+			a.replay.WriteString(chunk)
+		}
+	}
 	if !a.rawInvalid {
 		a.raw.WriteString(chunk)
 	}
@@ -60,24 +80,29 @@ func (a *vertexToolFragments) append(chunk string) {
 		}
 		a.snapshot.Reset()
 		a.snapshot.WriteString(chunk)
-		if !a.rawInvalid {
-			// A syntax error or a second top-level value can't be repaired by
-			// appending later deltas. Release repeated snapshots as they arrive.
-			dec := json.NewDecoder(strings.NewReader(a.raw.String()))
-			var value json.RawMessage
-			err := dec.Decode(&value)
-			if err != io.ErrUnexpectedEOF && (err != nil || strings.TrimSpace(a.raw.String()[dec.InputOffset():]) != "") {
-				a.raw.Reset()
-				a.rawInvalid = true
-			}
-		}
 	} else if a.snapshot != nil {
 		a.snapshot.WriteString(chunk)
 	}
+	if replayExtended && (overlap || a.snapshot == nil || invalidVertexToolPrefix(a.snapshot.String())) {
+		a.snapshot = a.replay
+		a.replay = nil
+	}
+	if (overlap || replayExtended) && !a.rawInvalid && invalidVertexToolPrefix(a.raw.String()) {
+		a.raw.Reset()
+		a.rawInvalid = true
+	}
+}
+
+// A syntax error or a second top-level value can't be repaired by later deltas.
+func invalidVertexToolPrefix(s string) bool {
+	dec := json.NewDecoder(strings.NewReader(s))
+	var value json.RawMessage
+	err := dec.Decode(&value)
+	return err != io.ErrUnexpectedEOF && err != io.EOF && (err != nil || strings.TrimSpace(s[dec.InputOffset():]) != "")
 }
 
 func (a *vertexToolFragments) object() string {
-	for _, candidate := range []*strings.Builder{&a.raw, a.snapshot} {
+	for _, candidate := range []*strings.Builder{&a.raw, a.snapshot, a.replay} {
 		if candidate == nil {
 			continue
 		}
@@ -173,7 +198,7 @@ func (s *vertexStreamParts) normalize(parts []antigravity.GeminiPart, flush bool
 	var previous *vertexTextStream
 	for _, part := range parts {
 		if fc := part.FunctionCall; fc != nil {
-			if s.addTool(fc, part.ThoughtSignature) {
+			if s.addTool(*fc, part.ThoughtSignature) {
 				previous = nil
 				s.text, s.thought = vertexTextStream{}, vertexTextStream{}
 			}
@@ -210,7 +235,12 @@ func (s *vertexStreamParts) normalize(parts []antigravity.GeminiPart, flush bool
 }
 
 // addTool reports whether the part started a new logical block.
-func (s *vertexStreamParts) addTool(fc *antigravity.GeminiFunctionCall, signature string) bool {
+func (s *vertexStreamParts) addTool(fc antigravity.GeminiFunctionCall, signature string) bool {
+	// Some adapters terminate each argument chunk with a single NUL byte.
+	// Normalize it for both anonymous-call matching and fragment assembly.
+	if args, ok := fc.Args.(string); ok {
+		fc.Args = strings.TrimSuffix(args, "\x00")
+	}
 	var tool *vertexPendingTool
 	if fc.ID != "" {
 		var known bool
@@ -221,7 +251,7 @@ func (s *vertexStreamParts) addTool(fc *antigravity.GeminiFunctionCall, signatur
 	}
 	if tool == nil && len(s.pending) > 0 {
 		last := s.pending[len(s.pending)-1]
-		if last.continues(fc) {
+		if last.continues(&fc) {
 			tool = last
 		}
 	}

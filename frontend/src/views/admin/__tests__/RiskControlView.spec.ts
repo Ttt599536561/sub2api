@@ -59,7 +59,8 @@ vi.mock('@/stores/app', () => ({
   }),
 }))
 
-vi.mock('@/utils/apiError', () => ({
+vi.mock('@/utils/apiError', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/apiError')>()),
   extractApiErrorMessage: (_err: unknown, fallback: string) => fallback,
 }))
 
@@ -319,7 +320,7 @@ describe('admin RiskControlView', () => {
     expect((wrapper.get('[data-test="audit-base-url"]').element as HTMLInputElement).value).toBe('https://openai-edited.example')
     await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
     await flushPromises()
-    expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({ engine: 'openai', engine_configs: {
+    expect(updateConfig.mock.lastCall?.[0]).toEqual(expect.objectContaining({ engine: 'openai', engine_configs: {
       openai: expect.objectContaining({ base_url: 'https://openai-edited.example', thresholds: expect.objectContaining({ sexual: 0.73 }) }),
       typesafe: expect.objectContaining({ base_url: 'https://typesafe-edited.example', thresholds: expect.objectContaining({ sexual: 0.91 }) }),
     } }))
@@ -389,7 +390,7 @@ describe('admin RiskControlView', () => {
     await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
     await flushPromises()
 
-    expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+    expect(updateConfig.mock.lastCall?.[0]).toEqual(expect.objectContaining({
       model_filter: {
         type: 'include',
         models: ['gpt-5.5', 'gpt-5.4'],
@@ -423,7 +424,7 @@ describe('admin RiskControlView', () => {
     await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
     await flushPromises()
 
-    expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+    expect(updateConfig.mock.lastCall?.[0]).toEqual(expect.objectContaining({
       thresholds: expect.objectContaining({
         sexual: 0.72,
         harassment: 0.99,
@@ -584,7 +585,42 @@ describe('admin RiskControlView', () => {
     wrapper.unmount()
   })
 
-  it('loads and saves excluded_account_ids under scope settings', async () => {
+  it('keeps a conflicted draft until the administrator reloads the latest version', async () => {
+    const initial = { ...baseConfig(), revision: 'v1' }
+    const latest = { ...initial, revision: 'v2', excluded_accounts: [{ id: 202, name: 'Kept' }], excluded_account_ids: [202] }
+    getConfig.mockResolvedValueOnce(initial).mockResolvedValueOnce(baseConfig()).mockResolvedValueOnce(latest)
+    const wrapper = mount(RiskControlView, { global: { stubs: {
+      AppLayout: AppLayoutStub, BaseDialog: BaseDialogStub, Icon: true, Select: true,
+      Toggle: true, Pagination: true, ModelWhitelistSelector: ModelWhitelistSelectorStub, ProxySelector: true,
+    } } })
+    await flushPromises()
+    await findButtonByText(wrapper, 'admin.riskControl.openSettings').trigger('click')
+    const draftModel = wrapper.get<HTMLInputElement>('[data-test="audit-model"]')
+    await draftModel.setValue('local-model')
+    updateConfig.mockRejectedValueOnce({ status: 409, reason: 'CONTENT_MODERATION_CONFIG_CHANGED' })
+    await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
+    await flushPromises()
+    expect(updateConfig.mock.calls[0][1]).toBe('v1')
+    expect(updateConfig.mock.calls[0][0]).not.toHaveProperty('excluded_account_ids')
+    expect(findButtonByText(wrapper, 'admin.riskControl.saveConfig').element.disabled).toBe(true)
+    expect(getConfig).toHaveBeenCalledTimes(1)
+    expect(draftModel.element.value).toBe('local-model')
+    await findButtonByText(wrapper, 'admin.riskControl.reloadConfigDraft').trigger('click')
+    await flushPromises()
+    expect(showError).toHaveBeenCalledWith('admin.riskControl.configVersionUnavailable')
+    expect(draftModel.element.value).toBe('local-model')
+    expect(findButtonByText(wrapper, 'admin.riskControl.saveConfig').element.disabled).toBe(true)
+    await findButtonByText(wrapper, 'admin.riskControl.reloadConfigDraft').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="excluded-accounts-overview"]').text()).toContain('Kept')
+    await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
+    await flushPromises()
+    expect(updateConfig.mock.calls[1][1]).toBe('v2')
+    expect(updateConfig.mock.calls[1][0]).not.toHaveProperty('excluded_account_ids')
+    wrapper.unmount()
+  })
+
+  it.each([false, true])('retries an unconfirmed exclusion draft (reverted selection: %s)', async (revert) => {
     getConfig.mockResolvedValue({
       ...baseConfig(),
       all_groups: false,
@@ -642,11 +678,6 @@ describe('admin RiskControlView', () => {
     })
 
     await wrapper.get('[data-test="excluded-account-option-202"]').trigger('click')
-    updateConfig.mockRejectedValueOnce({ status: 409, reason: 'CONTENT_MODERATION_CONFIG_CHANGED' })
-    await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
-    await flushPromises()
-    expect(showSuccess).not.toHaveBeenCalled()
-    expect(showError).toHaveBeenCalledWith('admin.riskControl.saveFailed')
     const legacy = { ...baseConfig(), all_groups: false, group_ids: [1, 2] } as Partial<ContentModerationConfig>
     delete legacy.excluded_accounts
     delete legacy.excluded_account_ids
@@ -656,6 +687,7 @@ describe('admin RiskControlView', () => {
     expect(showSuccess).not.toHaveBeenCalled()
     expect(showError).toHaveBeenCalledWith('admin.riskControl.exclusionsNotConfirmed')
     expect(wrapper.find('[data-test="excluded-accounts-section"]').exists()).toBe(true)
+    if (revert) await wrapper.get('[data-test="excluded-account-remove-202"]').trigger('click')
     await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
     await flushPromises()
 
@@ -663,8 +695,8 @@ describe('admin RiskControlView', () => {
       expect.objectContaining({
         all_groups: false,
         group_ids: [1, 2],
-        excluded_account_ids: [101, 202],
-      })
+        excluded_account_ids: revert ? [101] : [101, 202],
+      }), undefined
     )
     expect(showSuccess).toHaveBeenCalledWith('admin.riskControl.saved')
     wrapper.unmount()

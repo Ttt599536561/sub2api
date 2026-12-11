@@ -246,6 +246,22 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 
+	// Derive the Messages dispatch policy before billing. Reservation and
+	// account selection must see the same eligible platforms.
+	isPoolRequest := service.GenericCompositePoolActive(c.Request.Context())
+	poolDenials := newCompositePoolPlatformDenials()
+	if isPoolRequest && !apiKey.Group.AllowMessagesDispatch {
+		// 与 OpenAI handler 的 allowOpenAICompatibleMessagesDispatch 同语义：openai 账号承接
+		// /v1/messages 受分组开关控制（grok / 多协议供应商豁免），关闭时整平台屏蔽 openai。
+		poolDenials.deny(service.PlatformOpenAI)
+		maskedCtx, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials)
+		if !ok {
+			h.errorResponse(c, http.StatusForbidden, "permission_error", "This group does not allow /v1/messages dispatch")
+			return
+		}
+		c.Request = c.Request.WithContext(maskedCtx)
+	}
+
 	// Track if we've started streaming (for error handling)
 	streamStarted := false
 
@@ -660,24 +676,8 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	}
 	fallbackUsed := false
 
-	// composite 账号池请求状态（B1：generic Messages 循环池化）。池激活判定与
-	// generic 调度器共用同一谓词（ctx 携带候选池且无 resolved 平台）；非池请求
-	// poolDenials 恒为空、attempt 策略不生效，整条路径零变化。
-	isPoolRequest := service.GenericCompositePoolActive(c.Request.Context())
 	if isPoolRequest && h.rejectCompositePoolCyberSessionBlocked(c, apiKey, body, reqModel, cyberBlockFormatAnthropic) {
 		return
-	}
-	poolDenials := newCompositePoolPlatformDenials()
-	if isPoolRequest && !apiKey.Group.AllowMessagesDispatch {
-		// 与 OpenAI handler 的 allowOpenAICompatibleMessagesDispatch 同语义：openai 账号承接
-		// /v1/messages 受分组开关控制（grok / 多协议供应商豁免），关闭时整平台屏蔽 openai。
-		poolDenials.deny(service.PlatformOpenAI)
-		maskedCtx, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials)
-		if !ok {
-			h.errorResponse(c, http.StatusForbidden, "permission_error", "This group does not allow /v1/messages dispatch")
-			return
-		}
-		c.Request = c.Request.WithContext(maskedCtx)
 	}
 
 	// 单账号分组首次 503 就不设模型限流标记，避免设 29s 限流导致后续请求连续快速失败；
@@ -841,7 +841,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			isPoolAttempt := false
 			if isPoolRequest && compositePoolAttemptPolicyApplies(c, schedAPIKey) {
 				attemptPolicy = evaluateCompositePoolAttemptPolicyForBillingGroup(
-					c.Request.Context(), h.billingCacheService, h.openAIGatewayService, currentAPIKey, schedAPIKey, currentSubscription, account, reqModel, false)
+					c.Request.Context(), h.billingCacheService, h.openAIGatewayService, currentAPIKey, schedAPIKey, currentSubscription, account, reqModel, false, service.CompositeRouteEndpointMessages)
 				isPoolAttempt = true
 				if isPoolRequest && !schedAPIKey.Group.AllowMessagesDispatch && account.Platform == service.PlatformOpenAI {
 					attemptPolicy.Failure.MessagesDispatchForbidden = true

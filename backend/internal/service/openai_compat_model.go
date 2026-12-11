@@ -29,6 +29,53 @@ func NormalizeOpenAICompatRequestedModel(model string) string {
 	return normalized
 }
 
+type compositeTextForwardModel struct {
+	billing string
+	wire    string
+}
+
+// delegatedCompositeTextModels projects only the generic gateway's delegated
+// Messages/Chat paths. Responses and native-protocol accounts use their own mapping.
+func delegatedCompositeTextModels(account *Account, endpoint, input, fallback string) []compositeTextForwardModel {
+	if (endpoint != CompositeRouteEndpointMessages && endpoint != CompositeRouteEndpointChatCompletions) ||
+		!account.IsOpenAICompatible() || !account.CompositePoolDelegatesToOpenAI(endpoint) {
+		return nil
+	}
+	inputs := []string{input}
+	if endpoint == CompositeRouteEndpointMessages {
+		inputs = openAIForwardMessagesBillingInputs(account, input, fallback)
+	}
+	routes := make([]compositeTextForwardModel, 0, len(inputs))
+	for _, model := range inputs {
+		billing := resolveOpenAIForwardModel(account, model, fallback)
+		routes = append(routes, compositeTextForwardModel{billing: billing, wire: normalizeOpenAIModelForUpstream(account, billing)})
+	}
+	return routes
+}
+
+// Native Anthropic passthrough maps the raw input. The converters first split
+// the model and effort. An adaptive model catalog may enable either path
+// after admission; quote both only if that could change the billing input.
+func openAIForwardMessagesBillingInputs(account *Account, model, fallback string) []string {
+	req := apicompat.AnthropicRequest{Model: model}
+	applyOpenAICompatModelNormalization(&req)
+	if req.Model == model {
+		return []string{model}
+	}
+	routingModel := normalizeOpenAIModelForUpstream(account, resolveOpenAIForwardModel(account, model, fallback))
+	if account.routesByModel() && account.GetAPIProtocol() == APIProtocolAdaptive && account.providerProfile().ModelCatalog {
+		native := resolveUpstreamProtocol(account, APIProtocolAnthropic, routingModel, []string{APIProtocolAnthropic})
+		converted := resolveUpstreamProtocol(account, APIProtocolAnthropic, routingModel, []string{APIProtocolResponses, APIProtocolChatCompletions})
+		if native == APIProtocolAnthropic && converted != APIProtocolAnthropic {
+			return []string{model, req.Model}
+		}
+	}
+	if resolveUpstreamProtocol(account, APIProtocolAnthropic, routingModel, nil) == APIProtocolAnthropic {
+		return []string{model}
+	}
+	return []string{req.Model}
+}
+
 func applyOpenAICompatModelNormalization(req *apicompat.AnthropicRequest) {
 	if req != nil && (openai.GPT62ModelID(req.Model) != "" || openai.IsGPT61SolModelSpelling(req.Model) || openai.IsGPT61TerraModelSpelling(req.Model)) {
 		canonical := openai.CanonicalizeOpenAIModelAliasSpelling(req.Model)

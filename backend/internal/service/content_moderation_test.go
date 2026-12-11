@@ -18,12 +18,13 @@ import (
 )
 
 type contentModerationTestSettingRepo struct {
-	values map[string]string
+	values    map[string]string
+	updatedAt time.Time
 }
 
 func (r *contentModerationTestSettingRepo) Get(ctx context.Context, key string) (*Setting, error) {
 	if value, ok := r.values[key]; ok {
-		return &Setting{Key: key, Value: value}, nil
+		return &Setting{Key: key, Value: value, UpdatedAt: r.updatedAt}, nil
 	}
 	return nil, ErrSettingNotFound
 }
@@ -40,6 +41,7 @@ func (r *contentModerationTestSettingRepo) Set(ctx context.Context, key, value s
 		r.values = map[string]string{}
 	}
 	r.values[key] = value
+	r.updatedAt = r.updatedAt.Add(time.Microsecond)
 	return nil
 }
 

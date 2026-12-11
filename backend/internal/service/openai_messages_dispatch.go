@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
@@ -57,6 +58,26 @@ func claudeMessagesDispatchFamily(model string) string {
 	default:
 		return ""
 	}
+}
+
+// MessagesDispatchModelForRoute returns the group fallback passed to the Messages
+// forwarder. A composite route containing Grok or a multi-protocol provider
+// leaves model selection to the accounts instead of applying an OpenAI default.
+func (g *Group) MessagesDispatchModelForRoute(ctx context.Context, requestedModel string) string {
+	if g == nil {
+		return ""
+	}
+	if g.Platform == PlatformComposite && ctx != nil {
+		if platform, ok := ResolvedTargetPlatformFromContext(ctx); ok && (platform == PlatformGrok || IsMultiProtocolAPIKeyProvider(platform)) {
+			return ""
+		}
+		for _, platform := range CompositeCandidatePlatformsFromContext(ctx) {
+			if platform == PlatformGrok || IsMultiProtocolAPIKeyProvider(platform) {
+				return ""
+			}
+		}
+	}
+	return strings.TrimSpace(g.ResolveMessagesDispatchModel(requestedModel))
 }
 
 func (g *Group) ResolveMessagesDispatchModel(requestedModel string) string {

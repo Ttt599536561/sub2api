@@ -425,6 +425,8 @@ type InflightEstimateRequest struct {
 	// OpenAICompactPath selects the legacy compact route; native fallback keeps the normal first attempt.
 	OpenAICompactPath        bool
 	OpenAICompactionFallback bool
+	// OpenAIRequiredCapability is the capability used to select a Responses account.
+	OpenAIRequiredCapability OpenAIEndpointCapability
 	// Units 按次/按张数量（<=0 视为 1）。
 	Units int
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
@@ -980,6 +982,15 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 	}
 	pool := len(CompositeCandidatePlatformsFromContext(ctx)) > 0
 	endpoint, _ := ctx.Value(compositeRouteEndpointKey{}).(string)
+	var messagesFallback string
+	if d.gateway != nil && endpoint == CompositeRouteEndpointMessages {
+		messagesFallback = key.Group.MessagesDispatchModelForRoute(selectionCtx, routed)
+	}
+	if d.openAI != nil {
+		selectionCtx = d.openAI.withOpenAIQuotaAutoPauseContext(selectionCtx)
+	} else if d.gateway != nil {
+		selectionCtx = d.gateway.withCompositePoolQuotaAutoPauseContext(selectionCtx)
+	}
 	var accounts []Account
 	var err error
 	if d.snapshot != nil {
@@ -1002,65 +1013,81 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 	result := inflightPoolQuote{priced: true}
 	for i := range accounts {
 		account := &accounts[i]
-		if !d.poolQuoteAccountEligible(selectionCtx, account, platform, routed, mapping.MappedModel, endpoint, pool, req.OpenAICompactPath) {
+		if !d.poolQuoteAccountEligible(selectionCtx, account, platform, routed, mapping.MappedModel, endpoint, pool, req) {
 			continue
 		}
 		openAI := d.openAI != nil || (account.IsOpenAICompatible() && account.CompositePoolDelegatesToOpenAI(endpoint))
 		upstream := resolveAccountUpstreamModel(account, mapping.MappedModel)
 		if openAI {
 			upstream = resolveOpenAIRequestModelWithContext(ctx, account, mapping.MappedModel, req.OpenAICompactPath)
-
 		}
-		if mapping.BillingModelSource == BillingModelSourceUpstream && d.channel != nil && key.GroupID != nil && upstream != "" && d.channel.IsModelRestricted(ctx, *key.GroupID, upstream) {
-			continue
+		var delegated []compositeTextForwardModel
+		if d.gateway != nil {
+			delegated = delegatedCompositeTextModels(account, endpoint, mapping.MappedModel, messagesFallback)
+		}
+		if mapping.BillingModelSource == BillingModelSourceUpstream && d.channel != nil && key.GroupID != nil {
+			if len(delegated) > 0 {
+				if d.channel.compositeForwardModelsRestricted(ctx, *key.GroupID, delegated) {
+					continue
+				}
+			} else if upstream != "" && d.channel.IsModelRestricted(ctx, *key.GroupID, upstream) {
+				continue
+			}
 		}
 		if fixed != "" {
 			return quoteModel(fixed)
 		}
 
-		candidates := d.poolAccountBillingModels(ctx, account, openAI, public, mapping, upstream, req.OpenAICompactPath, resolvePrice)
-		result.eligible = true
-		priced := false
-		for _, model := range candidates {
-			q := quoteModel(model)
-			result.cost = math.Max(result.cost, q.cost)
-			if q.priced {
-				priced = true
-				break
+		include := func(billingModel, wireModel string) {
+			candidates := d.poolAccountBillingModels(account, openAI, public, mapping, billingModel, wireModel, resolvePrice)
+			result.eligible = true
+			for _, model := range candidates {
+				q := quoteModel(model)
+				result.cost = math.Max(result.cost, q.cost)
+				if q.priced {
+					return
+				}
 			}
+			result.priced = false
 		}
-		result.priced = result.priced && priced
+		if len(delegated) > 0 {
+			for _, route := range delegated {
+				include(route.billing, route.wire)
+			}
+			continue
+		}
+		billingModel := upstream
+		if _, custom := ctx.Value(openAIRequestModelResolverKey{}).(openAIRequestModelResolver); openAI && !custom {
+			billingModel, upstream = resolveOpenAIForwardMappedModels(account, mapping.MappedModel, req.OpenAICompactPath)
+		}
+		include(billingModel, upstream)
 	}
 	return result
 }
 
-func (d inflightEstimateDeps) poolQuoteAccountEligible(ctx context.Context, a *Account, platform, routed, channelModel, endpoint string, pool, compact bool) bool {
+func (d inflightEstimateDeps) poolQuoteAccountEligible(ctx context.Context, a *Account, platform, routed, channelModel, endpoint string, pool bool, req InflightEstimateRequest) bool {
 	mixed := !pool && d.gateway != nil && compositeMixedSchedulingExpandedAccount(ctx, a)
 	if a.Platform != platform && !mixed {
 		return false
 	}
-	if a.IsOpenAICompatible() {
-		var capability OpenAIEndpointCapability
-		switch endpoint {
-		case CompositeRouteEndpointEmbeddings:
-			capability = OpenAIEndpointCapabilityEmbeddings
-		case CompositeRouteEndpointMessages, CompositeRouteEndpointChatCompletions, CompositeRouteEndpointResponses:
-			capability = OpenAIEndpointCapabilityChatCompletions
-		}
-		if !a.SupportsOpenAIEndpointCapability(capability) {
-			return false
-		}
+	var capability OpenAIEndpointCapability
+	switch endpoint {
+	case CompositeRouteEndpointEmbeddings:
+		capability = OpenAIEndpointCapabilityEmbeddings
+	case CompositeRouteEndpointMessages, CompositeRouteEndpointChatCompletions, CompositeRouteEndpointResponses:
+		capability = OpenAIEndpointCapabilityChatCompletions
+	}
+	if req.OpenAIRequiredCapability != "" {
+		capability = req.OpenAIRequiredCapability
 	}
 	if d.gateway != nil {
-		return (!pool || genericCompositePoolAccountServable(a)) && d.gateway.gatewaySchedulingModelSupported(ctx, a, routed)
+		return (!a.IsOpenAICompatible() || a.SupportsOpenAIEndpointCapability(capability)) &&
+			(!GenericCompositePoolActive(ctx) || genericCompositePoolAllowsAccount(ctx, a)) &&
+			d.gateway.isAccountSchedulableForModelSelection(ctx, a, routed) &&
+			d.gateway.gatewaySchedulingModelSupported(ctx, a, routed)
 	}
-	if d.openAI == nil || !a.IsOpenAICompatible() {
+	if d.openAI == nil {
 		return false
-	}
-	if source, _ := CompositeRouteSourceFromContext(ctx); source == CompositeRouteSourceAccount {
-		if public, ok := RequestedPublicModelFromContext(ctx); ok && !CompositeAccountMeetsClaimTier(ctx, a, public) {
-			return false
-		}
 	}
 	if transport, _ := ctx.Value(openAIRequestTransportKey{}).(OpenAIUpstreamTransport); transport != "" && !d.openAI.isOpenAIAccountTransportCompatible(a, transport) {
 		return false
@@ -1070,18 +1097,21 @@ func (d inflightEstimateDeps) poolQuoteAccountEligible(ctx context.Context, a *A
 	if openAICompositePoolActive(ctx) {
 		channelModel = routed
 	}
-	return openAISchedulingModelSupported(ctx, a, channelModel, compact)
+	if endpoint == CompositeRouteEndpointMessages {
+		channelModel = NormalizeOpenAICompatRequestedModel(channelModel)
+		if routing, ok := ctx.Value(openAIMessagesModelRoutingKey{}).(openAIMessagesModelRouting); ok {
+			channelModel = routing.dispatchModel
+		}
+	}
+	// Use snapshot-backed scheduling gates, including model cooldown and compact
+	// capability. Slot contention and process-local runtime blocks can change
+	// during selection and retries, so they do not discard a possible charge.
+	return isOpenAICompatibleAccountEligibleForRequestBeforeProfit(ctx, a, platform, channelModel, req.OpenAICompactPath, capability)
 }
 
-func (d inflightEstimateDeps) poolAccountBillingModels(ctx context.Context, a *Account, openAI bool, public string, mapping ChannelMappingResult, upstream string, compact bool, resolvePrice func(string) *ResolvedPricing) []string {
+func (d inflightEstimateDeps) poolAccountBillingModels(a *Account, openAI bool, public string, mapping ChannelMappingResult, billingModel, upstream string, resolvePrice func(string) *ResolvedPricing) []string {
 	var models []string
 	if openAI {
-		// The normal Responses path keeps the ordinary billing model even
-		// when normalization or compact routing changes its wire spelling.
-		billingModel := upstream
-		if _, custom := ctx.Value(openAIRequestModelResolverKey{}).(openAIRequestModelResolver); !custom {
-			billingModel, _ = resolveOpenAIForwardMappedModels(a, mapping.MappedModel, compact)
-		}
 		models = usageBillingModelCandidates(billingModel, upstream, mapping.MappedModel, public)
 	} else {
 		models = []string{upstream, mapping.MappedModel}

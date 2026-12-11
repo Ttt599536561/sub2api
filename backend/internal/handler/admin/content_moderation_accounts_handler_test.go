@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -18,8 +19,19 @@ import (
 
 type moderationAccountsHandlerSettingRepo struct {
 	service.SettingRepository
-	mu     sync.Mutex
-	values map[string]string
+	mu        sync.Mutex
+	values    map[string]string
+	updatedAt time.Time
+}
+
+func (r *moderationAccountsHandlerSettingRepo) Get(_ context.Context, key string) (*service.Setting, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	value, ok := r.values[key]
+	if !ok {
+		return nil, service.ErrSettingNotFound
+	}
+	return &service.Setting{Key: key, Value: value, UpdatedAt: r.updatedAt}, nil
 }
 
 func (r *moderationAccountsHandlerSettingRepo) GetValue(_ context.Context, key string) (string, error) {
@@ -48,6 +60,7 @@ func (r *moderationAccountsHandlerSettingRepo) Set(_ context.Context, key, value
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.values[key] = value
+	r.updatedAt = r.updatedAt.Add(time.Microsecond)
 	return nil
 }
 
@@ -98,6 +111,7 @@ func TestContentModerationHandler_ExcludedAccountsConfigAndSearch(t *testing.T) 
 	router := gin.New()
 	router.GET("/config", h.GetConfig)
 	router.PUT("/config", h.UpdateConfig)
+	router.PUT("/config/revisions/:revision", h.UpdateConfig)
 	router.GET("/accounts/search", h.SearchAccounts)
 
 	// 1. 按所选分组模糊搜索账户（OAuth + API Key）
@@ -138,4 +152,20 @@ func TestContentModerationHandler_ExcludedAccountsConfigAndSearch(t *testing.T) 
 	require.Len(t, resp.Data.ExcludedAccounts, 2)
 	require.Equal(t, "Claude-OAuth-A", resp.Data.ExcludedAccounts[0].Name)
 	require.Equal(t, "OpenAI-Key-B", resp.Data.ExcludedAccounts[1].Name)
+	require.NotEmpty(t, resp.Data.Revision)
+	path := "/config/revisions/" + resp.Data.Revision
+	put := func(body []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPut, path, bytes.NewReader(body)))
+		return w
+	}
+	require.Equal(t, http.StatusOK, put([]byte(`{"sample_rate":42}`)).Code)
+	stale := put([]byte(`{"excluded_account_ids":[12]}`))
+	require.Equal(t, http.StatusConflict, stale.Code)
+	require.Contains(t, stale.Body.String(), "CONTENT_MODERATION_CONFIG_CHANGED")
+	actual, err := svc.GetConfig(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []int64{12, 35}, actual.ExcludedAccountIDs)
+	require.Equal(t, 42, actual.SampleRate)
 }

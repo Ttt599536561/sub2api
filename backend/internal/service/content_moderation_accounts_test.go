@@ -159,6 +159,33 @@ func TestContentModeration_ExcludedAccountSkipsAllStagesWithZeroSideEffects(t *t
 	require.False(t, decision.Blocked)
 }
 
+func TestContentModerationStaleBrowserSaveRequiresFreshRevision(t *testing.T) {
+	settings := &contentModerationTestSettingRepo{values: map[string]string{}}
+	svc := NewContentModerationService(settings, &moderationAccountDirTestRepo{}, nil, nil, nil, nil, nil, nil)
+	defer svc.Stop()
+	first, err := svc.GetConfig(t.Context())
+	require.NoError(t, err)
+	require.NotEmpty(t, first.Revision)
+	ids := []int64{101}
+	original, err := svc.UpdateConfig(t.Context(), UpdateContentModerationConfigInput{ExpectedRevision: first.Revision, ExcludedAccountIDs: &ids})
+	require.NoError(t, err)
+	require.NotEqual(t, first.Revision, original.Revision)
+	ids = []int64{101, 202}
+	_, err = svc.UpdateConfig(t.Context(), UpdateContentModerationConfigInput{ExpectedRevision: original.Revision, ExcludedAccountIDs: &ids})
+	require.NoError(t, err)
+	rate := 42
+	_, err = svc.UpdateConfig(t.Context(), UpdateContentModerationConfigInput{ExpectedRevision: original.Revision, SampleRate: &rate, ExcludedAccountIDs: &original.ExcludedAccountIDs})
+	require.ErrorIs(t, err, ErrContentModerationConfigChanged)
+	latest, err := svc.GetConfig(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, ids, latest.ExcludedAccountIDs)
+	require.NotEqual(t, rate, latest.SampleRate)
+	retry, err := svc.UpdateConfig(t.Context(), UpdateContentModerationConfigInput{ExpectedRevision: latest.Revision, SampleRate: &rate})
+	require.NoError(t, err)
+	require.Equal(t, ids, retry.ExcludedAccountIDs)
+	require.Equal(t, rate, retry.SampleRate)
+}
+
 func TestContentModerationExplicitClearStoresEmptyExclusionList(t *testing.T) {
 	const key = SettingKeyContentModerationConfig
 	settings := &contentModerationTestSettingRepo{values: map[string]string{key: `{"excluded_account_ids":[101]}`}}

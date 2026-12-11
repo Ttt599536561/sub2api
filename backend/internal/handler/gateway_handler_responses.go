@@ -375,7 +375,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		isPoolAttempt := false
 		if isPoolRequest && compositePoolAttemptPolicyApplies(c, schedAPIKey) {
 			attemptPolicy = evaluateCompositePoolAttemptPolicyForBillingGroup(
-				requestCtx, h.billingCacheService, h.openAIGatewayService, apiKey, schedAPIKey, subscription, account, reqModel, false)
+				requestCtx, h.billingCacheService, h.openAIGatewayService, apiKey, schedAPIKey, subscription, account, reqModel, false, service.CompositeRouteEndpointResponses)
 			isPoolAttempt = true
 			if attemptPolicy.Failure.denied() {
 				releaseCompositePoolSelection(selection)

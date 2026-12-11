@@ -1104,7 +1104,10 @@
         <template #footer>
           <div class="flex justify-end gap-2">
             <button type="button" class="btn btn-secondary" @click="settingsOpen = false">{{ t('common.cancel') }}</button>
-            <button type="button" class="btn btn-primary inline-flex items-center gap-2" :disabled="saving" @click="saveConfig">
+            <button v-if="configConflict" type="button" class="btn btn-secondary" :disabled="saving" @click="reloadConflictedConfig">
+              {{ t('admin.riskControl.reloadConfigDraft') }}
+            </button>
+            <button type="button" class="btn btn-primary inline-flex items-center gap-2" :disabled="saving || configConflict" @click="saveConfig">
               <Icon v-if="saving" name="refresh" size="sm" class="animate-spin" />
               <Icon v-else name="check" size="sm" />
               {{ saving ? t('common.saving') : t('admin.riskControl.saveConfig') }}
@@ -1212,7 +1215,7 @@ import type {
 } from '@/api/admin/riskControl'
 import type { AdminGroup, Proxy, SelectOption } from '@/types'
 import { useAppStore } from '@/stores/app'
-import { extractApiErrorMessage } from '@/utils/apiError'
+import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import { formatDateTime as formatDateTimeValue } from '@/utils/format'
 
 type SettingsTab = 'basic' | 'scope' | 'runtime' | 'response' | 'riskThresholds' | 'retention' | 'keywords'
@@ -1268,6 +1271,10 @@ const defaultBlockMessage = () => t('admin.riskControl.defaultBlockMessage')
 
 const loading = ref(true)
 const saving = ref(false)
+const configConflict = ref(false)
+let configLoaded = false
+let configRevision: string | undefined
+let savedExcludedAccountIDs: number[] | null = null
 const logsLoading = ref(false)
 const statusLoading = ref(false)
 const apiKeyTesting = ref(false)
@@ -1833,6 +1840,9 @@ const runtimeBadgeClass = computed(() => {
 })
 
 function applyConfig(config: ContentModerationConfig) {
+  configLoaded = true
+  configRevision = config.revision
+  configConflict.value = false
   savedEngine.value = config.engine ?? 'openai'
   configForm.engine = savedEngine.value
   configForm.enabled = config.enabled
@@ -1859,6 +1869,7 @@ function applyConfig(config: ContentModerationConfig) {
   const excludedAccounts = Array.isArray(config.excluded_accounts) ? config.excluded_accounts : null
   supportsAccountExclusions.value = excludedAccounts !== null
   configForm.excluded_accounts = excludedAccounts?.map((item) => ({ ...item })) ?? []
+  savedExcludedAccountIDs = configForm.excluded_accounts.map((item) => item.id)
   configForm.record_non_hits = config.record_non_hits
   configForm.worker_count = config.worker_count || 4
   configForm.queue_size = config.queue_size || 32768
@@ -1931,7 +1942,24 @@ async function loadStatus(silent = true) {
   }
 }
 
+async function reloadConflictedConfig() {
+  saving.value = true
+  try {
+    const latest = await adminAPI.riskControl.getConfig()
+    if (configRevision && !latest.revision) {
+      appStore.showError(t('admin.riskControl.configVersionUnavailable'))
+      return
+    }
+    applyConfig(latest)
+  } catch (err: unknown) {
+    appStore.showError(extractApiErrorMessage(err, t('admin.riskControl.loadFailed')))
+  } finally {
+    saving.value = false
+  }
+}
+
 async function saveConfig() {
+  if (saving.value || configConflict.value) return
   saving.value = true
   try {
     const modelFilterPayload = buildModelFilterPayload()
@@ -1987,13 +2015,20 @@ async function saveConfig() {
 
     engineDrafts.value[configForm.engine] = captureEngineDraft()
     if (supportsAccountExclusions.value) {
-      payload.excluded_account_ids = configForm.excluded_accounts.map((item) => item.id)
+      const ids = configForm.excluded_accounts.map((item) => item.id)
+      const saved = savedExcludedAccountIDs
+      if (!saved || ids.length !== saved.length || ids.some((id, index) => id !== saved[index])) {
+        payload.excluded_account_ids = ids
+      }
     }
     payload.engine_configs = Object.fromEntries(Object.entries(engineDrafts.value).map(([engine, draft]) => [engine, engineDraftPayload(draft)]))
-    const updated = await adminAPI.riskControl.updateConfig(payload)
+    const updated = await adminAPI.riskControl.updateConfig(payload, configRevision)
     if (payload.excluded_account_ids && !Array.isArray(updated.excluded_accounts)) {
       // The legacy replica accepted the other fields. Keep only the exclusion draft for retry.
-      applyConfig({ ...updated, excluded_accounts: configForm.excluded_accounts })
+      const draft = configForm.excluded_accounts
+      applyConfig({ ...updated, excluded_accounts: [] })
+      configForm.excluded_accounts = draft
+      savedExcludedAccountIDs = null
       appStore.showError(t('admin.riskControl.exclusionsNotConfirmed'))
       return
     }
@@ -2002,7 +2037,14 @@ async function saveConfig() {
     appStore.showSuccess(t('admin.riskControl.saved'))
     await Promise.all([loadStatus(true), loadLogs()])
   } catch (err: unknown) {
-    appStore.showError(extractApiErrorMessage(err, t('admin.riskControl.saveFailed')))
+    if (extractApiErrorCode(err) === 'CONTENT_MODERATION_CONFIG_CHANGED') {
+      configConflict.value = true
+      appStore.showError(t('admin.riskControl.configConflict'))
+    } else if (configRevision && typeof err === 'object' && err !== null && 'status' in err && err.status === 404) {
+      appStore.showError(t('admin.riskControl.configVersionUnavailable'))
+    } else {
+      appStore.showError(extractApiErrorMessage(err, t('admin.riskControl.saveFailed')))
+    }
   } finally {
     saving.value = false
   }
@@ -2098,7 +2140,11 @@ async function clearFlaggedHashes() {
   }
 }
 
-function openSettings() {
+async function openSettings() {
+  if (!configLoaded) {
+    await loadAll()
+    if (!configLoaded) return
+  }
   activeSettingsTab.value = 'basic'
   settingsOpen.value = true
 }

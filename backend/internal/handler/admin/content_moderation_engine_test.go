@@ -17,6 +17,10 @@ type moderationEngineSettings struct {
 	value string
 }
 
+func (r *moderationEngineSettings) Get(_ context.Context, key string) (*service.Setting, error) {
+	return &service.Setting{Key: key, Value: r.value}, nil
+}
+
 func (r *moderationEngineSettings) GetValue(context.Context, string) (string, error) {
 	return r.value, nil
 }

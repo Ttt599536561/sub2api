@@ -1042,9 +1042,17 @@ func (s *GatewayService) isUpstreamModelRestrictedByChannel(ctx context.Context,
 		return false
 	}
 	if GenericCompositePoolActive(ctx) && account.Platform != "" {
+		endpoint, _ := ctx.Value(compositeRouteEndpointKey{}).(string)
+		fallback := ""
+		if endpoint == CompositeRouteEndpointMessages {
+			fallback = s.groupFromContext(ctx, groupID).MessagesDispatchModelForRoute(ctx, requestedModel)
+		}
 		ctx = WithResolvedTargetPlatform(ctx, account.Platform)
 		if mapping := s.channelService.ResolveChannelMapping(ctx, groupID, requestedModel); mapping.Mapped {
 			requestedModel = mapping.MappedModel
+		}
+		if routes := delegatedCompositeTextModels(account, endpoint, requestedModel, fallback); len(routes) != 0 {
+			return s.channelService.compositeForwardModelsRestricted(ctx, groupID, routes)
 		}
 	}
 	upstreamModel := resolveAccountUpstreamModel(account, requestedModel)

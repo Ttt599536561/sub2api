@@ -248,7 +248,7 @@ func evaluateCompositePoolAttemptPolicy(
 	requireCompact bool,
 ) compositePoolAttemptPolicy {
 	return evaluateCompositePoolAttemptPolicyForBillingGroup(
-		baseCtx, billing, gateway, apiKey, apiKey, subscription, account, requestedModel, requireCompact,
+		baseCtx, billing, gateway, apiKey, apiKey, subscription, account, requestedModel, requireCompact, "",
 	)
 }
 
@@ -262,6 +262,7 @@ func evaluateCompositePoolAttemptPolicyForBillingGroup(
 	account *service.Account,
 	requestedModel string,
 	requireCompact bool,
+	genericEndpoint string,
 ) compositePoolAttemptPolicy {
 	if schedAPIKey == nil {
 		schedAPIKey = billingAPIKey
@@ -281,7 +282,7 @@ func evaluateCompositePoolAttemptPolicyForBillingGroup(
 	}
 	if gateway != nil && schedAPIKey != nil && schedAPIKey.GroupID != nil {
 		result.Mapping = gateway.CompositePoolAttemptChannelMapping(result.AttemptCtx, schedAPIKey.GroupID, requestedModel)
-		platformRestricted, accountRestricted := gateway.CompositePoolAttemptChannelRestriction(result.AttemptCtx, schedAPIKey.GroupID, account, requestedModel, requireCompact)
+		platformRestricted, accountRestricted := gateway.CompositePoolAttemptChannelRestrictionForEndpoint(result.AttemptCtx, schedAPIKey.GroupID, account, requestedModel, requireCompact, genericEndpoint, schedAPIKey.Group)
 		result.Failure.ChannelRestricted = platformRestricted || accountRestricted
 		result.Failure.AccountChannelRestricted = accountRestricted && !platformRestricted
 	}

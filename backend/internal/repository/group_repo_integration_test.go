@@ -70,6 +70,8 @@ func TestModerationConfigWriteRejectsGroupDeletedAfterValidation(t *testing.T) {
 	})
 	initial := `{"all_groups":false,"group_ids":[]}`
 	require.NoError(t, settings.Set(ctx, key, initial))
+	observed, err := settings.Get(ctx, key)
+	require.NoError(t, err)
 
 	// Hold the deleter's group lock while the config writer starts with an ID
 	// that was valid before deletion. It must recheck after this transaction commits.
@@ -80,7 +82,8 @@ func TestModerationConfigWriteRejectsGroupDeletedAfterValidation(t *testing.T) {
 	require.NoError(t, tx.QueryRowContext(ctx, "SELECT id FROM groups WHERE id=$1 FOR UPDATE", group.ID).Scan(&id))
 	finished := make(chan error, 1)
 	go func() {
-		finished <- settings.SetContentModerationConfig(ctx, `{"all_groups":false,"group_ids":[`+fmt.Sprint(group.ID)+`]}`, []int64{group.ID}, &initial)
+		_, err := settings.SetContentModerationConfig(ctx, `{"all_groups":false,"group_ids":[`+fmt.Sprint(group.ID)+`]}`, []int64{group.ID}, observed)
+		finished <- err
 	}()
 	select {
 	case err := <-finished:

@@ -33,6 +33,13 @@ func TestVertexToolStreamPreservesFragments(t *testing.T) {
 		{"spaces and repeated braces in string", []string{`{"s":"a`, " ", "{", "{", "x", "x", `"}`}, `{"s":"a {{xx"}`},
 		{"nested object starts with earlier prefix", []string{`{"v":`, `{"v":`, "7", "}", "}"}, `{"v":{"v":7}}`},
 		{"growing snapshots followed by a delta", []string{`{"v":`, `{"v":"start`, ` end"}`}, `{"v":"start end"}`},
+		{"shorter snapshot replay followed by a full snapshot", []string{`{"v`, `{"value":`, `{"v`, `{"value":1}`}, `{"value":1}`},
+		{"shorter snapshot replay followed by a delta", []string{`{"v`, `{"value":`, `{"v`, `1}`}, `{"value":1}`},
+		{"first snapshot replayed before the next growth", []string{`{"value":`, `{"v`, `{"value":1}`}, `{"value":1}`},
+		{"replay of leading whitespace in a snapshot", []string{` {"s`, ` {"s":"a`, " ", ` {"s":"abc"}`}, `{"s":"abc"}`},
+		{"literal after a replay and another full snapshot", []string{`{"s`, `{"s":`, `{"s`, `{"s":"start`, "{", `end"}`}, `{"s":"start{end"}`},
+		{"literal brace after a cumulative string prefix", []string{`{"s`, `{"s":"start`, "{", `end"}`}, `{"s":"start{end"}`},
+		{"NUL terminated chunks with an escaped NUL in the value", []string{`{"s":` + "\x00", `"a\u0000b"}` + "\x00"}, `{"s":"a\u0000b"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var parts []string
@@ -42,6 +49,8 @@ func TestVertexToolStreamPreservesFragments(t *testing.T) {
 				parts = append(parts, `{"functionCall":{"id":"a","name":"write","args":`+string(args)+`}}`)
 			}
 			events := vertexToolEvents(t, parts...)
+			require.Len(t, claudeTestEventsOfType(events, "content_block_start"), 1)
+			require.Equal(t, "message_stop", events[len(events)-1].Get("type").String())
 			deltas := claudeTestDeltas(events, "input_json_delta")
 			require.Len(t, deltas, 1)
 			require.JSONEq(t, tc.want, deltas[0].Get("partial_json").String())
@@ -71,6 +80,15 @@ func TestVertexToolStreamAnonymousCalls(t *testing.T) {
 	require.Len(t, claudeTestDeltas(events, "input_json_delta"), 3)
 }
 
+func TestVertexToolStreamAnonymousNULTerminatedSnapshot(t *testing.T) {
+	const part = `{"functionCall":{"name":"read","args":"{\"value\":1}\u0000"}}`
+	events := vertexToolEvents(t, part, part)
+	require.Len(t, claudeTestEventsOfType(events, "content_block_start"), 1)
+	args := claudeTestDeltas(events, "input_json_delta")
+	require.Len(t, args, 1)
+	require.JSONEq(t, `{"value":1}`, args[0].Get("partial_json").String())
+}
+
 func TestVertexToolStreamCompletesAcrossProse(t *testing.T) {
 	events := vertexToolEvents(t,
 		`{"functionCall":{"id":"a","name":"check","args":"{\"path\":"}}`,
@@ -93,7 +111,7 @@ func TestVertexToolStreamCompletesAcrossProse(t *testing.T) {
 }
 
 func TestVertexToolStreamRejectsNonObjectFragments(t *testing.T) {
-	for _, chunk := range []string{" ", "[]", `{"a":1} trailing`} {
+	for _, chunk := range []string{" ", "[]", `{"a":1} trailing`, `{"a":1}` + "\x00\x00"} {
 		args, err := json.Marshal(chunk)
 		require.NoError(t, err)
 		events := vertexToolEvents(t, `{"functionCall":{"id":"a","name":"write","args":`+string(args)+`}}`)

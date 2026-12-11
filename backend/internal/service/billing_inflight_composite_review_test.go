@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -266,4 +267,132 @@ func TestReviewInflightCompositeRouteDoesNotReuseUnrelatedDecision(t *testing.T)
 	apiKey.Group.Platform = PlatformAnthropic
 	_, priced = gateway.EstimateInflightReservation(ctx, apiKey, req)
 	require.False(t, priced, "a non-composite fallback group must not inherit the original route")
+}
+
+func TestInflightCompositeDelegatedTextUsesAccountBillingModel(t *testing.T) {
+	const gid = int64(715)
+	const public = "shared-text"
+	openai := compositePoolTestAccount(1, PlatformOpenAI, gid, 0, map[string]any{public: "account-text"})
+	openai.Extra = map[string]any{"openai_passthrough": true, "openai_passthrough_model_filter": true, "openai_responses_supported": true}
+	native := compositePoolTestAccount(2, PlatformAnthropic, gid, 0, map[string]any{public: "native-text"})
+	for _, prices := range []struct{ alias, account float64 }{{2, .25}, {.25, 2}} {
+		free := 0.0
+		channel := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{gid}, BillingModelSource: BillingModelSourceUpstream, ModelPricing: []ChannelModelPricing{
+			{Platform: PlatformOpenAI, Models: []string{public}, BillingMode: BillingModePerRequest, PerRequestPrice: &prices.alias},
+			{Platform: PlatformOpenAI, Models: []string{"account-text"}, BillingMode: BillingModePerRequest, PerRequestPrice: &prices.account},
+			{Platform: PlatformAnthropic, Models: []string{"native-text"}, BillingMode: BillingModePerRequest, PerRequestPrice: &free},
+		}}
+		svc := newInflightEstimateGateway(t, newTestChannelService(makeStandardRepo(channel, map[int64]string{gid: PlatformComposite})))
+		attachInflightSnapshot(svc, &inflightSnapshotCacheStub{byBucket: map[string][]Account{inflightBucketKey(gid, openai.Platform): {openai}, inflightBucketKey(gid, native.Platform): {native}}})
+		group := &Group{ID: gid, Platform: PlatformComposite, RateMultiplier: 1, AllowMessagesDispatch: true}
+		key := &APIKey{GroupID: &group.ID, Group: group, User: &User{ID: 1}}
+		for _, ep := range []string{CompositeRouteEndpointChatCompletions, CompositeRouteEndpointMessages, CompositeRouteEndpointResponses} {
+			ctx := WithCompositeRouteDecision(t.Context(), CompositeRouteDecision{Matched: true, GroupID: gid, PublicModel: public, Endpoint: ep, Source: CompositeRouteSourceAccountPool, RequiredClaimStrength: CompositeClaimExplicit, CandidatePlatforms: []string{PlatformOpenAI, PlatformAnthropic}})
+			cost, ok := svc.EstimateInflightReservation(ctx, key, InflightEstimateRequest{Model: public, MaxTokens: 100})
+			require.True(t, ok)
+			want := prices.account
+			if ep == CompositeRouteEndpointResponses {
+				want = prices.alias
+			}
+			require.InDelta(t, want, cost, 1e-12, ep)
+		}
+	}
+}
+
+func TestInflightCompositeOmitsUnavailableAccount(t *testing.T) {
+	const gid = int64(716)
+	const public = "shared-text"
+	paid := .25
+	channel := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{gid}, BillingModelSource: BillingModelSourceUpstream, ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{"priced-text"}, BillingMode: BillingModePerRequest, PerRequestPrice: &paid}}}
+	gateway := newInflightEstimateGateway(t, newTestChannelService(makeStandardRepo(channel, map[int64]string{gid: PlatformComposite})))
+	a := compositePoolTestAccount(1, PlatformOpenAI, gid, 0, map[string]any{public: "priced-text"})
+	b := compositePoolTestAccount(2, PlatformOpenAI, gid, 1, map[string]any{public: "unpriced-text"})
+	snapshot := &inflightSnapshotCacheStub{byBucket: map[string][]Account{}}
+	attachInflightSnapshot(gateway, snapshot)
+	openai := &OpenAIGatewayService{cfg: gateway.cfg, billingService: gateway.billingService, channelService: gateway.channelService, resolver: gateway.resolver, schedulerSnapshot: gateway.schedulerSnapshot}
+	group := &Group{ID: gid, Platform: PlatformComposite, RateMultiplier: 1}
+	key := &APIKey{GroupID: &group.ID, Group: group, User: &User{ID: 1}}
+	ctx := WithCompositeRouteDecision(t.Context(), CompositeRouteDecision{Matched: true, GroupID: gid, PublicModel: public, UpstreamModel: public, Endpoint: CompositeRouteEndpointResponses, Source: CompositeRouteSourceAccount, TargetPlatform: PlatformOpenAI, RequiredClaimStrength: CompositeClaimExplicit})
+	for _, tc := range []struct {
+		name              string
+		extra             map[string]any
+		compact, complete bool
+	}{
+		{"cooled", map[string]any{modelRateLimitsKey: map[string]any{"unpriced-text": map[string]any{"rate_limit_reset_at": time.Now().Add(time.Hour).Format(time.RFC3339)}}}, false, true},
+		{"compact disabled", map[string]any{"openai_compact_supported": false}, true, true},
+		{"compact with Responses disabled", map[string]any{"openai_responses_supported": false}, true, true},
+		{"compact unknown", nil, true, false},
+		{"ordinary request allows compact disabled", map[string]any{"openai_compact_supported": false}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b.Extra = tc.extra
+			snapshot.set(gid, PlatformOpenAI, []Account{a, b})
+			req := InflightEstimateRequest{Model: public, MaxTokens: 100, OpenAICompactPath: tc.compact}
+			if tc.compact {
+				req.OpenAIRequiredCapability = OpenAIEndpointCapabilityResponses
+			}
+			cost, ok := openai.EstimateInflightReservation(ctx, key, req)
+			require.Equal(t, tc.complete, ok)
+			require.InDelta(t, paid, cost, 1e-12)
+		})
+	}
+}
+
+func TestInflightDelegatedMessagesQuotesProtocolSpecificInput(t *testing.T) {
+	const raw, normalized = "gpt-5.4-xhigh", "gpt-5.4"
+	account := commandCodeTestAccount(3)
+	for _, tc := range []struct {
+		protocol string
+		want     []string
+	}{
+		{APIProtocolAnthropic, []string{raw}},
+		{APIProtocolChatCompletions, []string{normalized}},
+		{APIProtocolResponses, []string{normalized}},
+		{APIProtocolAdaptive, []string{raw, normalized}},
+	} {
+		t.Run(tc.protocol, func(t *testing.T) {
+			account.Credentials["api_protocol"] = tc.protocol
+			require.Equal(t, tc.want, openAIForwardMessagesBillingInputs(account, raw, ""))
+		})
+	}
+}
+
+func TestInflightDelegatedTextUpstreamRestrictionMatchesAttempt(t *testing.T) {
+	const gid = int64(721)
+	const public, channelInput, target = "shared-text", "vendor-input", "account-text"
+	rate := 0.25
+	for _, ep := range []string{CompositeRouteEndpointMessages, CompositeRouteEndpointChatCompletions} {
+		for _, allowed := range []string{target, channelInput} {
+			t.Run(ep+"/"+allowed, func(t *testing.T) {
+				group := &Group{ID: gid, Platform: PlatformComposite, RateMultiplier: 1, AllowMessagesDispatch: true, Status: StatusActive, Hydrated: true}
+				a := compositePoolTestAccount(1, PlatformOpenAI, gid, 0, map[string]any{public: target, channelInput: target})
+				a.Extra = map[string]any{"openai_passthrough": true, "openai_passthrough_model_filter": true}
+				if ep == CompositeRouteEndpointMessages {
+					// The account claims the public name. The channel input has no
+					// account mapping, so the Messages forwarder uses the group fallback.
+					a.Credentials["model_mapping"] = map[string]any{public: target}
+					group.MessagesDispatchModelConfig.ExactModelMappings = map[string]string{public: target}
+				}
+				ch := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{gid}, RestrictModels: true, BillingModelSource: BillingModelSourceUpstream,
+					ModelMapping: map[string]map[string]string{PlatformOpenAI: {public: channelInput}},
+					ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{allowed}, BillingMode: BillingModePerRequest, PerRequestPrice: &rate}}}
+				svc := newInflightEstimateGateway(t, newTestChannelService(makeStandardRepo(ch, map[int64]string{gid: PlatformComposite})))
+				attachInflightSnapshot(svc, &inflightSnapshotCacheStub{byBucket: map[string][]Account{inflightBucketKey(gid, PlatformOpenAI): {a}}})
+				ctx := WithCompositeRouteDecision(svc.withGroupContext(t.Context(), group), CompositeRouteDecision{Matched: true, GroupID: gid, PublicModel: public, Endpoint: ep, Source: CompositeRouteSourceAccountPool, RequiredClaimStrength: CompositeClaimExplicit, CandidatePlatforms: []string{PlatformOpenAI, PlatformAnthropic}})
+				wantDenied := allowed != target
+				check := newPoolAttemptOpenAIGateway(svc.channelService)
+				require.Equal(t, wantDenied, svc.isUpstreamModelRestrictedByChannel(ctx, gid, &a, public), "selector")
+				platformDenied, accountDenied := check.CompositePoolAttemptChannelRestrictionForEndpoint(WithResolvedTargetPlatform(ctx, a.Platform), &group.ID, &a, public, false, ep, group)
+				require.False(t, platformDenied)
+				require.Equal(t, wantDenied, accountDenied, "attempt")
+				amount, ok := svc.EstimateInflightReservation(ctx, &APIKey{Group: group, GroupID: &group.ID, User: &User{ID: 1}}, InflightEstimateRequest{Model: public, MaxTokens: 10})
+				require.Equal(t, !wantDenied, ok, "reservation")
+				if wantDenied {
+					require.Zero(t, amount)
+				} else {
+					require.InDelta(t, rate, amount, 1e-12)
+				}
+			})
+		}
+	}
 }

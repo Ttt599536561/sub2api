@@ -14,10 +14,10 @@ import (
 // SetContentModerationConfig holds live group rows until the setting is written.
 // Deletion takes FOR UPDATE on the group before cleaning this setting, so both
 // operations follow the same lock order: groups, then settings.
-func (r *settingRepository) SetContentModerationConfig(ctx context.Context, value string, groupIDs []int64, previous *string) error {
+func (r *settingRepository) SetContentModerationConfig(ctx context.Context, value string, groupIDs []int64, previous *service.Setting) (*service.Setting, error) {
 	tx, err := r.client.Tx(ctx)
 	if err != nil && !errors.Is(err, ent.ErrTxStarted) {
-		return err
+		return nil, err
 	}
 	client := r.client
 	if err == nil {
@@ -25,31 +25,31 @@ func (r *settingRepository) SetContentModerationConfig(ctx context.Context, valu
 		client = tx.Client()
 	}
 	if err := lockLiveGroups(ctx, client, groupIDs); err != nil {
-		return err
+		return nil, err
 	}
-	// An unrelated edit must not restore an exclusion list read before another write.
-	var result sql.Result
+	saved := &service.Setting{Key: service.SettingKeyContentModerationConfig, Value: value}
 	if previous == nil {
-		result, err = client.ExecContext(ctx, `INSERT INTO settings(key,value,updated_at) VALUES ($1,$2,NOW())
-			ON CONFLICT(key) DO NOTHING`, service.SettingKeyContentModerationConfig, value)
+		err = scanSingleRow(ctx, client, `INSERT INTO settings(key,value,updated_at) VALUES ($1,$2,clock_timestamp())
+            ON CONFLICT(key) DO NOTHING RETURNING id,updated_at`, []any{saved.Key, value}, &saved.ID, &saved.UpdatedAt)
 	} else {
-		result, err = client.ExecContext(ctx, `UPDATE settings SET value=$2, updated_at=NOW()
-			WHERE key=$1 AND value=$3`, service.SettingKeyContentModerationConfig, value, *previous)
+		// Advance the revision even on a clock adjustment or two writes within one microsecond.
+		err = scanSingleRow(ctx, client, `UPDATE settings
+            SET value=$2, updated_at=GREATEST(clock_timestamp(), updated_at + interval '1 microsecond')
+            WHERE key=$1 AND value=$3 AND id=$4 AND updated_at=$5 RETURNING id,updated_at`,
+			[]any{saved.Key, value, previous.Value, previous.ID, previous.UpdatedAt}, &saved.ID, &saved.UpdatedAt)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrContentModerationConfigChanged
 	}
 	if err != nil {
-		return err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if count == 0 {
-		return service.ErrContentModerationConfigChanged
+		return nil, err
 	}
 	if tx != nil {
-		return tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
 	}
-	return nil
+	return saved, nil
 }
 
 type settingRepository struct {
