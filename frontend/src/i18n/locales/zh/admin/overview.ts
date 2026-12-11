@@ -1279,6 +1279,8 @@ export default {
         enableAnyway: '仍然开启'
       },
       openaiFast: {
+        allowUserKey: '允许用户按密钥开启 Fast',
+        conflict: '请先关闭冲突项：{items}。',
         title: 'OpenAI Fast 模式',
         force: '强制使用 Fast（priority）',
         hint: '开启后，此分组的 OpenAI 请求会强制写入 service_tier=priority；全局 Fast/Flex 策略仍可过滤或拦截。保存后新请求立即生效，已建立的 WebSocket 会话需重连。',

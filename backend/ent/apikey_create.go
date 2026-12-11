@@ -79,6 +79,20 @@ func (_c *APIKeyCreate) SetKey(v string) *APIKeyCreate {
 	return _c
 }
 
+// SetUserFastEnabled sets the "user_fast_enabled" field.
+func (_c *APIKeyCreate) SetUserFastEnabled(v bool) *APIKeyCreate {
+	_c.mutation.SetUserFastEnabled(v)
+	return _c
+}
+
+// SetNillableUserFastEnabled sets the "user_fast_enabled" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableUserFastEnabled(v *bool) *APIKeyCreate {
+	if v != nil {
+		_c.SetUserFastEnabled(*v)
+	}
+	return _c
+}
+
 // SetName sets the "name" field.
 func (_c *APIKeyCreate) SetName(v string) *APIKeyCreate {
 	_c.mutation.SetName(v)
@@ -383,6 +397,10 @@ func (_c *APIKeyCreate) defaults() error {
 		v := apikey.DefaultUpdatedAt()
 		_c.mutation.SetUpdatedAt(v)
 	}
+	if _, ok := _c.mutation.UserFastEnabled(); !ok {
+		v := apikey.DefaultUserFastEnabled
+		_c.mutation.SetUserFastEnabled(v)
+	}
 	if _, ok := _c.mutation.Status(); !ok {
 		v := apikey.DefaultStatus
 		_c.mutation.SetStatus(v)
@@ -440,6 +458,9 @@ func (_c *APIKeyCreate) check() error {
 		if err := apikey.KeyValidator(v); err != nil {
 			return &ValidationError{Name: "key", err: fmt.Errorf(`ent: validator failed for field "APIKey.key": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.UserFastEnabled(); !ok {
+		return &ValidationError{Name: "user_fast_enabled", err: errors.New(`ent: missing required field "APIKey.user_fast_enabled"`)}
 	}
 	if _, ok := _c.mutation.Name(); !ok {
 		return &ValidationError{Name: "name", err: errors.New(`ent: missing required field "APIKey.name"`)}
@@ -526,6 +547,10 @@ func (_c *APIKeyCreate) createSpec() (*APIKey, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Key(); ok {
 		_spec.SetField(apikey.FieldKey, field.TypeString, value)
 		_node.Key = value
+	}
+	if value, ok := _c.mutation.UserFastEnabled(); ok {
+		_spec.SetField(apikey.FieldUserFastEnabled, field.TypeBool, value)
+		_node.UserFastEnabled = value
 	}
 	if value, ok := _c.mutation.Name(); ok {
 		_spec.SetField(apikey.FieldName, field.TypeString, value)
@@ -748,6 +773,18 @@ func (u *APIKeyUpsert) SetKey(v string) *APIKeyUpsert {
 // UpdateKey sets the "key" field to the value that was provided on create.
 func (u *APIKeyUpsert) UpdateKey() *APIKeyUpsert {
 	u.SetExcluded(apikey.FieldKey)
+	return u
+}
+
+// SetUserFastEnabled sets the "user_fast_enabled" field.
+func (u *APIKeyUpsert) SetUserFastEnabled(v bool) *APIKeyUpsert {
+	u.Set(apikey.FieldUserFastEnabled, v)
+	return u
+}
+
+// UpdateUserFastEnabled sets the "user_fast_enabled" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateUserFastEnabled() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldUserFastEnabled)
 	return u
 }
 
@@ -1168,6 +1205,20 @@ func (u *APIKeyUpsertOne) SetKey(v string) *APIKeyUpsertOne {
 func (u *APIKeyUpsertOne) UpdateKey() *APIKeyUpsertOne {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.UpdateKey()
+	})
+}
+
+// SetUserFastEnabled sets the "user_fast_enabled" field.
+func (u *APIKeyUpsertOne) SetUserFastEnabled(v bool) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetUserFastEnabled(v)
+	})
+}
+
+// UpdateUserFastEnabled sets the "user_fast_enabled" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateUserFastEnabled() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateUserFastEnabled()
 	})
 }
 
@@ -1806,6 +1857,20 @@ func (u *APIKeyUpsertBulk) SetKey(v string) *APIKeyUpsertBulk {
 func (u *APIKeyUpsertBulk) UpdateKey() *APIKeyUpsertBulk {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.UpdateKey()
+	})
+}
+
+// SetUserFastEnabled sets the "user_fast_enabled" field.
+func (u *APIKeyUpsertBulk) SetUserFastEnabled(v bool) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetUserFastEnabled(v)
+	})
+}
+
+// UpdateUserFastEnabled sets the "user_fast_enabled" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateUserFastEnabled() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateUserFastEnabled()
 	})
 }
 

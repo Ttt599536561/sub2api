@@ -752,6 +752,20 @@ func (_c *GroupCreate) SetNillableAllowLive(v *bool) *GroupCreate {
 	return _c
 }
 
+// SetAllowUserKeyFast sets the "allow_user_key_fast" field.
+func (_c *GroupCreate) SetAllowUserKeyFast(v bool) *GroupCreate {
+	_c.mutation.SetAllowUserKeyFast(v)
+	return _c
+}
+
+// SetNillableAllowUserKeyFast sets the "allow_user_key_fast" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableAllowUserKeyFast(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetAllowUserKeyFast(*v)
+	}
+	return _c
+}
+
 // SetForceOpenaiFast sets the "force_openai_fast" field.
 func (_c *GroupCreate) SetForceOpenaiFast(v bool) *GroupCreate {
 	_c.mutation.SetForceOpenaiFast(v)
@@ -1229,6 +1243,10 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultAllowLive
 		_c.mutation.SetAllowLive(v)
 	}
+	if _, ok := _c.mutation.AllowUserKeyFast(); !ok {
+		v := group.DefaultAllowUserKeyFast
+		_c.mutation.SetAllowUserKeyFast(v)
+	}
 	if _, ok := _c.mutation.ForceOpenaiFast(); !ok {
 		v := group.DefaultForceOpenaiFast
 		_c.mutation.SetForceOpenaiFast(v)
@@ -1451,6 +1469,9 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.AllowLive(); !ok {
 		return &ValidationError{Name: "allow_live", err: errors.New(`ent: missing required field "Group.allow_live"`)}
+	}
+	if _, ok := _c.mutation.AllowUserKeyFast(); !ok {
+		return &ValidationError{Name: "allow_user_key_fast", err: errors.New(`ent: missing required field "Group.allow_user_key_fast"`)}
 	}
 	if _, ok := _c.mutation.ForceOpenaiFast(); !ok {
 		return &ValidationError{Name: "force_openai_fast", err: errors.New(`ent: missing required field "Group.force_openai_fast"`)}
@@ -1761,6 +1782,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.AllowLive(); ok {
 		_spec.SetField(group.FieldAllowLive, field.TypeBool, value)
 		_node.AllowLive = value
+	}
+	if value, ok := _c.mutation.AllowUserKeyFast(); ok {
+		_spec.SetField(group.FieldAllowUserKeyFast, field.TypeBool, value)
+		_node.AllowUserKeyFast = value
 	}
 	if value, ok := _c.mutation.ForceOpenaiFast(); ok {
 		_spec.SetField(group.FieldForceOpenaiFast, field.TypeBool, value)
@@ -2885,6 +2910,18 @@ func (u *GroupUpsert) SetAllowLive(v bool) *GroupUpsert {
 // UpdateAllowLive sets the "allow_live" field to the value that was provided on create.
 func (u *GroupUpsert) UpdateAllowLive() *GroupUpsert {
 	u.SetExcluded(group.FieldAllowLive)
+	return u
+}
+
+// SetAllowUserKeyFast sets the "allow_user_key_fast" field.
+func (u *GroupUpsert) SetAllowUserKeyFast(v bool) *GroupUpsert {
+	u.Set(group.FieldAllowUserKeyFast, v)
+	return u
+}
+
+// UpdateAllowUserKeyFast sets the "allow_user_key_fast" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateAllowUserKeyFast() *GroupUpsert {
+	u.SetExcluded(group.FieldAllowUserKeyFast)
 	return u
 }
 
@@ -4200,6 +4237,20 @@ func (u *GroupUpsertOne) SetAllowLive(v bool) *GroupUpsertOne {
 func (u *GroupUpsertOne) UpdateAllowLive() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateAllowLive()
+	})
+}
+
+// SetAllowUserKeyFast sets the "allow_user_key_fast" field.
+func (u *GroupUpsertOne) SetAllowUserKeyFast(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAllowUserKeyFast(v)
+	})
+}
+
+// UpdateAllowUserKeyFast sets the "allow_user_key_fast" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateAllowUserKeyFast() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAllowUserKeyFast()
 	})
 }
 
@@ -5716,6 +5767,20 @@ func (u *GroupUpsertBulk) SetAllowLive(v bool) *GroupUpsertBulk {
 func (u *GroupUpsertBulk) UpdateAllowLive() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateAllowLive()
+	})
+}
+
+// SetAllowUserKeyFast sets the "allow_user_key_fast" field.
+func (u *GroupUpsertBulk) SetAllowUserKeyFast(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAllowUserKeyFast(v)
+	})
+}
+
+// UpdateAllowUserKeyFast sets the "allow_user_key_fast" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateAllowUserKeyFast() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAllowUserKeyFast()
 	})
 }
 

@@ -1281,6 +1281,8 @@ export default {
         enableAnyway: 'Enable anyway'
       },
       openaiFast: {
+        allowUserKey: 'Allow users to enable Fast per key',
+        conflict: 'Turn off the conflicting settings: {items}.',
         title: 'OpenAI Fast mode',
         force: 'Force Fast (priority)',
         hint: 'Forces service_tier=priority on OpenAI requests in this group. The global Fast/Flex policy can still filter or block it. New requests update immediately after saving; existing WebSocket sessions must reconnect.',

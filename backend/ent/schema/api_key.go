@@ -38,6 +38,7 @@ func (APIKey) Fields() []ent.Field {
 			MaxLen(128).
 			NotEmpty().
 			Unique(),
+		field.Bool("user_fast_enabled").Default(false),
 		field.String("name").
 			MaxLen(100).
 			NotEmpty(),

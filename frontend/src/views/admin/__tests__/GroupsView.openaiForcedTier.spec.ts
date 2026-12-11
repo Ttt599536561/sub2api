@@ -262,6 +262,22 @@ describe("GroupsView OpenAI forced service tier", () => {
     wrapper.unmount();
   });
 
+  it.each([
+    ["force_openai_fast", "force-openai-fast"],
+    ["force_openai_ultrafast", "force-openai-ultrafast"],
+    ["free_openai_fast", "free-openai-fast"],
+  ] as const)("blocks a conflicting %s and allows a one-save switch", async (field, control) => {
+    const wrapper = await openEditDialog({ ...sourceGroup, [field]: true });
+    await wrapper.get("#edit-allow-user-key-fast").trigger("click");
+    expect(wrapper.get('[role="alert"]').text()).toContain("admin.groups.openaiFast.conflict");
+    await wrapper.get("#edit-group-form").trigger("submit");
+    await flushPromises();
+    expect(updateGroup).not.toHaveBeenCalled();
+    await wrapper.get(`[data-testid="edit-${control}"]`).trigger("click");
+    expect(await submit(wrapper)).toMatchObject({ [field]: false, allow_user_key_fast: true });
+    wrapper.unmount();
+  });
+
   it("shows both switches off for a group that follows the client", async () => {
     const wrapper = await openEditDialog(sourceGroup);
 

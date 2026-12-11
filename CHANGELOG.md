@@ -6,6 +6,9 @@
 
 ## 2026-12-12
 
+- **v0.2.28-r8 支持用户按 API 密钥自选付费 Fast。** 分组授权后，用户可在每把密钥名称下开启。实际发出 priority 的请求按折扣后 Standard 实付的两倍结算，账号成本单独核算。升级应用迁移 282，完成网关切换后再开放授权。[规则与本地验收](tasks/prd-api-key-user-fast.md) · [r8 集成验收与升级](docs/changes/2026-12-12-user-key-fast-and-cache-share.md)
+- **用户端使用记录增加缓存 Token 百分比。** 总卡片显示当前筛选范围的缓存占比，每笔明细保留读取、创建数量并显示该笔占比。浏览器复用已有数据。[计算口径与浏览器验收](tasks/prd-user-usage-cache-share.md)
+
 - **v0.2.28-r7 增加分组管理「Responses 请求携带缓存键」。** 迁移 281 将新建和升级前的分组设为默认关闭。管理员保存后，下一笔 Responses 出站立即使用新值，覆盖跨副本、协议转换、透传和长连接内的下一轮生成。实际走 Chat Completions 的请求沿用原行为。[实现、升级影响与本机验收](docs/changes/2026-12-12-group-responses-prompt-cache-key.md)
 
 - **v0.2.28-r6 修复 r5 独立复审的十项问题。** 网关按结算采用的模型预留，易支付核账保留付款时间，旧配额表单保存时保留 Ollama 待刷用量。修正 Gemini 探测的选路和模型阈值，以及 Vertex 多协议拒绝收尾和工具参数精度。[逐项修复与验收](docs/changes/2026-12-12-v0228-r6-review-fixes.md)

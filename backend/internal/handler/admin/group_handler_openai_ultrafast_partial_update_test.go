@@ -46,6 +46,10 @@ func (r *ultrafastPartialUpdateGroupRepo) GetByID(_ context.Context, id int64) (
 	return &group, nil
 }
 
+func (r *ultrafastPartialUpdateGroupRepo) UpdateWithPolicies(ctx context.Context, group *service.Group, _ service.GroupPolicyUpdate) error {
+	return r.Update(ctx, group)
+}
+
 func (r *ultrafastPartialUpdateGroupRepo) Update(_ context.Context, group *service.Group) error {
 	r.saved = *group
 	r.updateCalls++
@@ -239,5 +243,43 @@ func TestGroupHandlerUpdateOpenAIFastPolicyPartialUpdates(t *testing.T) {
 				assert.Equal(t, []ultrafastPartialUpdatePolicy{wantPolicy}, invalidator.savedPolicies, "invalidation observes the saved policy")
 			})
 		}
+	}
+}
+
+func TestGroupHandlerUserKeyFastPartialUpdates(t *testing.T) {
+	for _, field := range []string{"force_openai_fast", "force_openai_ultrafast", "free_openai_fast"} {
+		t.Run(field, func(t *testing.T) {
+			repo := &ultrafastPartialUpdateGroupRepo{saved: service.Group{
+				ID: 42, Name: "original", Platform: service.PlatformOpenAI,
+				Status: service.StatusActive, RateMultiplier: 1,
+			}}
+			svc := service.NewAdminService(nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			router := gin.New()
+			router.PUT("/api/v1/admin/groups/:id", NewGroupHandler(svc, nil, nil).Update)
+			put := func(body string, status int) *httptest.ResponseRecorder {
+				t.Helper()
+				request := httptest.NewRequest(http.MethodPut, "/api/v1/admin/groups/42", strings.NewReader(body))
+				request.Header.Set("Content-Type", "application/json")
+				recorder := httptest.NewRecorder()
+				router.ServeHTTP(recorder, request)
+				require.Equal(t, status, recorder.Code, recorder.Body.String())
+				return recorder
+			}
+			put(fmt.Sprintf(`{"%s":true}`, field), http.StatusOK)
+			response := put(`{"name":"rejected","allow_user_key_fast":true}`, http.StatusBadRequest)
+			require.Contains(t, response.Body.String(), field)
+			require.Equal(t, "original", repo.saved.Name)
+			require.False(t, repo.saved.AllowUserKeyFast)
+			require.Equal(t, 1, repo.updateCalls)
+			put(fmt.Sprintf(`{"%s":false,"allow_user_key_fast":true}`, field), http.StatusOK)
+			require.True(t, repo.saved.AllowUserKeyFast)
+			response = put(fmt.Sprintf(`{"%s":true}`, field), http.StatusBadRequest)
+			require.Contains(t, response.Body.String(), field)
+			require.Equal(t, 2, repo.updateCalls)
+			require.True(t, repo.saved.AllowUserKeyFast)
+			put(`{"description":"older client"}`, http.StatusOK)
+			require.True(t, repo.saved.AllowUserKeyFast)
+		})
 	}
 }

@@ -100,7 +100,7 @@ func TestTokenInflightEstimateImageOnlyClassification(t *testing.T) {
 			req := responsesInflightEstimate(tc.model, []byte(tc.body))
 			require.Equal(t, tc.image, req.ImageOnlyRequest)
 			require.Equal(t, service.InflightEstimateToken, req.Kind, "classification must not change existing image-count billing semantics")
-			require.False(t, req.SkipGroupUltrafast, "token pricing must still use the group multiplier")
+			require.False(t, req.SkipForcedServiceTier, "token pricing must still use the group multiplier")
 			require.Equal(t, len(tc.body), req.BodyBytes)
 			require.Equal(t, tc.model, req.Model)
 		})

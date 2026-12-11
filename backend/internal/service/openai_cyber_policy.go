@@ -25,7 +25,7 @@ func setOpenAICyberBillingModel(c *gin.Context, model string) {
 
 // captureOpenAICyberBillingRequest replaces attempt/turn metadata with the final
 // outbound body. Missing fields intentionally clear values from a previous send.
-func captureOpenAICyberBillingRequest(c *gin.Context, body []byte, turnBillingModel ...string) {
+func captureOpenAICyberBillingRequest(c *gin.Context, keyFast bool, body []byte, turnBillingModel ...string) {
 	if c == nil {
 		return
 	}
@@ -35,10 +35,11 @@ func captureOpenAICyberBillingRequest(c *gin.Context, body []byte, turnBillingMo
 		billingModel = strings.TrimSpace(turnBillingModel[0])
 	}
 	c.Set(openAICyberBillingRequestKey, OpenAICyberBillingMetadata{
-		BillingModel:    billingModel,
-		UpstreamModel:   model,
-		ServiceTier:     optionalStringValue(extractOpenAIServiceTierFromBody(body)),
-		ReasoningEffort: optionalStringValue(extractOpenAIReasoningEffortFromBody(body, model)),
+		userKeyFastPolicy: keyFast,
+		BillingModel:      billingModel,
+		UpstreamModel:     model,
+		ServiceTier:       optionalStringValue(extractOpenAIServiceTierFromBody(body)),
+		ReasoningEffort:   optionalStringValue(extractOpenAIReasoningEffortFromBody(body, model)),
 	})
 }
 
@@ -52,6 +53,7 @@ var errOpenAICyberPolicyForwarded = errors.New("openai cyber_policy forwarded to
 // upstream billing facts after an errored forwarding path discards its result.
 // Every field is a value so clearing the next attempt cannot mutate a recorded mark.
 type OpenAICyberBillingMetadata struct {
+	userKeyFastPolicy             bool
 	BillingModel                  string
 	UpstreamModel                 string
 	ServiceTier                   string
@@ -89,6 +91,7 @@ func MarkOpsCyberPolicy(c *gin.Context, mark CyberPolicyMark) {
 			mark.Billing.BillingModel = request.BillingModel
 			mark.Billing.UpstreamModel = request.UpstreamModel
 			mark.Billing.ServiceTier = request.ServiceTier
+			mark.Billing.userKeyFastPolicy = request.userKeyFastPolicy
 			mark.Billing.ReasoningEffort = request.ReasoningEffort
 		}
 	}

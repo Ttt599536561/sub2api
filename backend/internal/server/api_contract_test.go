@@ -230,6 +230,7 @@ func TestAPIContracts(t *testing.T) {
 					"id": 100,
 					"user_id": 1,
 					"key": "sk_custom_1234567890",
+					"user_fast_enabled": false,
 					"name": "Key One",
 					"group_id": null,
 					"status": "active",
@@ -281,6 +282,7 @@ func TestAPIContracts(t *testing.T) {
 							"id": 100,
 							"user_id": 1,
 							"key": "sk_custom_1234567890",
+							"user_fast_enabled": false,
 							"name": "Key One",
 							"group_id": null,
 							"status": "active",
@@ -390,6 +392,7 @@ func TestAPIContracts(t *testing.T) {
 						"video_rate_multiplier": 0,
 						"claude_code_only": false,
 						"allow_messages_dispatch": false,
+						"allow_user_key_fast": false,
 						"allow_live": false,
 						"fallback_group_id": null,
 						"fallback_group_id_on_invalid_request": null,
@@ -1841,8 +1844,10 @@ func (stubGroupRepo) GetByIDLite(ctx context.Context, id int64) (*service.Group,
 	return nil, service.ErrGroupNotFound
 }
 
-func (s stubGroupRepo) UpdateWithResponsesPromptCacheKey(ctx context.Context, g *service.Group, enabled bool) error {
-	g.ResponsesPromptCacheKeyEnabled = enabled
+func (s stubGroupRepo) UpdateWithPolicies(ctx context.Context, g *service.Group, policy service.GroupPolicyUpdate) error {
+	if policy.ResponsesPromptCacheKeyEnabled != nil {
+		g.ResponsesPromptCacheKeyEnabled = *policy.ResponsesPromptCacheKeyEnabled
+	}
 	return s.Update(ctx, g)
 }
 

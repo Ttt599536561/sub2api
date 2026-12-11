@@ -190,7 +190,7 @@ func TestOpenAIResponsesWebSocket_FailedKeyRefreshKeepsConnectionGroup(t *testin
 
 type wsTurnAPIKeyLookupFunc func(ctx context.Context, key string) (*service.APIKey, error)
 
-func (f wsTurnAPIKeyLookupFunc) GetByKey(ctx context.Context, key string) (*service.APIKey, error) {
+func (f wsTurnAPIKeyLookupFunc) GetByKeyForWSTurnBilling(ctx context.Context, key string) (*service.APIKey, error) {
 	return f(ctx, key)
 }
 
@@ -377,6 +377,40 @@ func TestOpenAIResponsesWebSocket_UltrafastPolicySnapshotSurvivesGroupRefresh(t 
 					require.InDelta(t, wantReconnectTotal*0.3, reconnected.log.ActualCost, 1e-12,
 						"a new connection adopts the current policy and group rate")
 				})
+			}
+		})
+	}
+}
+
+func TestUserKeyFastWSRequiresReconnect(t *testing.T) {
+	for _, mode := range []string{service.OpenAIWSIngressModePassthrough, service.OpenAIWSIngressModeCtxPool} {
+		t.Run(mode, func(t *testing.T) {
+			repo := newWSGroupPricingAPIKeyRepoStub(1)
+			repo.apiKey.UserFastEnabled = true
+			repo.group.AllowUserKeyFast = true
+			keyService := newWSGroupPricingAPIKeyService(repo)
+			first := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+				firstPayload: wsGroupPricingFirst, secondPayload: wsGroupPricingSecond, ingressMode: mode,
+				apiKeyService: keyService, apiKeyCredential: wsGroupPricingKey,
+				afterFirstUpstreamRequest: func(*service.ChannelService) error {
+					return repo.adminUpdate(keyService, func(k *service.APIKey, g *service.Group) {
+						k.UserFastEnabled, g.AllowUserKeyFast = false, false
+						g.FreeOpenAIFast = true
+					})
+				},
+			})
+			require.Len(t, first.upstreamPayloads, 2)
+			reconnected := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+				firstPayload: wsGroupPricingFirst, ingressMode: mode, apiKeyService: keyService, apiKeyCredential: wsGroupPricingKey,
+			})
+			require.Empty(t, gjson.GetBytes(reconnected.upstreamFirstPayload, "service_tier").String())
+			require.Len(t, reconnected.logs, 1)
+			require.Greater(t, reconnected.logs[0].ActualCost, 0.0)
+			for i, body := range first.upstreamPayloads {
+				require.Equal(t, "priority", gjson.GetBytes(body, "service_tier").String())
+				require.NotNil(t, first.logs[i].ServiceTier)
+				require.Equal(t, "priority", *first.logs[i].ServiceTier)
+				require.InDelta(t, 2*reconnected.logs[0].ActualCost, first.logs[i].ActualCost, 1e-12)
 			}
 		})
 	}

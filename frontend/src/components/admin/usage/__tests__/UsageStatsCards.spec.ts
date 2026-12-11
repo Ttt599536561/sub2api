@@ -24,7 +24,7 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => messages[key] ?? key,
+      t: (key: string, params?: { percent: string }) => key === 'usage.cacheShare' ? `缓存${params?.percent}%` : messages[key] ?? key,
     }),
   }
 })
@@ -44,6 +44,22 @@ const stats = {
 }
 
 describe('UsageStatsCards', () => {
+  it('uses filtered raw totals only when enabled for the user view', async () => {
+    const wrapper = mount(UsageStatsCards, {
+      props: { stats: { ...stats, total_cache_tokens: 90, total_tokens: 1000 } },
+      global: { stubs: { Icon: true, Teleport: true } },
+    })
+    expect(wrapper.text()).not.toContain('9.00%')
+    await wrapper.setProps({ showCacheShare: true })
+    expect(wrapper.text()).toContain('9.00%')
+    await wrapper.setProps({ stats: { ...stats, total_cache_tokens: 90, total_tokens: 100 } })
+    expect(wrapper.text()).toContain('90.00%')
+    await wrapper.setProps({ stats: { ...stats, total_cache_tokens: 0, total_tokens: 10 } })
+    expect(wrapper.text()).toContain('0.00%')
+    await wrapper.setProps({ stats: { ...stats, total_cache_tokens: 0, total_tokens: 0 } })
+    expect(wrapper.text()).toContain('—')
+  })
+
   it('shows cache token breakdown values', () => {
     const wrapper = mount(UsageStatsCards, {
       props: {

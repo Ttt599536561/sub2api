@@ -111,6 +111,7 @@ func (s *OpenAIGatewayService) RecordCyberPolicyUsageLog(ctx context.Context, in
 		UpstreamResponseModel:         in.Billing.UpstreamResponseModel,
 		UpstreamResponseModelConflict: in.Billing.UpstreamResponseModelConflict,
 		UpstreamResponseServiceTier:   in.Billing.UpstreamResponseServiceTier,
+		userKeyFastPolicy:             in.Billing.userKeyFastPolicy,
 		ServiceTier:                   optionalTrimmedStringPtr(in.Billing.ServiceTier),
 		ReasoningEffort:               optionalTrimmedStringPtr(in.Billing.ReasoningEffort),
 		Stream:                        in.Stream,
@@ -334,13 +335,24 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if !isGrokVideoUsageResult(result, nil) {
 		ApplyOpenAIImageBillingResolution(result)
 	}
-	if openAIGroupUltrafastMultiplier(apiKey, result, optionalStringValue(result.ServiceTier)) != nil {
+	// A key-selected tier is a customer price commitment. Keep the outbound
+	// value for the user's log; reconcile the upstream account price independently.
+	selectedPriority := result.userKeyFastPolicy && optionalStringValue(result.ServiceTier) == OpenAIFastTierPriority
+	accountTier := result.ServiceTier
+	if result.userKeyFastPolicy {
+		resolution := ResolveOpenAIServiceTierBilling(billingAccount, optionalStringValue(result.ServiceTier), result.UpstreamResponseServiceTier)
+		if resolution.Downgraded {
+			accountTier = &resolution.Billing
+		}
+	} else if openAIGroupUltrafastMultiplier(apiKey, result, optionalStringValue(result.ServiceTier)) != nil {
 		// This group sells a fixed Ultrafast tier even when the upstream reports
 		// a lower tier. Keep UpstreamResponseServiceTier for the audit trail.
 		tier := OpenAIFastTierUltrafast
 		result.ServiceTier = &tier
+		accountTier = result.ServiceTier
 	} else {
 		logServiceTierBillingDowngrade("service.openai_gateway", account, result.RequestID, ApplyOpenAIServiceTierBillingResolution(billingAccount, result))
+		accountTier = result.ServiceTier
 	}
 
 	// OpenAI input_tokens 是总输入，包含缓存读取和缓存写入明细。
@@ -365,80 +377,99 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	multiplier, imageMultiplier := computePeakAwareMultipliers(apiKey, baseMultiplier, pricingAt)
 	videoMultiplier := resolveVideoRateMultiplier(apiKey, baseMultiplier)
 
-	var cost *CostBreakdown
 	billingModels := openAIUsageBillingModels(s.billingService, apiKey.Group, result, input.ChannelUsageFields, func(model string) *ResolvedPricing {
 		return s.resolveOpenAIChannelPricing(ctx, model, apiKey)
 	})
 	billingModels = s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, billingModels)
-	serviceTier := ""
-	if result.ServiceTier != nil {
-		serviceTier = strings.TrimSpace(*result.ServiceTier)
-	}
+	serviceTier := optionalStringValue(accountTier)
 	longContextBillingGate := openAILongContextBillingGate(billingAccount)
 	modelLongContextExempt := openAISubscriptionLongContextExempt(billingAccount, result)
-	cost, err = s.calculateOpenAIRecordUsageCost(
-		ctx,
-		result,
-		apiKey,
-		billingModels,
-		multiplier,
-		imageMultiplier,
-		videoMultiplier,
-		baseMultiplier,
-		tokens,
-		serviceTier,
-		longContextBillingGate,
-		modelLongContextExempt,
-		pricingAt,
-	)
-	if err != nil {
-		if !isUsagePricingUnavailableError(err) {
-			return err
-		}
-		// 定价缺失回到既有的全平台 fail-open 设计：零成本落账 + Warn 告警。
-		// ollama_cloud 的请求期拒绝已前移到上游 I/O 之前的定价预检（见
-		// openai_gateway_ollama_cloud_pricing_preflight.go）；记账阶段拒绝会在
-		// 上游已调用、响应已写给客户端之后连 usage 记录一起丢掉，比零成本记录
-		// 更难发现，故不再在此拒绝——本告警是「预检漏放」的观测依据。
-		logger.L().With(
-			zap.String("component", "service.openai_gateway"),
-			zap.Strings("billing_models", billingModels),
-			zap.String("requested_model", input.OriginalModel),
-			zap.String("mapped_model", input.ChannelMappedModel),
-			zap.String("upstream_model", result.UpstreamModel),
-			zap.Int64("api_key_id", apiKey.ID),
-			zap.Int64("account_id", account.ID),
-		).Warn("openai_usage.pricing_missing_record_zero_cost", zap.Error(err))
-		cost = &CostBreakdown{BillingMode: string(BillingModeToken)}
-	}
-	// response_model：按上游成功响应自报的模型计费（渠道显式开启才生效）。
-	// 采纳条件见 responseModelBillingDeclaration + hasIdentifiedOpenAIResponsePricing
-	// + responseModelBillingAdoptable。任一条件不满足都静默回落基线，即开启本模式前的
-	// 既有行为。响应模型与基线同名时直接跳过：重算必然同价，白跑一次定价解析。
-	baselineBillingModel := firstUsageBillingModel(billingModels)
-	if responseModel := responseModelBillingDeclaration(
-		input.BillingModelSource,
-		result.UpstreamResponseModel,
-		result.UpstreamResponseModelConflict,
-		result.ImageCount > 0 || result.VideoCount > 0 || result.WebSearchCalls > 0 ||
-			result.AudioUsage != nil || result.SearchCount > 0,
-	); responseModel != "" && !strings.EqualFold(responseModel, baselineBillingModel) {
-		if identified, responseChannelPriced := s.hasIdentifiedOpenAIResponsePricing(ctx, responseModel, apiKey); identified {
-			responseModels := s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, usageBillingModelCandidates(responseModel))
-			responseCost, responseErr := s.calculateOpenAIRecordUsageCost(
-				ctx, result, apiKey, responseModels, multiplier, imageMultiplier,
-				videoMultiplier, baseMultiplier, tokens, serviceTier, longContextBillingGate, modelLongContextExempt, pricingAt,
-			)
-			// 基线定价源以 baselineBillingModel 为准：它正是 calculateOpenAIRecordUsageCost
-			// 内部做渠道定价判断时使用的模型，且"首候选有渠道价"必然意味着首候选就是实际
-			// 定价基准（有渠道价就一定能算出价，循环不会落到后续候选）。
-			baselineChannelPriced := s.resolveOpenAIChannelPricing(ctx, baselineBillingModel, apiKey) != nil
-			if responseErr == nil && responseModelBillingAdoptable(cost, responseCost, baselineChannelPriced, responseChannelPriced) {
-				logResponseModelBillingApplied("service.openai_gateway", account, result.RequestID,
-					baselineBillingModel, responseModel, cost, responseCost)
-				billingModels = responseModels
-				cost = responseCost
+	quote := func(billingModels []string, serviceTier string) (*CostBreakdown, []string, error) {
+		cost, err := s.calculateOpenAIRecordUsageCost(
+			ctx,
+			result,
+			apiKey,
+			billingModels,
+			multiplier,
+			imageMultiplier,
+			videoMultiplier,
+			baseMultiplier,
+			tokens,
+			serviceTier,
+			longContextBillingGate,
+			modelLongContextExempt,
+			pricingAt,
+		)
+		if err != nil {
+			if !isUsagePricingUnavailableError(err) {
+				return nil, nil, err
 			}
+			// 定价缺失回到既有的全平台 fail-open 设计：零成本落账 + Warn 告警。
+			// ollama_cloud 的请求期拒绝已前移到上游 I/O 之前的定价预检（见
+			// openai_gateway_ollama_cloud_pricing_preflight.go）；记账阶段拒绝会在
+			// 上游已调用、响应已写给客户端之后连 usage 记录一起丢掉，比零成本记录
+			// 更难发现，故不再在此拒绝——本告警是「预检漏放」的观测依据。
+			logger.L().With(
+				zap.String("component", "service.openai_gateway"),
+				zap.Strings("billing_models", billingModels),
+				zap.String("requested_model", input.OriginalModel),
+				zap.String("mapped_model", input.ChannelMappedModel),
+				zap.String("upstream_model", result.UpstreamModel),
+				zap.Int64("api_key_id", apiKey.ID),
+				zap.Int64("account_id", account.ID),
+			).Warn("openai_usage.pricing_missing_record_zero_cost", zap.Error(err))
+			cost = &CostBreakdown{BillingMode: string(BillingModeToken)}
+		}
+		// response_model：按上游成功响应自报的模型计费（渠道显式开启才生效）。
+		// 采纳条件见 responseModelBillingDeclaration + hasIdentifiedOpenAIResponsePricing
+		// + responseModelBillingAdoptable。任一条件不满足都静默回落基线，即开启本模式前的
+		// 既有行为。响应模型与基线同名时直接跳过：重算必然同价，白跑一次定价解析。
+		baselineBillingModel := firstUsageBillingModel(billingModels)
+		if responseModel := responseModelBillingDeclaration(
+			input.BillingModelSource,
+			result.UpstreamResponseModel,
+			result.UpstreamResponseModelConflict,
+			result.ImageCount > 0 || result.VideoCount > 0 || result.WebSearchCalls > 0 ||
+				result.AudioUsage != nil || result.SearchCount > 0,
+		); responseModel != "" && !strings.EqualFold(responseModel, baselineBillingModel) {
+			if identified, responseChannelPriced := s.hasIdentifiedOpenAIResponsePricing(ctx, responseModel, apiKey); identified {
+				responseModels := s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, usageBillingModelCandidates(responseModel))
+				responseCost, responseErr := s.calculateOpenAIRecordUsageCost(
+					ctx, result, apiKey, responseModels, multiplier, imageMultiplier,
+					videoMultiplier, baseMultiplier, tokens, serviceTier, longContextBillingGate, modelLongContextExempt, pricingAt,
+				)
+				// 基线定价源以 baselineBillingModel 为准：它正是 calculateOpenAIRecordUsageCost
+				// 内部做渠道定价判断时使用的模型，且"首候选有渠道价"必然意味着首候选就是实际
+				// 定价基准（有渠道价就一定能算出价，循环不会落到后续候选）。
+				baselineChannelPriced := s.resolveOpenAIChannelPricing(ctx, baselineBillingModel, apiKey) != nil
+				if responseErr == nil && responseModelBillingAdoptable(cost, responseCost, baselineChannelPriced, responseChannelPriced) {
+					logResponseModelBillingApplied("service.openai_gateway", account, result.RequestID,
+						baselineBillingModel, responseModel, cost, responseCost)
+					billingModels = responseModels
+					cost = responseCost
+				}
+			}
+		}
+		return cost, billingModels, nil
+	}
+
+	originalBillingModels := billingModels
+	cost, billingModels, err := quote(billingModels, serviceTier)
+	if err != nil {
+		return err
+	}
+	if result.userKeyFastPolicy {
+		// Evaluate response-model adoption at Standard as well: a model can
+		// be cheaper at priority but more expensive at Standard.
+		if rank, known := serviceTierCostRank(serviceTier); !known || rank != 1 {
+			standard, _, err := quote(originalBillingModels, "")
+			if err != nil {
+				return err
+			}
+			cost.ActualCost = standard.ActualCost
+		}
+		if selectedPriority {
+			cost.ActualCost *= UserKeyFastChargeMultiplier
 		}
 	}
 
@@ -535,7 +566,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		UpstreamModel:            optionalTrimmedStringPtr(result.UpstreamModel),
 		UpstreamResponseModel:    optionalTrimmedStringPtr(result.UpstreamResponseModel),
 		UpstreamModelMismatch:    upstreamModelMismatch(sentModel, result.UpstreamResponseModel),
-		ServiceTier:              result.ServiceTier,
+		ServiceTier:              accountTier,
 		ReasoningEffort:          result.ReasoningEffort,
 		RequestedReasoningEffort: coalesceRequestedReasoningEffort(result.RequestedReasoningEffort, result.ReasoningEffort),
 		InboundEndpoint:          optionalTrimmedStringPtr(input.InboundEndpoint),
@@ -638,6 +669,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		)
 	}
 
+	if result.userKeyFastPolicy {
+		usageLog.ServiceTier = result.ServiceTier
+	}
 	simpleModeKeyRateLimitOnly := simpleModeKeyRateLimitBillingEnabled(s.cfg, apiKey)
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && !simpleModeKeyRateLimitOnly {
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
@@ -646,7 +680,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		return nil
 	}
 
-	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
+	applied, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
 		Cost:                       cost,
 		User:                       user,
 		APIKey:                     apiKey,
@@ -666,6 +700,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		return billingErr
 	}
 	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
+	if applied && selectedPriority {
+		logUserKeyFastSettlement(account, apiKey, result, serviceTier, cost.ActualCost)
+	}
 
 	return nil
 }

@@ -117,6 +117,7 @@ type APIKeyMutation struct {
 	updated_at         *time.Time
 	deleted_at         *time.Time
 	key                *string
+	user_fast_enabled  *bool
 	name               *string
 	status             *string
 	last_used_at       *time.Time
@@ -446,6 +447,42 @@ func (m *APIKeyMutation) OldKey(ctx context.Context) (v string, err error) {
 // ResetKey resets all changes to the "key" field.
 func (m *APIKeyMutation) ResetKey() {
 	m.key = nil
+}
+
+// SetUserFastEnabled sets the "user_fast_enabled" field.
+func (m *APIKeyMutation) SetUserFastEnabled(b bool) {
+	m.user_fast_enabled = &b
+}
+
+// UserFastEnabled returns the value of the "user_fast_enabled" field in the mutation.
+func (m *APIKeyMutation) UserFastEnabled() (r bool, exists bool) {
+	v := m.user_fast_enabled
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUserFastEnabled returns the old "user_fast_enabled" field's value of the APIKey entity.
+// If the APIKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyMutation) OldUserFastEnabled(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUserFastEnabled is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUserFastEnabled requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUserFastEnabled: %w", err)
+	}
+	return oldValue.UserFastEnabled, nil
+}
+
+// ResetUserFastEnabled resets all changes to the "user_fast_enabled" field.
+func (m *APIKeyMutation) ResetUserFastEnabled() {
+	m.user_fast_enabled = nil
 }
 
 // SetName sets the "name" field.
@@ -1534,7 +1571,7 @@ func (m *APIKeyMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *APIKeyMutation) Fields() []string {
-	fields := make([]string, 0, 23)
+	fields := make([]string, 0, 24)
 	if m.created_at != nil {
 		fields = append(fields, apikey.FieldCreatedAt)
 	}
@@ -1549,6 +1586,9 @@ func (m *APIKeyMutation) Fields() []string {
 	}
 	if m.key != nil {
 		fields = append(fields, apikey.FieldKey)
+	}
+	if m.user_fast_enabled != nil {
+		fields = append(fields, apikey.FieldUserFastEnabled)
 	}
 	if m.name != nil {
 		fields = append(fields, apikey.FieldName)
@@ -1622,6 +1662,8 @@ func (m *APIKeyMutation) Field(name string) (ent.Value, bool) {
 		return m.UserID()
 	case apikey.FieldKey:
 		return m.Key()
+	case apikey.FieldUserFastEnabled:
+		return m.UserFastEnabled()
 	case apikey.FieldName:
 		return m.Name()
 	case apikey.FieldGroupID:
@@ -1677,6 +1719,8 @@ func (m *APIKeyMutation) OldField(ctx context.Context, name string) (ent.Value, 
 		return m.OldUserID(ctx)
 	case apikey.FieldKey:
 		return m.OldKey(ctx)
+	case apikey.FieldUserFastEnabled:
+		return m.OldUserFastEnabled(ctx)
 	case apikey.FieldName:
 		return m.OldName(ctx)
 	case apikey.FieldGroupID:
@@ -1756,6 +1800,13 @@ func (m *APIKeyMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetKey(v)
+		return nil
+	case apikey.FieldUserFastEnabled:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUserFastEnabled(v)
 		return nil
 	case apikey.FieldName:
 		v, ok := value.(string)
@@ -2102,6 +2153,9 @@ func (m *APIKeyMutation) ResetField(name string) error {
 		return nil
 	case apikey.FieldKey:
 		m.ResetKey()
+		return nil
+	case apikey.FieldUserFastEnabled:
+		m.ResetUserFastEnabled()
 		return nil
 	case apikey.FieldName:
 		m.ResetName()
@@ -22164,6 +22218,7 @@ type GroupMutation struct {
 	allow_messages_dispatch                 *bool
 	responses_prompt_cache_key_enabled      *bool
 	allow_live                              *bool
+	allow_user_key_fast                     *bool
 	force_openai_fast                       *bool
 	force_openai_ultrafast                  *bool
 	free_openai_fast                        *bool
@@ -25099,6 +25154,42 @@ func (m *GroupMutation) ResetAllowLive() {
 	m.allow_live = nil
 }
 
+// SetAllowUserKeyFast sets the "allow_user_key_fast" field.
+func (m *GroupMutation) SetAllowUserKeyFast(b bool) {
+	m.allow_user_key_fast = &b
+}
+
+// AllowUserKeyFast returns the value of the "allow_user_key_fast" field in the mutation.
+func (m *GroupMutation) AllowUserKeyFast() (r bool, exists bool) {
+	v := m.allow_user_key_fast
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAllowUserKeyFast returns the old "allow_user_key_fast" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldAllowUserKeyFast(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAllowUserKeyFast is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAllowUserKeyFast requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAllowUserKeyFast: %w", err)
+	}
+	return oldValue.AllowUserKeyFast, nil
+}
+
+// ResetAllowUserKeyFast resets all changes to the "allow_user_key_fast" field.
+func (m *GroupMutation) ResetAllowUserKeyFast() {
+	m.allow_user_key_fast = nil
+}
+
 // SetForceOpenaiFast sets the "force_openai_fast" field.
 func (m *GroupMutation) SetForceOpenaiFast(b bool) {
 	m.force_openai_fast = &b
@@ -26108,7 +26199,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 71)
+	fields := make([]string, 0, 72)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -26273,6 +26364,9 @@ func (m *GroupMutation) Fields() []string {
 	}
 	if m.allow_live != nil {
 		fields = append(fields, group.FieldAllowLive)
+	}
+	if m.allow_user_key_fast != nil {
+		fields = append(fields, group.FieldAllowUserKeyFast)
 	}
 	if m.force_openai_fast != nil {
 		fields = append(fields, group.FieldForceOpenaiFast)
@@ -26440,6 +26534,8 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.ResponsesPromptCacheKeyEnabled()
 	case group.FieldAllowLive:
 		return m.AllowLive()
+	case group.FieldAllowUserKeyFast:
+		return m.AllowUserKeyFast()
 	case group.FieldForceOpenaiFast:
 		return m.ForceOpenaiFast()
 	case group.FieldForceOpenaiUltrafast:
@@ -26591,6 +26687,8 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldResponsesPromptCacheKeyEnabled(ctx)
 	case group.FieldAllowLive:
 		return m.OldAllowLive(ctx)
+	case group.FieldAllowUserKeyFast:
+		return m.OldAllowUserKeyFast(ctx)
 	case group.FieldForceOpenaiFast:
 		return m.OldForceOpenaiFast(ctx)
 	case group.FieldForceOpenaiUltrafast:
@@ -27016,6 +27114,13 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetAllowLive(v)
+		return nil
+	case group.FieldAllowUserKeyFast:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAllowUserKeyFast(v)
 		return nil
 	case group.FieldForceOpenaiFast:
 		v, ok := value.(bool)
@@ -27804,6 +27909,9 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldAllowLive:
 		m.ResetAllowLive()
+		return nil
+	case group.FieldAllowUserKeyFast:
+		m.ResetAllowUserKeyFast()
 		return nil
 	case group.FieldForceOpenaiFast:
 		m.ResetForceOpenaiFast()

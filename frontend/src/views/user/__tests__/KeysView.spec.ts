@@ -300,6 +300,29 @@ describe('user KeysView column settings', () => {
     isCurrentStep.mockReturnValue(false)
   })
 
+  it('saves only the selected key, restores it after a failure, and hides unauthorized controls', async () => {
+    const base = createApiKey()
+    const group = { id: 7, allow_user_key_fast: true }
+    const keys = [1, 2].map(id => ({ ...base, id, group_id: group.id, group }))
+    listKeys.mockResolvedValue({ items: [...keys, { ...base, id: 3 }], total: 3, page: 1, pages: 1 })
+    updateKey.mockResolvedValueOnce({ ...keys[0], user_fast_enabled: true })
+    const wrapper = await mountView()
+    const switches = wrapper.findAll('[role="switch"]')
+    expect(switches).toHaveLength(2)
+    await switches[0].trigger('click')
+    await flushPromises()
+    expect(updateKey).toHaveBeenCalledWith(1, { user_fast_enabled: true })
+    expect(switches[0].attributes('aria-checked')).toBe('true')
+    expect(switches[1].attributes('aria-checked')).toBe('false')
+
+    updateKey.mockRejectedValueOnce(new Error('Save rejected'))
+    await switches[0].trigger('click')
+    await flushPromises()
+    expect(switches[0].attributes('aria-checked')).toBe('true')
+    expect(showError).toHaveBeenCalledWith('Save rejected')
+    wrapper.unmount()
+  })
+
   it.each([
     { platform: 'openai', choice: 'codexHttp', app: 'codex', webSocket: false },
     { platform: 'openai', choice: 'codexWebSocket', app: 'codex', webSocket: true },

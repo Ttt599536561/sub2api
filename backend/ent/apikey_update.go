@@ -86,6 +86,20 @@ func (_u *APIKeyUpdate) SetNillableKey(v *string) *APIKeyUpdate {
 	return _u
 }
 
+// SetUserFastEnabled sets the "user_fast_enabled" field.
+func (_u *APIKeyUpdate) SetUserFastEnabled(v bool) *APIKeyUpdate {
+	_u.mutation.SetUserFastEnabled(v)
+	return _u
+}
+
+// SetNillableUserFastEnabled sets the "user_fast_enabled" field if the given value is not nil.
+func (_u *APIKeyUpdate) SetNillableUserFastEnabled(v *bool) *APIKeyUpdate {
+	if v != nil {
+		_u.SetUserFastEnabled(*v)
+	}
+	return _u
+}
+
 // SetName sets the "name" field.
 func (_u *APIKeyUpdate) SetName(v string) *APIKeyUpdate {
 	_u.mutation.SetName(v)
@@ -590,6 +604,9 @@ func (_u *APIKeyUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.Key(); ok {
 		_spec.SetField(apikey.FieldKey, field.TypeString, value)
 	}
+	if value, ok := _u.mutation.UserFastEnabled(); ok {
+		_spec.SetField(apikey.FieldUserFastEnabled, field.TypeBool, value)
+	}
 	if value, ok := _u.mutation.Name(); ok {
 		_spec.SetField(apikey.FieldName, field.TypeString, value)
 	}
@@ -869,6 +886,20 @@ func (_u *APIKeyUpdateOne) SetKey(v string) *APIKeyUpdateOne {
 func (_u *APIKeyUpdateOne) SetNillableKey(v *string) *APIKeyUpdateOne {
 	if v != nil {
 		_u.SetKey(*v)
+	}
+	return _u
+}
+
+// SetUserFastEnabled sets the "user_fast_enabled" field.
+func (_u *APIKeyUpdateOne) SetUserFastEnabled(v bool) *APIKeyUpdateOne {
+	_u.mutation.SetUserFastEnabled(v)
+	return _u
+}
+
+// SetNillableUserFastEnabled sets the "user_fast_enabled" field if the given value is not nil.
+func (_u *APIKeyUpdateOne) SetNillableUserFastEnabled(v *bool) *APIKeyUpdateOne {
+	if v != nil {
+		_u.SetUserFastEnabled(*v)
 	}
 	return _u
 }
@@ -1406,6 +1437,9 @@ func (_u *APIKeyUpdateOne) sqlSave(ctx context.Context) (_node *APIKey, err erro
 	}
 	if value, ok := _u.mutation.Key(); ok {
 		_spec.SetField(apikey.FieldKey, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.UserFastEnabled(); ok {
+		_spec.SetField(apikey.FieldUserFastEnabled, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.Name(); ok {
 		_spec.SetField(apikey.FieldName, field.TypeString, value)

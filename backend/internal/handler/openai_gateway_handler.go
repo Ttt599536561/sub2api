@@ -2631,9 +2631,9 @@ func (p *openAIWSTurnPricing) currentOr(fallback time.Time) time.Time {
 }
 
 // openAIWSTurnAPIKeyLookup 是后续 turn 重取 API Key 认证快照的入口
-// （APIKeyService.GetByKey：经 L1/L2 认证缓存，未命中才回源）。
+// 经 L1/L2 缓存取价，授权沿用建连快照。
 type openAIWSTurnAPIKeyLookup interface {
-	GetByKey(ctx context.Context, key string) (*service.APIKey, error)
+	GetByKeyForWSTurnBilling(ctx context.Context, key string) (*service.APIKey, error)
 }
 
 // openAIWSTurnBillingAPIKeys 按 turn 号保存每个 turn 计费用的 API Key 快照。
@@ -2697,7 +2697,7 @@ func refreshOpenAIWSTurnBillingAPIKey(ctx context.Context, lookup openAIWSTurnAP
 	if lookup == nil || conn == nil || conn.Key == "" || conn.GroupID == nil || conn.Group == nil {
 		return conn
 	}
-	latest, err := lookup.GetByKey(ctx, conn.Key)
+	latest, err := lookup.GetByKeyForWSTurnBilling(ctx, conn.Key)
 	if err != nil || latest == nil || latest.ID != conn.ID || latest.GroupID == nil || *latest.GroupID != *conn.GroupID {
 		return conn
 	}
@@ -2711,6 +2711,11 @@ func refreshOpenAIWSTurnBillingAPIKey(ctx context.Context, lookup openAIWSTurnAP
 	// its request-policy snapshot. Clone the cache value before retaining it.
 	billingGroup := *group
 	billingGroup.ForceOpenAIUltrafast = conn.Group.ForceOpenAIUltrafast
+	billingGroup.AllowUserKeyFast = conn.Group.AllowUserKeyFast
+	if conn.IsUserFastEnabled() {
+		// Later administrative modes must not override this connection's paid selection.
+		billingGroup.FreeOpenAIFast = false
+	}
 	turnKey := *conn
 	turnKey.Group = &billingGroup
 	return &turnKey

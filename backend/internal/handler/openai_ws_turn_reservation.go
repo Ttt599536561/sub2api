@@ -40,7 +40,13 @@ func (r *openAIWSTurnReservations) reserve(ctx context.Context, turn int, billin
 	}
 	if fresh != nil && fresh.Group != nil && apiKey != nil {
 		keyCopy := *apiKey
-		keyCopy.Group = fresh.Group
+		// Refresh the subscription prices while keeping the connection's Fast policy.
+		group := *fresh.Group
+		if apiKey.Group != nil && apiKey.Group.ID == group.ID {
+			group.AllowUserKeyFast = apiKey.Group.AllowUserKeyFast
+			group.ForceOpenAIUltrafast = apiKey.Group.ForceOpenAIUltrafast
+		}
+		keyCopy.Group = &group
 		apiKey = &keyCopy
 	}
 	// Recompute transport/account mapping from this payload, never the first frame.

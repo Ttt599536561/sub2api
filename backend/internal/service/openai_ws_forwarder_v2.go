@@ -345,7 +345,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		return nil, err
 	}
 
-	captureOpenAICyberBillingRequest(c, payloadAsJSONBytes(payload))
+	captureOpenAICyberBillingRequest(c, userKeyFastPolicyApplies(ctx, account), payloadAsJSONBytes(payload))
 	if err := lease.WriteJSONWithContextTimeout(ctx, payload, s.openAIWSWriteTimeout()); err != nil {
 		lease.MarkBroken()
 		logOpenAIWSModeInfo(
@@ -429,6 +429,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			UpstreamModel:                 mappedModel,
 			UpstreamResponseModel:         responseModelObserver.Model(),
 			UpstreamResponseModelConflict: responseModelObserver.Conflict(),
+			userKeyFastPolicy:             userKeyFastPolicyApplies(ctx, account),
 			UpstreamResponseServiceTier:   responseModelObserver.ServiceTier(),
 			ServiceTier:                   resolvedOpenAIUpstreamServiceTierFromObserver(responseModelObserver, extractOpenAIServiceTier(reqBody)),
 			ReasoningEffort:               extractOpenAIReasoningEffort(reqBody, mappedModel, originalModel),

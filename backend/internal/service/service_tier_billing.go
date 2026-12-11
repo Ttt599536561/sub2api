@@ -131,3 +131,10 @@ func logServiceTierBillingDowngrade(component string, account *Account, requestI
 	}
 	slog.Info("billing.service_tier_downgraded", attrs...)
 }
+
+func logUserKeyFastSettlement(account *Account, key *APIKey, result *OpenAIForwardResult, accountServiceTier string, userCharge float64) {
+	slog.Info("billing.user_key_fast_settled",
+		"request_id", result.RequestID, "account_id", account.ID, "api_key_id", key.ID,
+		"outbound_tier", OpenAIFastTierPriority, "response_tier", result.UpstreamResponseServiceTier,
+		"user_billed_tier", OpenAIFastTierPriority, "account_billed_tier", accountServiceTier, "user_charge", userCharge)
+}

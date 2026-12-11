@@ -49,8 +49,18 @@ type GroupDuplicateRepository interface {
 	CreateFromSource(ctx context.Context, group *Group, sourceGroupID int64) error
 }
 
+// GroupPolicyUpdate carries only the normalized policy fields changed by this edit.
+// Other columns keep their committed values even if an older form saves concurrently.
+type GroupPolicyUpdate struct {
+	ResponsesPromptCacheKeyEnabled *bool
+	AllowUserKeyFast               *bool
+	ForceOpenAIFast                *bool
+	ForceOpenAIUltrafast           *bool
+	FreeOpenAIFast                 *bool
+}
+
 type groupPolicyWriter interface {
-	UpdateWithResponsesPromptCacheKey(context.Context, *Group, bool) error
+	UpdateWithPolicies(context.Context, *Group, GroupPolicyUpdate) error
 }
 
 // AdminGroupRepository makes the group-duplication write capability an explicit

@@ -27,8 +27,9 @@ import (
 )
 
 var (
-	ErrAPIKeyNotFound  = infraerrors.NotFound("API_KEY_NOT_FOUND", "api key not found")
-	ErrGroupNotAllowed = infraerrors.Forbidden("GROUP_NOT_ALLOWED", "user is not allowed to bind this group")
+	ErrAPIKeyNotFound     = infraerrors.NotFound("API_KEY_NOT_FOUND", "api key not found")
+	ErrUserFastNotAllowed = infraerrors.Forbidden("USER_KEY_FAST_NOT_ALLOWED", "group does not authorize this key to enable Fast")
+	ErrGroupNotAllowed    = infraerrors.Forbidden("GROUP_NOT_ALLOWED", "user is not allowed to bind this group")
 	// ErrAPIKeyExists is internal only: it may describe a unique-constraint race
 	// or an existing key owned by another user. It must never reach API clients,
 	// otherwise key creation becomes an API key existence oracle.
@@ -74,11 +75,12 @@ const (
 // 若编辑 Key 时无条件整行回写，并发累计的配额与限流计数就会被旧快照覆盖。
 // 因此调用方必须显式声明要改的列。
 type APIKeyUpdateFields struct {
-	Name      bool
-	Status    bool
-	Quota     bool
-	GroupID   bool
-	ExpiresAt bool
+	UserFastEnabled bool
+	Name            bool
+	Status          bool
+	Quota           bool
+	GroupID         bool
+	ExpiresAt       bool
 	// QuotaUsed 仅供"重置配额用量"路径声明；常规计费走 IncrementQuotaUsed。
 	QuotaUsed bool
 	// RateLimits 覆盖 rate_limit_5h / _1d / _7d 三个阈值。
@@ -242,11 +244,12 @@ type CreateAPIKeyRequest struct {
 
 // UpdateAPIKeyRequest 更新API Key请求
 type UpdateAPIKeyRequest struct {
-	Name        *string   `json:"name"`
-	GroupID     *int64    `json:"group_id"`
-	Status      *string   `json:"status"`
-	IPWhitelist *[]string `json:"ip_whitelist"` // IP 白名单（nil 不修改，空数组清空）
-	IPBlacklist *[]string `json:"ip_blacklist"` // IP 黑名单（nil 不修改，空数组清空）
+	UserFastEnabled *bool     `json:"user_fast_enabled"`
+	Name            *string   `json:"name"`
+	GroupID         *int64    `json:"group_id"`
+	Status          *string   `json:"status"`
+	IPWhitelist     *[]string `json:"ip_whitelist"` // IP 白名单（nil 不修改，空数组清空）
+	IPBlacklist     *[]string `json:"ip_blacklist"` // IP 黑名单（nil 不修改，空数组清空）
 
 	// Quota fields
 	Quota           *float64   `json:"quota"`       // Quota limit in USD (nil = no change, 0 = unlimited)
@@ -755,8 +758,78 @@ func (s *APIKeyService) GetByID(ctx context.Context, id int64) (*APIKey, error) 
 	return apiKey, nil
 }
 
-// GetByKey 根据Key字符串获取API Key（用于认证）
+// APIKeyFastPolicy is read once at authentication. An in-flight HTTP retry or
+// an established WebSocket uses its own copy, even when another replica edits the grant.
+type APIKeyFastPolicy struct {
+	GroupID          int64
+	Platform         string
+	AllowUserKeyFast bool
+	UserFastEnabled  bool
+	ForceFast        bool
+	ForceUltrafast   bool
+	FreeFast         bool
+}
+
+func (p APIKeyFastPolicy) matchesBinding(key *APIKey) bool {
+	if key.GroupID == nil {
+		return p.GroupID == 0
+	}
+	if *key.GroupID != p.GroupID {
+		return false
+	}
+	if key.Group == nil {
+		return p.Platform == ""
+	}
+	return key.Group.Platform == p.Platform
+}
+
+type APIKeyFastPolicyReader interface {
+	GetAPIKeyFastPolicy(context.Context, int64) (APIKeyFastPolicy, error)
+}
+
 func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, error) {
+	apiKey, err := s.getCachedAPIKey(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	reader, ok := s.apiKeyRepo.(APIKeyFastPolicyReader)
+	if !ok {
+		return apiKey, nil
+	}
+	policy, err := reader.GetAPIKeyFastPolicy(ctx, apiKey.ID)
+	if err != nil {
+		return nil, err
+	}
+	// A cached key can still reference its former group after a concurrent move.
+	// Reload the complete binding before using the new group's prices and grant.
+	if !policy.matchesBinding(apiKey) {
+		apiKey, err = s.lookupAPIKeyForAuth(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		apiKey.Key = key
+		s.compileAPIKeyIPRules(apiKey)
+		if !policy.matchesBinding(apiKey) {
+			return nil, infraerrors.ServiceUnavailable("API_KEY_BINDING_CHANGED", "API key binding changed during authentication; retry the request")
+		}
+	}
+	apiKey.UserFastEnabled = policy.UserFastEnabled
+	if apiKey.Group != nil {
+		apiKey.Group.AllowUserKeyFast = policy.AllowUserKeyFast
+		apiKey.Group.ForceOpenAIFast = policy.ForceFast
+		apiKey.Group.ForceOpenAIUltrafast = policy.ForceUltrafast
+		apiKey.Group.FreeOpenAIFast = policy.FreeFast
+	}
+	return apiKey, nil
+}
+
+// GetByKeyForWSTurnBilling refreshes prices on an already authenticated connection.
+// The caller retains the connection's Fast policy. New requests must authenticate via GetByKey.
+func (s *APIKeyService) GetByKeyForWSTurnBilling(ctx context.Context, key string) (*APIKey, error) {
+	return s.getCachedAPIKey(ctx, key)
+}
+
+func (s *APIKeyService) getCachedAPIKey(ctx context.Context, key string) (*APIKey, error) {
 	// 非 UTF-8 的 key 不可能存在（生成和自定义的 key 都是 ASCII），且 Postgres 会以
 	// invalid byte sequence 拒绝该参数；直接按不存在处理，避免返回 500。
 	if len(key) == 0 || len(key) > MaxAPIKeyCredentialBytes || !utf8.ValidString(key) {
@@ -870,10 +943,24 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 			return nil, ErrGroupNotAllowed
 		}
 
+		if apiKey.GroupID == nil || *apiKey.GroupID != *req.GroupID {
+			if req.UserFastEnabled != nil && *req.UserFastEnabled {
+				return nil, ErrUserFastNotAllowed
+			}
+			apiKey.UserFastEnabled = false
+			fields.GroupID = true
+		}
 		apiKey.GroupID = req.GroupID
-		fields.GroupID = true
+		apiKey.Group = group
 	}
 
+	if req.UserFastEnabled != nil {
+		if *req.UserFastEnabled && (apiKey.GroupID == nil || apiKey.Group == nil || !apiKey.Group.AllowUserKeyFast) {
+			return nil, ErrUserFastNotAllowed
+		}
+		apiKey.UserFastEnabled = *req.UserFastEnabled
+		fields.UserFastEnabled = true
+	}
 	if req.Status != nil {
 		apiKey.Status = *req.Status
 		fields.Status = true

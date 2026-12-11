@@ -80,6 +80,11 @@ func Key(v string) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldKey, v))
 }
 
+// UserFastEnabled applies equality check predicate on the "user_fast_enabled" field. It's identical to UserFastEnabledEQ.
+func UserFastEnabled(v bool) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldUserFastEnabled, v))
+}
+
 // Name applies equality check predicate on the "name" field. It's identical to NameEQ.
 func Name(v string) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldName, v))
@@ -373,6 +378,16 @@ func KeyEqualFold(v string) predicate.APIKey {
 // KeyContainsFold applies the ContainsFold predicate on the "key" field.
 func KeyContainsFold(v string) predicate.APIKey {
 	return predicate.APIKey(sql.FieldContainsFold(FieldKey, v))
+}
+
+// UserFastEnabledEQ applies the EQ predicate on the "user_fast_enabled" field.
+func UserFastEnabledEQ(v bool) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldUserFastEnabled, v))
+}
+
+// UserFastEnabledNEQ applies the NEQ predicate on the "user_fast_enabled" field.
+func UserFastEnabledNEQ(v bool) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNEQ(FieldUserFastEnabled, v))
 }
 
 // NameEQ applies the EQ predicate on the "name" field.

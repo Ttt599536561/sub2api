@@ -416,8 +416,8 @@ type InflightEstimateRequest struct {
 	BodyBytes int
 	MaxTokens int
 	Kind      InflightEstimateKind
-	// SkipGroupUltrafast retains standard token estimates for dedicated non-generation endpoints.
-	SkipGroupUltrafast bool
+	// SkipForcedServiceTier retains standard token estimates for dedicated non-generation endpoints.
+	SkipForcedServiceTier bool
 	// ImageOnlyRequest exempts flat image fees, not token prices, from forced Ultrafast.
 	ImageOnlyRequest bool
 	// ImageToolModel may survive the image bridge instead of the account-mapped model.
@@ -619,7 +619,14 @@ func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey) (text, 
 			rate = d.userGroupRate(ctx, apiKey.User.ID, *apiKey.GroupID, rate)
 		}
 	}
-	return computePeakAwareMultipliers(apiKey, rate, timezone.Now())
+	return computePeakAwareMultipliers(apiKey, rate, inflightPricingAt(ctx))
+}
+
+func inflightPricingAt(ctx context.Context) time.Time {
+	if at := RequestPricingAtFromContext(ctx); !at.IsZero() {
+		return at
+	}
+	return timezone.Now()
 }
 
 func tokenCounts(cfg config.InflightReservationConfig, bodyBytes, maxTokens int) (int, int) {
@@ -760,13 +767,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		if d.billing == nil {
 			return 0
 		}
-		pricingAt, hasPricingAt := gatewayTokenRequestPricingAtFromContext(ctx)
-		if !hasPricingAt && ctx != nil {
-			pricingAt, hasPricingAt = openAIPricingAtFromContext(ctx)
-		}
-		if !hasPricingAt {
-			pricingAt = timezone.Now()
-		}
+		pricingAt := inflightPricingAt(ctx)
 		// Apply settlement rules to the estimated token counts, including the
 		// group's context-pricing switch,
 		// catalog ladders and channel/official time pricing.
@@ -879,6 +880,16 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		// 免费分组：不计费，也无需预留。
 		return 0, true
 	}
+	keyFast := req.Kind == InflightEstimateToken && !req.SkipForcedServiceTier && apiKey.IsUserFastEnabled()
+	if keyFast && openAIFastPolicySettingsFromContext(ctx) == nil {
+		var settings *SettingService
+		if d.openAI != nil {
+			settings = d.openAI.settingService
+		} else if d.gateway != nil {
+			settings = d.gateway.settingService
+		}
+		ctx = withOpenAIFastPolicyContext(ctx, requestOpenAIFastPolicy(ctx, settings))
+	}
 	composite := apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite
 	var candidates []string
 	if composite {
@@ -895,6 +906,12 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 			platform = PlatformFromAPIKey(apiKey)
 		}
 		candidates = []string{NormalizeOpenAICompatiblePlatform(platform)}
+	}
+	// A scoped global filter can give two accounts forwarding the same billing
+	// model different outbound tiers. Price each eligible route before taking the maximum.
+	if len(candidates) == 0 && keyFast && QuotaPlatform(ctx, apiKey) == PlatformOpenAI &&
+		(d.snapshot != nil || (d.openAI != nil && d.openAI.accountRepo != nil)) {
+		candidates = []string{PlatformOpenAI}
 	}
 	if len(candidates) > 0 {
 		if d.openAI != nil {
@@ -924,7 +941,33 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		logInflightUnpriced(req.Model, apiKey.GroupID)
 		return 0, false
 	}
+	if keyFast && QuotaPlatform(ctx, apiKey) == PlatformOpenAI {
+		best *= inflightUserFastFactor(ctx, apiKey, nil, req.Model)
+	}
 	return best, true
+}
+
+// With no account snapshot, take the highest possible quote across OpenAI
+// credential types. A policy that filters every route still gets Standard.
+func inflightUserFastFactor(ctx context.Context, key *APIKey, account *Account, wireModel string) float64 {
+	settings := openAIFastPolicySettingsFromContext(ctx)
+	if settings == nil || len(settings.Rules) == 0 {
+		return UserKeyFastChargeMultiplier
+	}
+	if account == nil {
+		oauth := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+		apiKey := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+		return math.Max(inflightUserFastFactor(ctx, key, oauth, wireModel), inflightUserFastFactor(ctx, key, apiKey, wireModel))
+	}
+	action, _ := evaluateOpenAIFastPolicyWithSettings(settings, key.User.ID, account, wireModel, OpenAIFastTierPriority)
+	switch action {
+	case BetaPolicyActionBlock:
+		return 0
+	case BetaPolicyActionFilter:
+		return 1
+	default:
+		return UserKeyFastChargeMultiplier
+	}
 }
 
 type inflightPoolQuote struct {
@@ -997,6 +1040,18 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 	} else if endpoint == CompositeRouteEndpointMessages {
 		messagesFallback = key.Group.MessagesDispatchModelForRoute(selectionCtx, routed)
 	}
+	keyFast := platform == PlatformOpenAI && req.Kind == InflightEstimateToken && !req.SkipForcedServiceTier && key.IsUserFastEnabled()
+	quoteRoute := func(model string, account *Account, wireModel string) inflightPoolQuote {
+		q := quoteModel(model)
+		if keyFast && (account == nil || account.Platform == PlatformOpenAI) {
+			if account != nil && endpoint == CompositeRouteEndpointMessages &&
+				resolveUpstreamProtocol(account, APIProtocolAnthropic, wireModel, nil) == APIProtocolAnthropic {
+				return q
+			}
+			q.cost *= inflightUserFastFactor(ctx, key, account, wireModel)
+		}
+		return q
+	}
 	ordinaryMessages := d.openAI != nil && endpoint == CompositeRouteEndpointMessages && (key.Group == nil || key.Group.Platform != PlatformComposite)
 	if fixed != "" && ordinaryMessages {
 		// A configured source can fix the ordinary group's charge even at
@@ -1004,7 +1059,7 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		allowed := d.openAI.filterCNProviderBillingModelCandidates(ctx, &Account{Platform: platform}, key, []string{fixed})
 		if len(allowed) == 0 || !quoteModel(fixed).priced {
 			fixed = ""
-		} else if d.snapshot == nil {
+		} else if d.snapshot == nil && !keyFast {
 			return quoteModel(fixed)
 		}
 	} else if fixed != "" && !compositeAliasHasExplicitChannelPrice(resolvePrice(fixed), fixed) {
@@ -1017,7 +1072,7 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 	}
 	var accounts []Account
 	var err error
-	hasRepository := ordinaryMessages && d.openAI.accountRepo != nil
+	hasRepository := (ordinaryMessages || keyFast) && d.openAI != nil && d.openAI.accountRepo != nil
 	if d.snapshot != nil {
 		// The generic pool forces single-platform buckets. A pinned native
 		// route may also select a mixed-scheduling Antigravity account.
@@ -1029,9 +1084,9 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 	}
 	if (d.snapshot == nil && !hasRepository) || err != nil {
 		if fixed != "" {
-			return quoteModel(fixed)
+			return quoteRoute(fixed, nil, mapping.MappedModel)
 		}
-		q := quoteModel(mapping.MappedModel)
+		q := quoteRoute(mapping.MappedModel, nil, mapping.MappedModel)
 		// An account may override even an identified catalog model. Keep
 		// the known amount for fail-open, but only the pinned explicit
 		// charge above can prove completeness without the account snapshot.
@@ -1063,15 +1118,22 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 				continue
 			}
 		}
-		if fixed != "" {
+		if fixed != "" && !keyFast {
 			return quoteModel(fixed)
 		}
 
 		include := func(billingModel, wireModel string) {
+			if fixed != "" {
+				q := quoteRoute(fixed, account, wireModel)
+				result.eligible = true
+				result.cost = math.Max(result.cost, q.cost)
+				result.priced = result.priced && q.priced
+				return
+			}
 			candidates := d.poolAccountBillingModels(key.Group, account, openAI, public, mapping, billingModel, wireModel, resolvePrice)
 			result.eligible = true
 			for _, model := range candidates {
-				q := quoteModel(model)
+				q := quoteRoute(model, account, wireModel)
 				result.cost = math.Max(result.cost, q.cost)
 				if q.priced {
 					return
@@ -1168,7 +1230,7 @@ func inflightForceGroupUltrafast(ctx context.Context, apiKey *APIKey, req Inflig
 	// platform, independently of pricing aliases. Forced/resolved routes to
 	// other platforms and media keep their existing rates.
 	group := apiKey.Group
-	return req.Kind == InflightEstimateToken && !req.SkipGroupUltrafast && group != nil &&
+	return req.Kind == InflightEstimateToken && !req.SkipForcedServiceTier && group != nil &&
 		group.Platform == PlatformOpenAI && group.ForceOpenAIUltrafast && QuotaPlatform(ctx, apiKey) == PlatformOpenAI
 }
 

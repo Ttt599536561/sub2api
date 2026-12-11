@@ -581,6 +581,7 @@ export type GroupI18n = Record<string, GroupLocaleText>
 
 // 用户侧接口返回的 name / description 已由后端按请求语言（Accept-Language）选好
 export interface Group {
+  allow_user_key_fast?: boolean
   id: number
   name: string
   description: string | null
@@ -756,6 +757,7 @@ export interface CompositeRouteDecision {
 }
 
 export interface ApiKey {
+  user_fast_enabled?: boolean
   id: number
   user_id: number
   key: string
@@ -801,6 +803,7 @@ export interface CreateApiKeyRequest {
 }
 
 export interface UpdateApiKeyRequest {
+  user_fast_enabled?: boolean
   name?: string
   group_id?: number | null
   status?: 'active' | 'inactive'
@@ -832,6 +835,7 @@ export interface CreateGroupRequest {
   force_openai_fast?: boolean
   force_openai_ultrafast?: boolean
   free_openai_fast?: boolean
+  allow_user_key_fast?: boolean
   model_pricing?: import('@/api/admin/channels').ChannelModelPricing[]
   allow_image_generation?: boolean
   allow_batch_image_generation?: boolean
@@ -903,6 +907,7 @@ export interface UpdateGroupRequest {
   force_openai_fast?: boolean
   force_openai_ultrafast?: boolean
   free_openai_fast?: boolean
+  allow_user_key_fast?: boolean
   model_pricing?: import('@/api/admin/channels').ChannelModelPricing[]
   allow_image_generation?: boolean
   allow_batch_image_generation?: boolean

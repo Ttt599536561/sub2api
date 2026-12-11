@@ -141,6 +141,7 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		SetResponsesPromptCacheKeyEnabled(groupIn.ResponsesPromptCacheKeyEnabled).
 		SetAllowMessagesDispatch(groupIn.AllowMessagesDispatch).
 		SetAllowLive(groupIn.AllowLive).
+		SetAllowUserKeyFast(groupIn.AllowUserKeyFast).
 		SetForceOpenaiFast(groupIn.ForceOpenAIFast).
 		SetForceOpenaiUltrafast(groupIn.ForceOpenAIUltrafast).
 		SetFreeOpenaiFast(groupIn.FreeOpenAIFast).
@@ -293,14 +294,10 @@ func (r *groupRepository) GetResponsesPromptCacheKeyEnabled(ctx context.Context,
 }
 
 func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) error {
-	return r.update(ctx, groupIn, nil)
+	return r.UpdateWithPolicies(ctx, groupIn, service.GroupPolicyUpdate{})
 }
 
-func (r *groupRepository) UpdateWithResponsesPromptCacheKey(ctx context.Context, groupIn *service.Group, enabled bool) error {
-	return r.update(ctx, groupIn, &enabled)
-}
-
-func (r *groupRepository) update(ctx context.Context, groupIn *service.Group, enabled *bool) error {
+func (r *groupRepository) UpdateWithPolicies(ctx context.Context, groupIn *service.Group, policy service.GroupPolicyUpdate) error {
 	modelPricing, err := json.Marshal(groupIn.ModelPricing)
 	if err != nil {
 		return fmt.Errorf("marshal group model pricing: %w", err)
@@ -348,9 +345,10 @@ func (r *groupRepository) update(ctx context.Context, groupIn *service.Group, en
 		SetMcpXMLInject(groupIn.MCPXMLInject).
 		SetAllowMessagesDispatch(groupIn.AllowMessagesDispatch).
 		SetAllowLive(groupIn.AllowLive).
-		SetForceOpenaiFast(groupIn.ForceOpenAIFast).
-		SetForceOpenaiUltrafast(groupIn.ForceOpenAIUltrafast).
-		SetFreeOpenaiFast(groupIn.FreeOpenAIFast).
+		SetNillableAllowUserKeyFast(policy.AllowUserKeyFast).
+		SetNillableForceOpenaiFast(policy.ForceOpenAIFast).
+		SetNillableForceOpenaiUltrafast(policy.ForceOpenAIUltrafast).
+		SetNillableFreeOpenaiFast(policy.FreeOpenAIFast).
 		SetRequireOauthOnly(groupIn.RequireOAuthOnly).
 		SetRequirePrivacySet(groupIn.RequirePrivacySet).
 		SetDefaultMappedModel(groupIn.DefaultMappedModel).
@@ -368,7 +366,7 @@ func (r *groupRepository) update(ctx context.Context, groupIn *service.Group, en
 		SetProfitControlEnabled(groupIn.ProfitControlEnabled).
 		SetProfitMinMargin(groupIn.ProfitMinMargin).
 		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer).
-		SetNillableResponsesPromptCacheKeyEnabled(enabled)
+		SetNillableResponsesPromptCacheKeyEnabled(policy.ResponsesPromptCacheKeyEnabled)
 
 	// 显式处理可空字段：nil 需要 clear，非 nil 需要 set。
 	if groupIn.DailyLimitUSD != nil {
@@ -481,6 +479,10 @@ func (r *groupRepository) update(ctx context.Context, groupIn *service.Group, en
 		}
 	}
 	groupIn.ResponsesPromptCacheKeyEnabled = updated.ResponsesPromptCacheKeyEnabled
+	groupIn.AllowUserKeyFast = updated.AllowUserKeyFast
+	groupIn.ForceOpenAIFast = updated.ForceOpenaiFast
+	groupIn.ForceOpenAIUltrafast = updated.ForceOpenaiUltrafast
+	groupIn.FreeOpenAIFast = updated.FreeOpenaiFast
 	groupIn.UpdatedAt = updated.UpdatedAt
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group update failed: group=%d err=%v", groupIn.ID, err)

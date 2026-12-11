@@ -101,11 +101,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	// 预取一次 OpenAI Fast Policy settings，绑定到 ctx，让该 WS session
 	// 内所有帧的 evaluateOpenAIFastPolicy 调用复用同一份快照，避免每帧
 	// 进入 DB / settingRepo。Trade-off 见 withOpenAIFastPolicyContext 注释。
-	if s.settingService != nil {
-		if settings, err := s.settingService.GetOpenAIFastPolicySettings(ctx); err == nil && settings != nil {
-			ctx = withOpenAIFastPolicyContext(ctx, settings)
-		}
-	}
+	ctx = withOpenAIFastPolicyContext(ctx, requestOpenAIFastPolicy(ctx, s.settingService))
 
 	// The handler normally owns this registration across retry attempts. Direct
 	// callers still get the same session-scoped preemption behavior here.
@@ -1161,7 +1157,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		if policyErr != nil {
 			return nil, policyErr
 		}
-		captureOpenAICyberBillingRequest(c, upstreamPayload, firstValidTrimmedGJSONString(upstreamPayload, "model"))
+		captureOpenAICyberBillingRequest(c, userKeyFastPolicyApplies(ctx, account), upstreamPayload, firstValidTrimmedGJSONString(upstreamPayload, "model"))
 		if err := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(upstreamPayload), s.openAIWSWriteTimeout()); err != nil {
 			return nil, wrapOpenAIWSIngressTurnError(
 				"write_upstream",
@@ -1455,6 +1451,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					UpstreamModel:                 mappedModel,
 					UpstreamResponseModel:         responseModelObserver.Model(),
 					UpstreamResponseModelConflict: responseModelObserver.Conflict(),
+					userKeyFastPolicy:             userKeyFastPolicyApplies(ctx, account),
 					UpstreamResponseServiceTier:   responseModelObserver.ServiceTier(),
 					ServiceTier:                   resolvedOpenAIUpstreamServiceTierFromObserver(responseModelObserver, extractOpenAIServiceTierFromBody(payload)),
 					ReasoningEffort:               ApplyThinkingEnabledFallback(extractOpenAIReasoningEffortFromBody(payload, mappedModel, originalModel), payload, mappedModel),

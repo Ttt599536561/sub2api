@@ -9,6 +9,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"net/http"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 	"unsafe"
@@ -2504,14 +2505,7 @@ func (s *OpenAIGatewayService) evaluateOpenAIFastPolicy(ctx context.Context, acc
 	if tier == "" {
 		return BetaPolicyActionPass, ""
 	}
-	settings := openAIFastPolicySettingsFromContext(ctx)
-	if settings == nil {
-		fetched, err := s.settingService.GetOpenAIFastPolicySettings(ctx)
-		if err != nil || fetched == nil {
-			return BetaPolicyActionPass, ""
-		}
-		settings = fetched
-	}
+	settings := requestOpenAIFastPolicy(ctx, s.settingService)
 	return evaluateOpenAIFastPolicyWithSettings(settings, openAIFastPolicyUserID(ctx), account, model, tier)
 }
 
@@ -2628,6 +2622,58 @@ func openAIModelSupportsUltrafast(model string) bool {
 	return isOpenAIGPT6AstraModel(normalized) || normalized == "gpt-6.1-sol" || normalized == "gpt-6.2-sol" || normalized == "gpt-6.2-astra"
 }
 
+const UserKeyFastChargeMultiplier = 2
+
+func (k *APIKey) IsUserFastEnabled() bool {
+	return k != nil && k.UserFastEnabled && k.Group != nil && k.GroupID != nil &&
+		*k.GroupID == k.Group.ID && k.Group.AllowUserKeyFast && groupSupportsOpenAIFast(k.Group.Platform)
+}
+
+type userKeyFastContextKey struct{}
+
+type userKeyFastRequest struct {
+	groupID int64
+	once    sync.Once
+	policy  *OpenAIFastPolicySettings
+}
+
+// The estimator and all HTTP/WS forwarding attempts price the same policy
+// snapshot, even if an administrator changes a global rule during this request.
+func requestOpenAIFastPolicy(ctx context.Context, settings *SettingService) *OpenAIFastPolicySettings {
+	if policy := openAIFastPolicySettingsFromContext(ctx); policy != nil {
+		return policy
+	}
+	if settings == nil {
+		return nil
+	}
+	if ctx != nil {
+		if request, ok := ctx.Value(userKeyFastContextKey{}).(*userKeyFastRequest); ok {
+			request.once.Do(func() { request.policy, _ = settings.GetOpenAIFastPolicySettings(ctx) })
+			return request.policy
+		}
+	}
+	policy, _ := settings.GetOpenAIFastPolicySettings(ctx)
+	return policy
+}
+
+// ApplyAPIKeyFastModeToContext captures the authenticated opt-in. Binding it
+// to the group prevents a scheduling fallback from inheriting a paid option.
+func ApplyAPIKeyFastModeToContext(ctx context.Context, apiKey *APIKey) context.Context {
+	if !apiKey.IsUserFastEnabled() {
+		return ctx
+	}
+	return context.WithValue(ctx, userKeyFastContextKey{}, &userKeyFastRequest{groupID: *apiKey.GroupID})
+}
+
+func userKeyFastPolicyApplies(ctx context.Context, account *Account) bool {
+	if ctx == nil || account == nil || account.Platform != PlatformOpenAI {
+		return false
+	}
+	request, ok := ctx.Value(userKeyFastContextKey{}).(*userKeyFastRequest)
+	group, _ := ctx.Value(ctxkey.Group).(*Group)
+	return ok && IsGroupContextValid(group) && group.ID == request.groupID && group.AllowUserKeyFast
+}
+
 func openAIGroupForcesFast(ctx context.Context, account *Account) bool {
 	if ctx == nil || account == nil || account.Platform != PlatformOpenAI {
 		return false
@@ -2648,7 +2694,7 @@ func openAIGroupForcedServiceTier(ctx context.Context, account *Account, _ strin
 	if openAIGroupForcesUltrafast(ctx, account) {
 		return OpenAIFastTierUltrafast
 	}
-	if openAIGroupForcesFast(ctx, account) {
+	if openAIGroupForcesFast(ctx, account) || userKeyFastPolicyApplies(ctx, account) {
 		return OpenAIFastTierPriority
 	}
 	return ""

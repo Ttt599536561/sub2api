@@ -492,6 +492,17 @@ func TestPolicyEnforcingFrameConn_WithoutCapturedFallbackPolicyMisses(t *testing
 // is normalized + filtered out by an explicit admin policy before being
 // written upstream.
 func TestWSResponseCreate_IngressFiltersServiceTierBeforeUpstream(t *testing.T) {
+	testWSIngressOutboundTier(t, false, true, "fast", "")
+}
+
+func TestUserKeyFastWSIngress(t *testing.T) {
+	t.Run("enabled", func(t *testing.T) { testWSIngressOutboundTier(t, true, false, "default", "priority") })
+	t.Run("filtered", func(t *testing.T) { testWSIngressOutboundTier(t, true, true, "", "") })
+	t.Run("disabled", func(t *testing.T) { testWSIngressOutboundTier(t, false, false, "", "") })
+}
+
+func testWSIngressOutboundTier(t *testing.T, optedIn, filter bool, clientTier, wantTier string) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 
 	cfg := &config.Config{}
@@ -521,7 +532,9 @@ func TestWSResponseCreate_IngressFiltersServiceTierBeforeUpstream(t *testing.T) 
 	repo := &openAIFastPolicyRepoStub{values: map[string]string{}}
 	filterPolicyJSON, err := json.Marshal(openAIFastFilterPriorityPolicy())
 	require.NoError(t, err)
-	repo.values[SettingKeyOpenAIFastPolicySettings] = string(filterPolicyJSON)
+	if filter {
+		repo.values[SettingKeyOpenAIFastPolicySettings] = string(filterPolicyJSON)
+	}
 
 	svc := &OpenAIGatewayService{
 		cfg:              cfg,
@@ -547,6 +560,9 @@ func TestWSResponseCreate_IngressFiltersServiceTierBeforeUpstream(t *testing.T) 
 		},
 	}
 
+	group := &Group{ID: 91, Platform: PlatformOpenAI, Hydrated: true, Status: StatusActive, AllowUserKeyFast: true}
+	key := &APIKey{ID: 92, Group: group, GroupID: &group.ID, UserFastEnabled: optedIn}
+	var turnResult *OpenAIForwardResult
 	serverErrCh := make(chan error, 1)
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := coderws.Accept(w, r, &coderws.AcceptOptions{
@@ -572,7 +588,10 @@ func TestWSResponseCreate_IngressFiltersServiceTierBeforeUpstream(t *testing.T) 
 			serverErrCh <- readErr
 			return
 		}
-		serverErrCh <- svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, account, "sk-test", firstMessage, nil)
+		ctx := ApplyAPIKeyFastModeToContext(context.WithValue(r.Context(), ctxkey.Group, group), key)
+		ginCtx.Request = req.WithContext(ctx)
+		hooks := &OpenAIWSIngressHooks{AfterTurn: func(_ int, result *OpenAIForwardResult, _ error) { turnResult = result }}
+		serverErrCh <- svc.ProxyResponsesWebSocketFromClient(ctx, ginCtx, conn, account, "sk-test", firstMessage, hooks)
 	}))
 	defer wsServer.Close()
 
@@ -583,7 +602,13 @@ func TestWSResponseCreate_IngressFiltersServiceTierBeforeUpstream(t *testing.T) 
 	defer func() { _ = clientConn.CloseNow() }()
 
 	writeCtx, cancelWrite := context.WithTimeout(context.Background(), 3*time.Second)
-	require.NoError(t, clientConn.Write(writeCtx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.5","stream":false,"service_tier":"fast"}`)))
+	frame := map[string]any{"type": "response.create", "model": "gpt-5.5", "stream": false}
+	if clientTier != "" {
+		frame["service_tier"] = clientTier
+	}
+	payload, err := json.Marshal(frame)
+	require.NoError(t, err)
+	require.NoError(t, clientConn.Write(writeCtx, coderws.MessageText, payload))
 	cancelWrite()
 
 	readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
@@ -603,8 +628,14 @@ func TestWSResponseCreate_IngressFiltersServiceTierBeforeUpstream(t *testing.T) 
 
 	require.Len(t, captureConn.writes, 1, "上游应只收到一条 response.create")
 	upstream := captureConn.writes[0]
-	_, hasServiceTier := upstream["service_tier"]
-	require.False(t, hasServiceTier, "上游收到的 response.create 不应包含 service_tier 字段（已被 fast policy filter 删除）")
+	if wantTier == "" {
+		require.NotContains(t, upstream, "service_tier")
+	} else {
+		require.Equal(t, wantTier, upstream["service_tier"])
+	}
+	require.NotNil(t, turnResult)
+	require.Equal(t, wantTier, optionalStringValue(turnResult.ServiceTier))
+	require.Equal(t, optedIn, turnResult.userKeyFastPolicy)
 	require.Equal(t, "response.create", upstream["type"])
 	require.Equal(t, "gpt-5.5", upstream["model"])
 }

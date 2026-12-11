@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -249,7 +248,7 @@ func (s *OpenAIGatewayService) appendOpenAICompactFallbackRetryOps(
 	})
 }
 
-// applyOpenAICompactFallbackServiceTierPolicy keeps group-forced Ultrafast
+// applyOpenAICompactFallbackServiceTierPolicy keeps group-forced Ultrafast or key-selected Fast
 // across model changes and reevaluates model-specific global block rules.
 // Other groups retain their existing retry behavior.
 func (s *OpenAIGatewayService) applyOpenAICompactFallbackServiceTierPolicy(
@@ -261,8 +260,7 @@ func (s *OpenAIGatewayService) applyOpenAICompactFallbackServiceTierPolicy(
 	if ctx == nil || account == nil || account.Platform != PlatformOpenAI {
 		return retryBody, nil
 	}
-	group, _ := ctx.Value(ctxkey.Group).(*Group)
-	if !IsGroupContextValid(group) || group.Platform != PlatformOpenAI || !group.ForceOpenAIUltrafast {
+	if !openAIGroupForcesUltrafast(ctx, account) && !userKeyFastPolicyApplies(ctx, account) {
 		return retryBody, nil
 	}
 

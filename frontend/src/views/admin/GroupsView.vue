@@ -1584,6 +1584,15 @@
           <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
             {{ t("admin.groups.openaiFast.freeHint") }}
           </p>
+          <div class="flex items-center justify-between gap-4 mt-4">
+            <label for="create-allow-user-key-fast" class="text-sm text-gray-600 dark:text-gray-400">
+              {{ t("admin.groups.openaiFast.allowUserKey") }}
+            </label>
+            <Toggle id="create-allow-user-key-fast" v-model="createForm.allow_user_key_fast" />
+          </div>
+          <p v-if="createFastConflict" role="alert" class="mt-1 text-xs text-red-600 dark:text-red-400">
+            {{ createFastConflict }}
+          </p>
         </div>
 
         <!-- Codex Live 开关（OpenAI 与 Composite 平台） -->
@@ -3212,6 +3221,15 @@
           </div>
           <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
             {{ t("admin.groups.openaiFast.freeHint") }}
+          </p>
+          <div class="flex items-center justify-between gap-4 mt-4">
+            <label for="edit-allow-user-key-fast" class="text-sm text-gray-600 dark:text-gray-400">
+              {{ t("admin.groups.openaiFast.allowUserKey") }}
+            </label>
+            <Toggle id="edit-allow-user-key-fast" v-model="editForm.allow_user_key_fast" />
+          </div>
+          <p v-if="editFastConflict" role="alert" class="mt-1 text-xs text-red-600 dark:text-red-400">
+            {{ editFastConflict }}
           </p>
         </div>
 
@@ -4948,6 +4966,7 @@ const createForm = reactive({
   force_openai_fast: false,
   force_openai_ultrafast: false,
   free_openai_fast: false,
+  allow_user_key_fast: false,
   model_pricing: [] as PricingFormEntry[],
   // 图片生成计费配置
   allow_image_generation: false,
@@ -5319,6 +5338,7 @@ const editForm = reactive({
   force_openai_fast: false,
   force_openai_ultrafast: false,
   free_openai_fast: false,
+  allow_user_key_fast: false,
   model_pricing: [] as PricingFormEntry[],
   // 图片生成计费配置
   allow_image_generation: false,
@@ -5816,6 +5836,7 @@ const closeCreateModal = () => {
   createForm.force_openai_fast = false;
   createForm.force_openai_ultrafast = false;
   createForm.free_openai_fast = false;
+  createForm.allow_user_key_fast = false;
   createForm.model_pricing = [];
   createForm.web_search_price_per_call = null;
   createForm.search_price_per_1k = null;
@@ -5905,6 +5926,18 @@ const validateGroupPricingMultipliers = (pricing: PricingFormEntry[]): boolean =
   return true;
 };
 
+function userFastConflict(form: Pick<typeof createForm, "platform" | "allow_user_key_fast" | "force_openai_fast" | "force_openai_ultrafast" | "free_openai_fast">): string {
+  if (!normalizeGroupOpenAIFast(form.platform, form.allow_user_key_fast)) return "";
+  const conflicts: string[] = [];
+  if (form.force_openai_fast) conflicts.push(t("admin.groups.openaiFast.force"));
+  if (normalizeGroupOpenAIUltrafast(form.platform, form.force_openai_ultrafast)) conflicts.push(t("admin.groups.openaiFast.ultrafast"));
+  if (form.free_openai_fast) conflicts.push(t("admin.groups.openaiFast.free"));
+  return conflicts.length ? t("admin.groups.openaiFast.conflict", { items: conflicts.join(" / ") }) : "";
+}
+
+const createFastConflict = computed(() => userFastConflict(createForm));
+const editFastConflict = computed(() => userFastConflict(editForm));
+
 const handleCreateGroup = async () => {
   if (!createForm.name.trim()) {
     appStore.showError(t("admin.groups.nameRequired"));
@@ -5915,6 +5948,10 @@ const handleCreateGroup = async () => {
     createReasoningEffortPolicyRef.value &&
     !createReasoningEffortPolicyRef.value.validate()
   ) {
+    return;
+  }
+  if (createFastConflict.value) {
+    appStore.showError(createFastConflict.value);
     return;
   }
   if (!validateProfitControlForm(createForm)) {
@@ -5953,6 +5990,7 @@ const handleCreateGroup = async () => {
         createForm.platform,
         createForm.force_openai_ultrafast,
       ),
+      allow_user_key_fast: normalizeGroupOpenAIFast(createForm.platform, createForm.allow_user_key_fast),
       free_openai_fast: normalizeGroupOpenAIFast(
         createForm.platform,
         createForm.free_openai_fast,
@@ -6107,6 +6145,7 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.force_openai_ultrafast = group.force_openai_ultrafast ?? false;
   normalizeGroupOpenAIUltrafastState(group.platform, editForm);
   editForm.free_openai_fast = group.free_openai_fast ?? false;
+  editForm.allow_user_key_fast = group.allow_user_key_fast ?? false;
   editForm.model_pricing = groupPricingFromAPI(group.model_pricing);
   editForm.allow_image_generation = group.allow_image_generation ?? false;
   editForm.allow_batch_image_generation =
@@ -6245,6 +6284,7 @@ const closeEditModal = () => {
   editForm.force_openai_fast = false;
   editForm.force_openai_ultrafast = false;
   editForm.free_openai_fast = false;
+  editForm.allow_user_key_fast = false;
   editForm.model_pricing = [];
   editForm.web_search_price_per_call = null;
   editForm.search_price_per_1k = null;
@@ -6270,6 +6310,10 @@ const handleUpdateGroup = async () => {
     editReasoningEffortPolicyRef.value &&
     !editReasoningEffortPolicyRef.value.validate()
   ) {
+    return;
+  }
+  if (editFastConflict.value) {
+    appStore.showError(editFastConflict.value);
     return;
   }
   if (!validateProfitControlForm(editForm)) {
@@ -6312,6 +6356,7 @@ const handleUpdateGroup = async () => {
         editForm.platform,
         editForm.force_openai_ultrafast,
       ),
+      allow_user_key_fast: normalizeGroupOpenAIFast(editForm.platform, editForm.allow_user_key_fast),
       free_openai_fast: normalizeGroupOpenAIFast(
         editForm.platform,
         editForm.free_openai_fast,

@@ -127,12 +127,36 @@ func (r *apiKeyRepository) GetByKey(ctx context.Context, key string) (*service.A
 	return apiKeyEntityToService(m), nil
 }
 
+var _ service.APIKeyFastPolicyReader = (*apiKeyRepository)(nil)
+
+func (r *apiKeyRepository) GetAPIKeyFastPolicy(ctx context.Context, keyID int64) (service.APIKeyFastPolicy, error) {
+	var p service.APIKeyFastPolicy
+	rows, err := r.sql.QueryContext(ctx, `
+  SELECT COALESCE(k.group_id, 0), COALESCE(g.platform, ''), k.user_fast_enabled, COALESCE(g.allow_user_key_fast, false),
+         COALESCE(g.force_openai_fast, false), COALESCE(g.force_openai_ultrafast, false), COALESCE(g.free_openai_fast, false)
+    FROM api_keys k LEFT JOIN groups g ON g.id = k.group_id AND g.deleted_at IS NULL
+   WHERE k.id = $1 AND k.deleted_at IS NULL`, keyID)
+	if err != nil {
+		return p, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return p, err
+		}
+		return p, service.ErrAPIKeyNotFound
+	}
+	err = rows.Scan(&p.GroupID, &p.Platform, &p.UserFastEnabled, &p.AllowUserKeyFast, &p.ForceFast, &p.ForceUltrafast, &p.FreeFast)
+	return p, err
+}
+
 func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
 	m, err := r.activeQuery().
 		Where(apikey.KeyEQ(key)).
 		Select(
 			apikey.FieldID,
 			apikey.FieldUserID,
+			apikey.FieldUserFastEnabled,
 			apikey.FieldGroupID,
 			apikey.FieldName,
 			apikey.FieldStatus,
@@ -211,6 +235,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				group.FieldSupportedModelScopes,
 				group.FieldAllowMessagesDispatch,
 				group.FieldAllowLive,
+				group.FieldAllowUserKeyFast,
 				group.FieldForceOpenaiFast,
 				group.FieldForceOpenaiUltrafast,
 				group.FieldFreeOpenaiFast,
@@ -262,6 +287,23 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 	builder := client.APIKey.Update().
 		Where(apikey.IDEQ(key.ID), apikey.DeletedAtIsNil()).
 		SetUpdatedAt(now)
+	if fields.UserFastEnabled {
+		if key.UserFastEnabled {
+			if key.GroupID == nil {
+				return service.ErrUserFastNotAllowed
+			}
+			// Lock the grant before accepting consent. Revocation either clears this
+			// write afterwards or commits first and makes the predicate fail.
+			builder.Where(apikey.GroupIDEQ(*key.GroupID), func(s *entsql.Selector) {
+				g := entsql.Table(group.Table)
+				grant := entsql.Select(g.C(group.FieldID)).From(g).
+					Where(entsql.And(entsql.EQ(g.C(group.FieldID), *key.GroupID),
+						entsql.IsNull(g.C(group.FieldDeletedAt)), entsql.EQ(g.C(group.FieldAllowUserKeyFast), true))).ForShare()
+				s.Where(entsql.In(s.C(apikey.FieldGroupID), grant))
+			})
+		}
+		builder.SetUserFastEnabled(key.UserFastEnabled)
+	}
 	if fields.Name {
 		builder.SetName(key.Name)
 	}
@@ -339,6 +381,9 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 		return err
 	}
 	if affected == 0 {
+		if fields.UserFastEnabled && key.UserFastEnabled {
+			return service.ErrUserFastNotAllowed
+		}
 		// 更新影响行数为 0，说明记录不存在或已被软删除。
 		return service.ErrAPIKeyNotFound
 	}
@@ -888,29 +933,30 @@ func apiKeyEntityToService(m *dbent.APIKey) *service.APIKey {
 		return nil
 	}
 	out := &service.APIKey{
-		ID:            m.ID,
-		UserID:        m.UserID,
-		Key:           m.Key,
-		Name:          m.Name,
-		Status:        m.Status,
-		IPWhitelist:   m.IPWhitelist,
-		IPBlacklist:   m.IPBlacklist,
-		LastUsedAt:    m.LastUsedAt,
-		CreatedAt:     m.CreatedAt,
-		UpdatedAt:     m.UpdatedAt,
-		GroupID:       m.GroupID,
-		Quota:         m.Quota,
-		QuotaUsed:     m.QuotaUsed,
-		ExpiresAt:     m.ExpiresAt,
-		RateLimit5h:   m.RateLimit5h,
-		RateLimit1d:   m.RateLimit1d,
-		RateLimit7d:   m.RateLimit7d,
-		Usage5h:       m.Usage5h,
-		Usage1d:       m.Usage1d,
-		Usage7d:       m.Usage7d,
-		Window5hStart: m.Window5hStart,
-		Window1dStart: m.Window1dStart,
-		Window7dStart: m.Window7dStart,
+		ID:              m.ID,
+		UserID:          m.UserID,
+		Key:             m.Key,
+		Name:            m.Name,
+		Status:          m.Status,
+		IPWhitelist:     m.IPWhitelist,
+		IPBlacklist:     m.IPBlacklist,
+		LastUsedAt:      m.LastUsedAt,
+		CreatedAt:       m.CreatedAt,
+		UpdatedAt:       m.UpdatedAt,
+		UserFastEnabled: m.UserFastEnabled,
+		GroupID:         m.GroupID,
+		Quota:           m.Quota,
+		QuotaUsed:       m.QuotaUsed,
+		ExpiresAt:       m.ExpiresAt,
+		RateLimit5h:     m.RateLimit5h,
+		RateLimit1d:     m.RateLimit1d,
+		RateLimit7d:     m.RateLimit7d,
+		Usage5h:         m.Usage5h,
+		Usage1d:         m.Usage1d,
+		Usage7d:         m.Usage7d,
+		Window5hStart:   m.Window5hStart,
+		Window1dStart:   m.Window1dStart,
+		Window7dStart:   m.Window7dStart,
 	}
 	if m.Edges.User != nil {
 		out.User = userEntityToService(m.Edges.User)
@@ -1030,6 +1076,7 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		ResponsesPromptCacheKeyEnabled:  g.ResponsesPromptCacheKeyEnabled,
 		AllowMessagesDispatch:           g.AllowMessagesDispatch,
 		AllowLive:                       g.AllowLive,
+		AllowUserKeyFast:                g.AllowUserKeyFast,
 		ForceOpenAIFast:                 g.ForceOpenaiFast,
 		ForceOpenAIUltrafast:            g.ForceOpenaiUltrafast,
 		FreeOpenAIFast:                  g.FreeOpenaiFast,

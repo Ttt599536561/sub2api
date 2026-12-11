@@ -152,6 +152,15 @@
                 :title="t('keys.ipRestrictionEnabled')"
               />
             </div>
+            <div v-if="row.group?.allow_user_key_fast" class="mt-1 flex items-center gap-2 text-xs text-gray-600 dark:text-gray-300">
+              <span>{{ t('keys.userFastLabel') }}</span>
+              <Toggle
+                :aria-label="row.name + ' ' + t('keys.userFastLabel')"
+                :model-value="pendingFastSettings.get(row.id) ?? !!row.user_fast_enabled"
+                :disabled="pendingFastSettings.has(row.id)"
+                @update:model-value="saveFastSetting(row, $event)"
+              />
+            </div>
           </template>
 
           <template #cell-group="{ row }">
@@ -1229,6 +1238,8 @@ import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 import type { Column } from '@/components/common/types'
 import type { BatchApiKeyUsageStats } from '@/api/usage'
 import { formatDateTime } from '@/utils/format'
+import Toggle from '@/components/common/Toggle.vue'
+import { extractApiErrorMessage } from '@/utils/apiError'
 import { maskApiKey } from '@/utils/maskApiKey'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import { platformBadgeLightClass } from '@/utils/platformColors'
@@ -1739,6 +1750,24 @@ const editKey = (key: ApiKey) => {
     expiration_date: key.expires_at ? formatDateTimeLocal(key.expires_at) : ''
   }
   showEditModal.value = true
+}
+
+const pendingFastSettings = reactive(new Map<number, boolean>())
+
+const saveFastSetting = async (key: ApiKey, enabled: boolean) => {
+  if (!key.group?.allow_user_key_fast || pendingFastSettings.has(key.id)) return
+  pendingFastSettings.set(key.id, enabled)
+  try {
+    const saved = await keysAPI.update(key.id, { user_fast_enabled: enabled })
+    const current = apiKeys.value.find(item => item.id === key.id)
+    if (current && current.group_id === saved.group_id) {
+      current.user_fast_enabled = saved.user_fast_enabled
+    }
+  } catch (error) {
+    appStore.showError(extractApiErrorMessage(error, t('keys.failedToUpdateStatus')))
+  } finally {
+    pendingFastSettings.delete(key.id)
+  }
 }
 
 const toggleKeyStatus = async (key: ApiKey) => {

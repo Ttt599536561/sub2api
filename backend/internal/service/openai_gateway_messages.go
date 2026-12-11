@@ -577,6 +577,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	// Partial streaming results still reach settlement. Keep their outbound
 	// billing metadata without treating the failed request as a successful turn.
 	if result != nil {
+		result.userKeyFastPolicy = userKeyFastPolicyApplies(ctx, account)
 		if tier := resolvedOpenAIUpstreamServiceTier(c, extractOpenAIServiceTierFromBody(responsesBody)); tier != nil {
 			result.ServiceTier = tier
 		}

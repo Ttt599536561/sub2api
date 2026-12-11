@@ -487,6 +487,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	// Preserve their final outbound tier and reasoning effort; the observed
 	// response tier is reconciled separately at settlement.
 	if result != nil {
+		result.userKeyFastPolicy = userKeyFastPolicyApplies(ctx, account)
 		if tier := resolvedOpenAIUpstreamServiceTier(c, extractOpenAIServiceTierFromBody(responsesBody)); tier != nil {
 			result.ServiceTier = tier
 		}

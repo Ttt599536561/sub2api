@@ -262,8 +262,10 @@ func (s *groupRepoStub) GetByIDLite(ctx context.Context, id int64) (*Group, erro
 	panic("unexpected GetByIDLite call")
 }
 
-func (s *groupRepoStub) UpdateWithResponsesPromptCacheKey(ctx context.Context, g *Group, enabled bool) error {
-	g.ResponsesPromptCacheKeyEnabled = enabled
+func (s *groupRepoStub) UpdateWithPolicies(ctx context.Context, g *Group, policy GroupPolicyUpdate) error {
+	if policy.ResponsesPromptCacheKeyEnabled != nil {
+		g.ResponsesPromptCacheKeyEnabled = *policy.ResponsesPromptCacheKeyEnabled
+	}
 	return s.Update(ctx, g)
 }
 

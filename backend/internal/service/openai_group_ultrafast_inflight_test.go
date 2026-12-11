@@ -348,7 +348,7 @@ func TestInflightEstimate_GroupUltrafastDedicatedEndpointOptOut(t *testing.T) {
 			billing := NewBillingService(&config.Config{}, nil)
 			deps := inflightEstimateDeps{billing: billing, resolver: NewModelPricingResolver(nil, billing)}
 			key := &APIKey{GroupID: &group.ID, Group: group, User: &User{ID: 2886}}
-			req := InflightEstimateRequest{Model: "custom-embedding-or-search", Kind: InflightEstimateToken, BodyBytes: 400, MaxTokens: 100, SkipGroupUltrafast: true}
+			req := InflightEstimateRequest{Model: "custom-embedding-or-search", Kind: InflightEstimateToken, BodyBytes: 400, MaxTokens: 100, SkipForcedServiceTier: true}
 			estimate, priced := deps.estimate(context.Background(), key, req)
 			require.True(t, priced)
 			require.InDelta(t, 0.15, estimate, 1e-12, "dedicated embeddings/search keep their existing token or per-request estimate")

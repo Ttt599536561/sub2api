@@ -3236,7 +3236,8 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		c.Set(string(middleware.ContextKeyAPIKey), apiKey)
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: apiKey.User.ID, Concurrency: 1})
 		if tc.apiKeyService != nil && apiKey.Group != nil {
-			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, apiKey.Group))
+			ctx := context.WithValue(c.Request.Context(), ctxkey.Group, apiKey.Group)
+			c.Request = c.Request.WithContext(service.ApplyAPIKeyFastModeToContext(ctx, apiKey))
 		}
 		c.Next()
 	})

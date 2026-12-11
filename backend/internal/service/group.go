@@ -105,6 +105,7 @@ type Group struct {
 	// OpenAI Messages 调度配置（仅 openai 平台使用）
 	AllowMessagesDispatch       bool
 	AllowLive                   bool
+	AllowUserKeyFast            bool
 	ForceOpenAIFast             bool // 强制 OpenAI 网关请求使用 service_tier=priority
 	ForceOpenAIUltrafast        bool // 强制 OpenAI 文本/推理模型请求使用 service_tier=ultrafast
 	FreeOpenAIFast              bool // OpenAI Fast 请求按 Standard 价格向用户计费

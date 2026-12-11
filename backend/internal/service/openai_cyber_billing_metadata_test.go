@@ -222,32 +222,32 @@ func TestCyberBillingMetadataPassthroughTurnClearOrdering(t *testing.T) {
 func TestCyberBillingMetadataExplicitBillingModelDoesNotFollowFallback(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	setOpenAICyberBillingModel(c, "gpt-6-astra")
-	captureOpenAICyberBillingRequest(c, []byte(`{"model":"gpt-6-astra","service_tier":"ultrafast"}`))
+	captureOpenAICyberBillingRequest(c, false, []byte(`{"model":"gpt-6-astra","service_tier":"ultrafast"}`))
 	// Compact/rejected-field retries may replace the sent model without changing
 	// the normal forwarding result's explicit billing model.
-	captureOpenAICyberBillingRequest(c, []byte(`{"model":"gpt-5.4"}`))
+	captureOpenAICyberBillingRequest(c, false, []byte(`{"model":"gpt-5.4"}`))
 	MarkOpsCyberPolicy(c, CyberPolicyMark{})
 	require.Equal(t, "gpt-6-astra", GetOpsCyberPolicy(c).Billing.BillingModel)
 	require.Equal(t, "gpt-5.4", GetOpsCyberPolicy(c).Billing.UpstreamModel)
 	ClearOpsCyberPolicy(c)
-	captureOpenAICyberBillingRequest(c, []byte(`{"model":"gpt-4o"}`))
+	captureOpenAICyberBillingRequest(c, false, []byte(`{"model":"gpt-4o"}`))
 	MarkOpsCyberPolicy(c, CyberPolicyMark{})
 	require.Empty(t, GetOpsCyberPolicy(c).Billing.BillingModel, "turn clear drops the old explicit billing model")
 	ClearOpsCyberPolicy(c)
 	setOpenAICyberBillingModel(c, "old-account")
 	setOpenAICyberBillingModel(c, "")
-	captureOpenAICyberBillingRequest(c, []byte(`{"model":"gpt-4o"}`))
+	captureOpenAICyberBillingRequest(c, false, []byte(`{"model":"gpt-4o"}`))
 	MarkOpsCyberPolicy(c, CyberPolicyMark{})
 	require.Empty(t, GetOpsCyberPolicy(c).Billing.BillingModel, "attempt entry resets an old account's billing model")
 	ClearOpsCyberPolicy(c)
-	captureOpenAICyberBillingRequest(c, []byte(`{"model":"gpt-4o"}`), "gpt-4o")
+	captureOpenAICyberBillingRequest(c, false, []byte(`{"model":"gpt-4o"}`), "gpt-4o")
 	MarkOpsCyberPolicy(c, CyberPolicyMark{})
 	require.Equal(t, "gpt-4o", GetOpsCyberPolicy(c).Billing.BillingModel, "WS turn supplies its own upstream default")
 }
 
 func TestCyberBillingMetadataTerminalCompletesFirstAuditMark(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	captureOpenAICyberBillingRequest(c, []byte(`{"model":"gpt-6-astra","service_tier":"ultrafast"}`), "priced-alias")
+	captureOpenAICyberBillingRequest(c, false, []byte(`{"model":"gpt-6-astra","service_tier":"ultrafast"}`), "priced-alias")
 	first := []byte(`{"type":"error","error":{"code":"cyber_policy","message":"first evidence"}}`)
 	require.True(t, markOpenAICyberPolicyEvent(c, first, 200, nil))
 	original := *GetOpsCyberPolicy(c)

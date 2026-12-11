@@ -126,6 +126,8 @@ const (
 	FieldResponsesPromptCacheKeyEnabled = "responses_prompt_cache_key_enabled"
 	// FieldAllowLive holds the string denoting the allow_live field in the database.
 	FieldAllowLive = "allow_live"
+	// FieldAllowUserKeyFast holds the string denoting the allow_user_key_fast field in the database.
+	FieldAllowUserKeyFast = "allow_user_key_fast"
 	// FieldForceOpenaiFast holds the string denoting the force_openai_fast field in the database.
 	FieldForceOpenaiFast = "force_openai_fast"
 	// FieldForceOpenaiUltrafast holds the string denoting the force_openai_ultrafast field in the database.
@@ -288,6 +290,7 @@ var Columns = []string{
 	FieldAllowMessagesDispatch,
 	FieldResponsesPromptCacheKeyEnabled,
 	FieldAllowLive,
+	FieldAllowUserKeyFast,
 	FieldForceOpenaiFast,
 	FieldForceOpenaiUltrafast,
 	FieldFreeOpenaiFast,
@@ -421,6 +424,8 @@ var (
 	DefaultResponsesPromptCacheKeyEnabled bool
 	// DefaultAllowLive holds the default value on creation for the "allow_live" field.
 	DefaultAllowLive bool
+	// DefaultAllowUserKeyFast holds the default value on creation for the "allow_user_key_fast" field.
+	DefaultAllowUserKeyFast bool
 	// DefaultForceOpenaiFast holds the default value on creation for the "force_openai_fast" field.
 	DefaultForceOpenaiFast bool
 	// DefaultForceOpenaiUltrafast holds the default value on creation for the "force_openai_ultrafast" field.
@@ -717,6 +722,11 @@ func ByResponsesPromptCacheKeyEnabled(opts ...sql.OrderTermOption) OrderOption {
 // ByAllowLive orders the results by the allow_live field.
 func ByAllowLive(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldAllowLive, opts...).ToFunc()
+}
+
+// ByAllowUserKeyFast orders the results by the allow_user_key_fast field.
+func ByAllowUserKeyFast(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldAllowUserKeyFast, opts...).ToFunc()
 }
 
 // ByForceOpenaiFast orders the results by the force_openai_fast field.

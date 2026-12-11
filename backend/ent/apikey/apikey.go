@@ -25,6 +25,8 @@ const (
 	FieldUserID = "user_id"
 	// FieldKey holds the string denoting the key field in the database.
 	FieldKey = "key"
+	// FieldUserFastEnabled holds the string denoting the user_fast_enabled field in the database.
+	FieldUserFastEnabled = "user_fast_enabled"
 	// FieldName holds the string denoting the name field in the database.
 	FieldName = "name"
 	// FieldGroupID holds the string denoting the group_id field in the database.
@@ -100,6 +102,7 @@ var Columns = []string{
 	FieldDeletedAt,
 	FieldUserID,
 	FieldKey,
+	FieldUserFastEnabled,
 	FieldName,
 	FieldGroupID,
 	FieldStatus,
@@ -146,6 +149,8 @@ var (
 	UpdateDefaultUpdatedAt func() time.Time
 	// KeyValidator is a validator for the "key" field. It is called by the builders before save.
 	KeyValidator func(string) error
+	// DefaultUserFastEnabled holds the default value on creation for the "user_fast_enabled" field.
+	DefaultUserFastEnabled bool
 	// NameValidator is a validator for the "name" field. It is called by the builders before save.
 	NameValidator func(string) error
 	// DefaultStatus holds the default value on creation for the "status" field.
@@ -201,6 +206,11 @@ func ByUserID(opts ...sql.OrderTermOption) OrderOption {
 // ByKey orders the results by the key field.
 func ByKey(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldKey, opts...).ToFunc()
+}
+
+// ByUserFastEnabled orders the results by the user_fast_enabled field.
+func ByUserFastEnabled(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldUserFastEnabled, opts...).ToFunc()
 }
 
 // ByName orders the results by the name field.

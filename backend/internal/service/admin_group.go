@@ -372,11 +372,32 @@ func groupSupportsOpenAIFast(platform string) bool {
 func sanitizeGroupOpenAIFast(group *Group) {
 	if group == nil || !groupSupportsOpenAIFast(group.Platform) {
 		if group != nil {
+			group.AllowUserKeyFast = false
 			group.ForceOpenAIFast = false
 			group.ForceOpenAIUltrafast = false
 			group.FreeOpenAIFast = false
 		}
 	}
+}
+
+func validateGroupUserKeyFast(group *Group) error {
+	if !group.AllowUserKeyFast {
+		return nil
+	}
+	var conflicts []string
+	if group.ForceOpenAIFast {
+		conflicts = append(conflicts, "force_openai_fast")
+	}
+	if group.ForceOpenAIUltrafast {
+		conflicts = append(conflicts, "force_openai_ultrafast")
+	}
+	if group.FreeOpenAIFast {
+		conflicts = append(conflicts, "free_openai_fast")
+	}
+	if len(conflicts) != 0 {
+		return infraerrors.BadRequest("USER_KEY_FAST_CONFLICT", "allow_user_key_fast conflicts with "+strings.Join(conflicts, ", "))
+	}
+	return nil
 }
 
 func sanitizeGroupOpenAIUltrafast(group *Group) {
@@ -652,6 +673,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		ResponsesPromptCacheKeyEnabled:  input.ResponsesPromptCacheKeyEnabled,
 		AllowMessagesDispatch:           input.AllowMessagesDispatch,
 		AllowLive:                       input.AllowLive,
+		AllowUserKeyFast:                input.AllowUserKeyFast,
 		ForceOpenAIFast:                 input.ForceOpenAIFast,
 		ForceOpenAIUltrafast:            input.ForceOpenAIUltrafast,
 		FreeOpenAIFast:                  input.FreeOpenAIFast,
@@ -671,6 +693,9 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	sanitizeGroupMessagesDispatchFields(group)
 	sanitizeGroupOpenAIFast(group)
 	sanitizeGroupOpenAIUltrafast(group)
+	if err := validateGroupUserKeyFast(group); err != nil {
+		return nil, err
+	}
 	if group.Platform != PlatformOpenAI && group.Platform != PlatformComposite {
 		group.AllowLive = false
 	}
@@ -1051,6 +1076,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	if input.AllowLive != nil {
 		group.AllowLive = *input.AllowLive
 	}
+	if input.AllowUserKeyFast != nil {
+		group.AllowUserKeyFast = *input.AllowUserKeyFast
+	}
 	if input.ForceOpenAIFast != nil {
 		group.ForceOpenAIFast = *input.ForceOpenAIFast
 		// 单独开启 Fast 时替换旧 Ultrafast；同时显式提交时保留既有归一化优先级。
@@ -1113,6 +1141,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	sanitizeGroupMessagesDispatchFields(group)
 	sanitizeGroupOpenAIFast(group)
 	sanitizeGroupOpenAIUltrafast(group)
+	if err := validateGroupUserKeyFast(group); err != nil {
+		return nil, err
+	}
 	if group.Platform != PlatformOpenAI && group.Platform != PlatformComposite {
 		group.AllowLive = false
 	}
@@ -1127,8 +1158,24 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		}
 	}
 
-	if input.ResponsesPromptCacheKeyEnabled != nil {
-		err = s.groupPolicyWriter.UpdateWithResponsesPromptCacheKey(ctx, group, *input.ResponsesPromptCacheKeyEnabled)
+	if s.groupPolicyWriter != nil {
+		policy := GroupPolicyUpdate{ResponsesPromptCacheKeyEnabled: input.ResponsesPromptCacheKeyEnabled}
+		platformChanged := previousPlatform != group.Platform
+		if platformChanged || input.AllowUserKeyFast != nil {
+			policy.AllowUserKeyFast = &group.AllowUserKeyFast
+		}
+		if platformChanged || input.FreeOpenAIFast != nil {
+			policy.FreeOpenAIFast = &group.FreeOpenAIFast
+		}
+		if platformChanged || input.ForceOpenAIFast != nil ||
+			(input.ForceOpenAIUltrafast != nil && group.ForceOpenAIUltrafast) {
+			policy.ForceOpenAIFast = &group.ForceOpenAIFast
+		}
+		if platformChanged || input.ForceOpenAIUltrafast != nil ||
+			(input.ForceOpenAIFast != nil && group.ForceOpenAIFast) {
+			policy.ForceOpenAIUltrafast = &group.ForceOpenAIUltrafast
+		}
+		err = s.groupPolicyWriter.UpdateWithPolicies(ctx, group, policy)
 	} else {
 		err = s.groupRepo.Update(ctx, group)
 	}
@@ -1418,6 +1465,9 @@ func (s *adminServiceImpl) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID i
 	}
 
 	result := &AdminUpdateAPIKeyGroupIDResult{}
+	if apiKey.GroupID == nil || *groupID != *apiKey.GroupID {
+		apiKey.UserFastEnabled = false
+	}
 
 	if *groupID == 0 {
 		// 0 表示解绑分组（不修改 user_allowed_groups，避免影响用户其他 Key）

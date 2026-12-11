@@ -189,7 +189,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				Concurrency: apiKey.User.Concurrency,
 			})
 			c.Set(string(ContextKeyUserRole), apiKey.User.Role)
-			setGroupContext(c, apiKey.Group)
+			setGroupContext(c, apiKey)
 			if !billingInfoRequest {
 				_ = apiKeyService.TouchLastUsed(c.Request.Context(), apiKey.ID)
 			}
@@ -288,7 +288,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			Concurrency: apiKey.User.Concurrency,
 		})
 		c.Set(string(ContextKeyUserRole), apiKey.User.Role)
-		setGroupContext(c, apiKey.Group)
+		setGroupContext(c, apiKey)
 		if !billingInfoRequest {
 			_ = apiKeyService.TouchLastUsed(c.Request.Context(), apiKey.ID)
 		}
@@ -415,14 +415,17 @@ func GetSubscriptionFromContext(c *gin.Context) (*service.UserSubscription, bool
 	return subscription, ok
 }
 
-func setGroupContext(c *gin.Context, group *service.Group) {
+func setGroupContext(c *gin.Context, key *service.APIKey) {
+	group := key.Group
 	if !service.IsGroupContextValid(group) {
 		return
 	}
-	if existing, ok := c.Request.Context().Value(ctxkey.Group).(*service.Group); ok && existing != nil && existing.ID == group.ID && service.IsGroupContextValid(existing) {
+	ctx := service.ApplyAPIKeyFastModeToContext(c.Request.Context(), key)
+	if existing, ok := ctx.Value(ctxkey.Group).(*service.Group); ok && existing != nil && existing.ID == group.ID && service.IsGroupContextValid(existing) {
+		c.Request = c.Request.WithContext(ctx)
 		return
 	}
-	ctx := context.WithValue(c.Request.Context(), ctxkey.Group, group)
+	ctx = context.WithValue(ctx, ctxkey.Group, group)
 	c.Request = c.Request.WithContext(ctx)
 }
 

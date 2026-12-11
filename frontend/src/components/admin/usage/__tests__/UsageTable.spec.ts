@@ -93,7 +93,7 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => localizedMessages[locale][key] ?? messages[key] ?? key,
+      t: (key: string, params?: { percent: string }) => key === 'usage.cacheShare' ? `缓存${params?.percent}%` : localizedMessages[locale][key] ?? messages[key] ?? key,
     }),
   }
 })
@@ -145,6 +145,36 @@ const baseImageRow = {
 }
 
 describe('admin UsageTable tooltip', () => {
+  it('shows the cache share from raw counts including metered image rows in the user view', async () => {
+    const row = { ...baseImageRow, billing_mode: 'token', image_count: 0 }
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          { ...row, request_id: 'hit', input_tokens: 444, output_tokens: 21, cache_read_tokens: 4607, actual_cost: 1.2, service_tier: 'priority' },
+          { ...row, request_id: 'write', input_tokens: 2500, output_tokens: 500, cache_read_tokens: 1800, cache_creation_tokens: 200, cache_creation_1h_tokens: 200 },
+          { ...row, request_id: 'miss', output_tokens: 1 },
+          { ...row, request_id: 'unknown', input_tokens: null, cache_read_tokens: 300 },
+          { ...baseImageRow, request_id: 'image' },
+          { ...baseImageRow, request_id: 'metered-image', input_tokens: 200, cache_read_tokens: 100 },
+        ],
+        columns: [],
+      },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+    const text = (id: string) => wrapper.get(`[data-request-id="${id}"]`).text()
+    expect(text('hit')).not.toContain('%')
+    await wrapper.setProps({ showUserUsageDetails: true })
+    expect(text('hit')).toContain('90.83%')
+    expect(text('hit')).toContain('Fast')
+    expect(text('hit')).toContain('$1.2000')
+    expect(text('write')).toContain('40.00%')
+    expect(text('miss')).toContain('0.00%')
+    expect(wrapper.get('[data-request-id="unknown"] [data-testid=usage-cache-share]').text()).toBe('—')
+    expect(text('image')).toContain('2 images')
+    expect(wrapper.get('[data-request-id="image"] [data-testid=usage-cache-share]').text()).toBe('—')
+    expect(text('metered-image')).toContain('33.33%')
+  })
+
   it('shows the two OpenAI cache-write buckets without Anthropic lifetime labels', async () => {
     const row = { ...baseImageRow, image_count: 0, billing_mode: 'token', cache_creation_tokens: 2399, cache_creation_30m_tokens: 9, cache_creation_12h_tokens: 2390 }
     const wrapper = mount(UsageTable, {

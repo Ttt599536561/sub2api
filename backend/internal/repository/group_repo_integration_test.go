@@ -332,12 +332,12 @@ func (s *GroupRepoSuite) TestResponsesPromptCacheKeyPolicySurvivesStalePartialUp
 	s.Require().NoError(err)
 	s.Require().False(stale.ResponsesPromptCacheKeyEnabled)
 
-	s.Require().NoError(s.repo.UpdateWithResponsesPromptCacheKey(s.ctx, g, true))
+	s.Require().NoError(s.repo.UpdateWithPolicies(s.ctx, g, service.GroupPolicyUpdate{ResponsesPromptCacheKeyEnabled: new(true)}))
 	stale.Description = "older client editing the description"
 	s.Require().NoError(s.repo.Update(s.ctx, stale))
 	s.True(stale.ResponsesPromptCacheKeyEnabled)
 	for _, enabled := range []bool{true, false, true} {
-		s.Require().NoError(s.repo.UpdateWithResponsesPromptCacheKey(s.ctx, g, enabled))
+		s.Require().NoError(s.repo.UpdateWithPolicies(s.ctx, g, service.GroupPolicyUpdate{ResponsesPromptCacheKeyEnabled: &enabled}))
 		actual, err := s.repo.GetResponsesPromptCacheKeyEnabled(s.ctx, g.ID)
 		s.Require().NoError(err)
 		s.Equal(enabled, actual)

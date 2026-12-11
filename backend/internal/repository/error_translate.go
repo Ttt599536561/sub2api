@@ -56,6 +56,8 @@ func translatePersistenceError(err error, notFound, conflict *infraerrors.Applic
 	var groupError *pq.Error
 	if errors.As(err, &groupError) && groupError != nil {
 		switch groupError.Constraint {
+		case "groups_user_key_fast_policy":
+			return infraerrors.Conflict("USER_KEY_FAST_CONFLICT", "Fast settings changed. Reload the group and resolve the conflicting modes.").WithCause(err)
 		case "welfare_group_referenced":
 			return service.ErrGroupWelfareReferenced.WithCause(err).WithMetadata(welfareGroupErrorMetadata(groupError.Detail))
 		case "welfare_group_write_requires_read_committed":

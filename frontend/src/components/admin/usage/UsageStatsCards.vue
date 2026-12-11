@@ -53,6 +53,7 @@
               </span>
             </span>
           </HelpTooltip>
+          <UsageCacheShare v-if="showCacheShare" :stats="stats" />
         </p>
       </div>
     </div>
@@ -91,11 +92,13 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AdminUsageStatsResponse } from '@/api/admin/usage'
 import type { UsageStatsResponse } from '@/types'
+import UsageCacheShare from './UsageCacheShare.vue'
 import Icon from '@/components/icons/Icon.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 
 const props = withDefaults(defineProps<{
   stats: (AdminUsageStatsResponse | UsageStatsResponse) | null
+  showCacheShare?: boolean
   showAccountCost?: boolean
   strikeStandardCost?: boolean
 }>(), {
