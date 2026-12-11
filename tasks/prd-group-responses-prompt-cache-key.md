@@ -1,6 +1,6 @@
 # 分组管理 · Responses 请求缓存键开关
 
-**状态**　2026-12-12 已完成本地实现与验收。[分组开关交付与验证记录](../docs/changes/2026-12-12-group-responses-prompt-cache-key.md)。核对源码基线为本地 `main` 的 `16664f62e`（`0.2.28-r6`）。本页接续 2026-12-05 的 DeepSeek / StraitAPI 调研，取代该草案的账号级开关与 DeepSeek 模型限制。
+**状态**　2026-12-12 已通过验收并推送，纳入 [0.2.28-r11 Linux 发行记录](../deploy/CUSTOM_IMAGE_0.2.28-r11.md)。[分组开关交付与验证记录](../docs/changes/2026-12-12-group-responses-prompt-cache-key.md)。核对源码基线为本地 `main` 的 `16664f62e`（`0.2.28-r6`）。本页接续 2026-12-05 的 DeepSeek / StraitAPI 调研，取代该草案的账号级开关与 DeepSeek 模型限制。
 
 ## 管理员要控制什么
 
