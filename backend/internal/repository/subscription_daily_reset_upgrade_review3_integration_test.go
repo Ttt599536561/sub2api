@@ -30,9 +30,8 @@ func migrationUpgradeHistoryQuery(t *testing.T, fixture fs.FS) string {
 	return "SELECT jsonb_agg(to_jsonb(t) ORDER BY filename)::text FROM schema_migrations t WHERE filename IN (" + strings.Join(names, ",") + ")"
 }
 
-// migrationUpgradeExpectedGroupDefaults adds only the newly introduced column to
-// the expected old rows. The actual snapshot remains untouched: every old
-// field is still compared, and every migrated row must contain exactly {}.
+// Apply new defaults to the expected rows only. The actual snapshots must
+// still contain every old field unchanged and every new field at its default.
 func migrationUpgradeExpectedGroupDefaults(t *testing.T, snapshot string) string {
 	t.Helper()
 	var groups []map[string]json.RawMessage
@@ -43,8 +42,26 @@ func migrationUpgradeExpectedGroupDefaults(t *testing.T, snapshot string) string
 		group["i18n"] = json.RawMessage(`{}`)
 		require.NotContains(t, group, "force_openai_ultrafast", "the pinned source fixture must predate Ultrafast")
 		group["force_openai_ultrafast"] = json.RawMessage(`false`)
+		require.NotContains(t, group, "responses_prompt_cache_key_enabled", "the pinned source fixture must predate migration 281")
+		group["responses_prompt_cache_key_enabled"] = json.RawMessage(`false`)
+		require.NotContains(t, group, "allow_user_key_fast", "the pinned source fixture must predate migration 282")
+		group["allow_user_key_fast"] = json.RawMessage(`false`)
 	}
 	expected, err := json.Marshal(groups)
+	require.NoError(t, err)
+	return string(expected)
+}
+
+func migrationUpgradeExpectedKeyDefaults(t *testing.T, snapshot string) string {
+	t.Helper()
+	var keys []map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(snapshot), &keys))
+	require.NotEmpty(t, keys, "the historical fixture must contain existing API keys")
+	for _, key := range keys {
+		require.NotContains(t, key, "user_fast_enabled", "the pinned source fixture must predate migration 282")
+		key["user_fast_enabled"] = json.RawMessage(`false`)
+	}
+	expected, err := json.Marshal(keys)
 	require.NoError(t, err)
 	return string(expected)
 }
@@ -140,6 +157,7 @@ func TestSubscriptionDailyResetUpgradeReview3_ExistingUpstreamDataAndMigrationHi
 		before[name] = snapshot(query)
 	}
 	before["groups"] = migrationUpgradeExpectedGroupDefaults(t, before["groups"])
+	before["keys"] = migrationUpgradeExpectedKeyDefaults(t, before["keys"])
 	before["subscriptions"] = migrationUpgradeExpectedSubscriptionDefaults(t, before["subscriptions"])
 
 	require.NoError(t, ApplyMigrations(ctx, db))

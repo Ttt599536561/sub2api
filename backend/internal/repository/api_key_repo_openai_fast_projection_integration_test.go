@@ -48,7 +48,7 @@ func TestGetByKeyForAuthCarriesGroupForceOpenAIFast(t *testing.T) {
 
 func TestGroupForceOpenAIUltrafastRoundTrip(t *testing.T) {
 	ctx := context.Background()
-	repo := NewGroupRepository(integrationEntClient, integrationDB)
+	repo := NewAdminGroupRepository(integrationEntClient, integrationDB)
 	group := &service.Group{
 		Name:     fmt.Sprintf("ultrafast-roundtrip-%d", time.Now().UnixNano()),
 		Platform: service.PlatformOpenAI, Status: service.StatusActive,
@@ -66,9 +66,21 @@ func TestGroupForceOpenAIUltrafastRoundTrip(t *testing.T) {
 	require.False(t, got.ForceOpenAIFast)
 	require.True(t, got.FreeOpenAIFast)
 
+	// An ordinary edit must not change either policy via stale group fields.
 	got.ForceOpenAIUltrafast = false
 	got.ForceOpenAIFast = true
 	require.NoError(t, repo.Update(ctx, got))
+	preserved, err := repo.GetByID(ctx, group.ID)
+	require.NoError(t, err)
+	require.True(t, preserved.ForceOpenAIUltrafast)
+	require.False(t, preserved.ForceOpenAIFast)
+	require.True(t, preserved.FreeOpenAIFast)
+
+	// The admin editor explicitly requests the switch and omits Free Fast.
+	require.NoError(t, repo.UpdateWithPolicies(ctx, preserved, service.GroupPolicyUpdate{
+		ForceOpenAIUltrafast: new(false),
+		ForceOpenAIFast:      new(true),
+	}))
 	updated, err := repo.GetByID(ctx, group.ID)
 	require.NoError(t, err)
 	require.False(t, updated.ForceOpenAIUltrafast)

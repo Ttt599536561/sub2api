@@ -6,6 +6,8 @@
 
 ## 2026-12-12
 
+- **0.2.28-r11 升级回归校验。** 对照 281 和 282 的默认值补齐旧库全行快照，同时检查普通编辑保留 Fast 策略、显式操作才切换档位。隔离 PostgreSQL 18.1、Redis 8.4 上仓储及监控探测共 13 个顶层用例通过，包含此前失败的 4 项。未修改运行代码或历史 SQL。
+
 - **0.2.28-r11 发行前静态检查修正。** [首轮检查](https://github.com/Ttt599536561/sub2api/actions/runs/48883108873) 发现未处理的类型断言、返回值和仅在带标签测试中使用的辅助代码。补齐 Redis 续租结果和测试类型检查，明确处理查询、流式拼接和 WebSocket 测试收尾，将测量助手限定到单元与集成测试构建。Go 1.27.5 下仓储、服务及处理器专项通过。[依赖升级后的安全扫描](https://github.com/Ttt599536561/sub2api/actions/runs/48884085641) 已通过。
 
 - **0.2.28-r11 发行依赖更新。** 应用提交 `9be81ddba` 的 [GitHub 安全扫描](https://github.com/Ttt599536561/sub2api/actions/runs/48883118559) 报告 Go 标准库和 x/net 的六项问题。升级到 [Go 1.27.5](https://go.dev/doc/devel/release#go1.27.minor) 与 `golang.org/x/net v0.64.0`，同步其依赖、三个 Dockerfile 和当前 CI、发布校验。已核对 Linux 两种架构的构建基础镜像并通过 `go mod verify`。沿用尚未发布的 r11 版本号，业务代码、数据库迁移不变。
