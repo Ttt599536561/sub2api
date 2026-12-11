@@ -2,6 +2,8 @@
 
 ## 当前代码和发布状态
 
+**待开发需求（2026-12-12）**　[用户端使用记录 · 缓存 Token 百分比](../tasks/prd-user-usage-cache-share.md)。总 Token 卡片与逐笔请求复用已有计量，在前端显示「缓存90.83%」样式的标签。
+
 **待开发需求（2026-12-12）**　[允许用户按 API 密钥开启付费 Fast](../tasks/prd-api-key-user-fast.md)。分组授权后由用户按密钥选择，密钥自选 Fast 固定按用户普通档应付金额的 2 倍收费，上游账号成本独立核算。本文规定了与强制 Fast、强制 Ultrafast、免费 Fast 的互斥关系。
 
 **当前本地版本（2026-12-12）**　`0.2.28-r7` 已完成分组级 Responses 缓存键开关，接续 r6 源码 `16664f62e26a` 与需求提交 `69dd820a5`。迁移 281 默认关闭，升级后已有客户端键也会从该组 Responses 出站正文移除。所有网关副本切换到新版后再启用；旧副本上已建立的 WebSocket 需排空或重连。本轮仅交付本地源码。[需求](../tasks/prd-group-responses-prompt-cache-key.md) · [实现与本地验收](changes/2026-12-12-group-responses-prompt-cache-key.md)
