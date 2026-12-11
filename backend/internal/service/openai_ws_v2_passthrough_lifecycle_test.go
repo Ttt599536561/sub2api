@@ -937,3 +937,35 @@ func TestPassthroughLifecycle_CapacityShedSanitizesErrorCodeAndStripsRetryAfter(
 	require.False(t, gjson.GetBytes(failedFrame, "response.error.headers").Exists())
 	require.NotContains(t, string(failedFrame), "retry-after")
 }
+
+func TestPassthroughFirstNonCreateFrameKeepsCacheKey(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		frame   string
+		want    string
+	}{
+		{"enabled session update", true, `{"type":"session.update","model":"gpt-5.1","session":{"model":"gpt-5.1"}}`, ""},
+		{"disabled session update", false, `{"type":"session.update","model":"gpt-5.1","session":{"model":"gpt-5.1"},"prompt_cache_key":"original"}`, "original"},
+		{"missing type remains transparent", false, `{"model":"gpt-5.1","input":"hello","prompt_cache_key":"original"}`, "original"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			upstream := newStagedPassthroughConn()
+			svc := newPassthroughLifecycleService(passthroughLifecycleConfig(), upstream)
+			server, _ := startPassthroughLifecycleServerWithHooks(t, ctx, svc, passthroughLifecycleAccount(), func(c *gin.Context) *OpenAIWSIngressHooks {
+				group := &Group{ID: 2, ResponsesPromptCacheKeyEnabled: tc.enabled}
+				c.Set("api_key", &APIKey{ID: 1, GroupID: &group.ID, Group: group})
+				return nil
+			})
+			defer server.Close()
+			client := dialPassthroughLifecycleClientWithPayload(t, server, tc.frame)
+			defer client.CloseNow()
+			wire := requirePassthroughUpstreamWrite(t, upstream, 3*time.Second)
+			key := gjson.GetBytes(wire, "prompt_cache_key")
+			require.Equal(t, tc.want, key.Str)
+			require.Equal(t, tc.want != "", key.Exists())
+		})
+	}
+}

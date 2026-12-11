@@ -122,6 +122,8 @@ const (
 	FieldSortOrder = "sort_order"
 	// FieldAllowMessagesDispatch holds the string denoting the allow_messages_dispatch field in the database.
 	FieldAllowMessagesDispatch = "allow_messages_dispatch"
+	// FieldResponsesPromptCacheKeyEnabled holds the string denoting the responses_prompt_cache_key_enabled field in the database.
+	FieldResponsesPromptCacheKeyEnabled = "responses_prompt_cache_key_enabled"
 	// FieldAllowLive holds the string denoting the allow_live field in the database.
 	FieldAllowLive = "allow_live"
 	// FieldForceOpenaiFast holds the string denoting the force_openai_fast field in the database.
@@ -284,6 +286,7 @@ var Columns = []string{
 	FieldSupportedModelScopes,
 	FieldSortOrder,
 	FieldAllowMessagesDispatch,
+	FieldResponsesPromptCacheKeyEnabled,
 	FieldAllowLive,
 	FieldForceOpenaiFast,
 	FieldForceOpenaiUltrafast,
@@ -414,6 +417,8 @@ var (
 	DefaultSortOrder int
 	// DefaultAllowMessagesDispatch holds the default value on creation for the "allow_messages_dispatch" field.
 	DefaultAllowMessagesDispatch bool
+	// DefaultResponsesPromptCacheKeyEnabled holds the default value on creation for the "responses_prompt_cache_key_enabled" field.
+	DefaultResponsesPromptCacheKeyEnabled bool
 	// DefaultAllowLive holds the default value on creation for the "allow_live" field.
 	DefaultAllowLive bool
 	// DefaultForceOpenaiFast holds the default value on creation for the "force_openai_fast" field.
@@ -702,6 +707,11 @@ func BySortOrder(opts ...sql.OrderTermOption) OrderOption {
 // ByAllowMessagesDispatch orders the results by the allow_messages_dispatch field.
 func ByAllowMessagesDispatch(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldAllowMessagesDispatch, opts...).ToFunc()
+}
+
+// ByResponsesPromptCacheKeyEnabled orders the results by the responses_prompt_cache_key_enabled field.
+func ByResponsesPromptCacheKeyEnabled(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldResponsesPromptCacheKeyEnabled, opts...).ToFunc()
 }
 
 // ByAllowLive orders the results by the allow_live field.

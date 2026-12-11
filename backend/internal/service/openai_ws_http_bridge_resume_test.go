@@ -142,12 +142,14 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 			)),
 		},
 	}}
+	policyStore := &wsPromptCachePolicyStore{}
 	svc := &OpenAIGatewayService{
-		cfg:              cfg,
-		httpUpstream:     upstream,
-		cache:            &stubGatewayCache{},
-		openaiWSResolver: NewOpenAIWSProtocolResolver(cfg),
-		toolCorrector:    NewCodexToolCorrector(),
+		responsesPromptCacheReader: policyStore,
+		cfg:                        cfg,
+		httpUpstream:               upstream,
+		cache:                      &stubGatewayCache{},
+		openaiWSResolver:           NewOpenAIWSProtocolResolver(cfg),
+		toolCorrector:              NewCodexToolCorrector(),
 	}
 	account := &Account{
 		ID: 129, Name: "limited", Platform: PlatformOpenAI, Type: AccountTypeOAuth,
@@ -173,6 +175,8 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 		rec := httptest.NewRecorder()
 		ginCtx, _ := gin.CreateTestContext(rec)
 		ginCtx.Request = r.Clone(r.Context())
+		groupID := int64(42)
+		ginCtx.Set("api_key", &APIKey{ID: 9, GroupID: &groupID, Group: &Group{ID: groupID}})
 		readCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		_, firstMessage, readErr := conn.Read(readCtx)
 		cancel()
@@ -191,9 +195,11 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 			serverErrCh <- errors.New("missing current-turn retry payload")
 			return
 		}
+		// Disable before the replacement attempt. The accepted second turn stays enabled.
+		policyStore.enabled.Store(false)
 		failoverCh <- retryPayload
 		serverErrCh <- svc.ProxyResponsesWebSocketFromClient(
-			r.Context(), ginCtx, conn, &nextAccount, "access-token-b", retryPayload, nil,
+			WithOpenAIWSCurrentTurnRetryPolicy(r.Context(), proxyErr), ginCtx, conn, &nextAccount, "access-token-b", retryPayload, nil,
 		)
 	}))
 	defer wsServer.Close()
@@ -215,6 +221,7 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 	require.NoError(t, err)
 	require.Equal(t, "response.completed", gjson.GetBytes(completed, "type").String())
 
+	policyStore.enabled.Store(true)
 	writeCtx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
 	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-5.6-sol","previous_response_id":"resp_first","prompt_cache_key":"client-session","client_metadata":{"session_id":"client-session","thread_id":"client-thread"},"input":[{"type":"function_call_output","call_id":"call_1","output":"second"}]}`))
 	cancel()
@@ -254,13 +261,17 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 		t.Fatal("timed out waiting for replacement-account completion")
 	}
 	require.Len(t, upstream.bodies, 3)
+	require.False(t, gjson.GetBytes(upstream.bodies[0], "prompt_cache_key").Exists())
+	require.Equal(t, "client-session", gjson.GetBytes(upstream.bodies[1], "prompt_cache_key").Str)
+	require.Equal(t, "client-session", gjson.GetBytes(upstream.bodies[2], "prompt_cache_key").Str)
+	require.EqualValues(t, 2, policyStore.reads.Load())
 	require.Contains(t, string(upstream.bodies[0]), "first")
-	require.Equal(t, scopeCodexAccountIdentityValue(account, 0, "session", "client-session"), gjson.GetBytes(upstream.bodies[1], "client_metadata.session_id").String())
-	require.Equal(t, scopeCodexAccountIdentityValue(account, 0, "thread", "client-thread"), gjson.GetBytes(upstream.bodies[1], "client_metadata.thread_id").String())
+	require.Equal(t, scopeCodexAccountIdentityValue(account, 9, "session", "client-session"), gjson.GetBytes(upstream.bodies[1], "client_metadata.session_id").String())
+	require.Equal(t, scopeCodexAccountIdentityValue(account, 9, "thread", "client-thread"), gjson.GetBytes(upstream.bodies[1], "client_metadata.thread_id").String())
 	require.NotContains(t, string(upstream.bodies[2]), "previous_response_id")
 	require.Contains(t, string(upstream.bodies[2]), "second")
-	require.Equal(t, scopeCodexAccountIdentityValue(&nextAccount, 0, "session", "client-session"), gjson.GetBytes(upstream.bodies[2], "client_metadata.session_id").String())
-	require.Equal(t, scopeCodexAccountIdentityValue(&nextAccount, 0, "thread", "client-thread"), gjson.GetBytes(upstream.bodies[2], "client_metadata.thread_id").String())
+	require.Equal(t, scopeCodexAccountIdentityValue(&nextAccount, 9, "session", "client-session"), gjson.GetBytes(upstream.bodies[2], "client_metadata.session_id").String())
+	require.Equal(t, scopeCodexAccountIdentityValue(&nextAccount, 9, "thread", "client-thread"), gjson.GetBytes(upstream.bodies[2], "client_metadata.thread_id").String())
 	require.Empty(t, upstream.requests[2].Header.Get(openAIWSTurnStateHeader))
 }
 

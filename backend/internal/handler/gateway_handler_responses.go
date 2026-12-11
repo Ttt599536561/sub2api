@@ -60,6 +60,8 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 
+	c.Request = c.Request.WithContext(h.openAIGatewayService.CaptureResponsesPromptCachePolicy(c.Request.Context(), c, body))
+
 	setOpsRequestContext(c, "", false)
 
 	// Validate JSON

@@ -250,6 +250,18 @@ describe("GroupsView OpenAI forced service tier", () => {
     updateGroup.mockResolvedValue({});
   });
 
+  it.each([
+    [undefined, false],
+    [true, true],
+  ] as const)("loads the Responses key policy %s and submits its inverse", async (stored, expected) => {
+    const wrapper = await openEditDialog({ ...sourceGroup, responses_prompt_cache_key_enabled: stored });
+    const control = wrapper.get("#edit-responses-cache-key");
+    expect(control.attributes("aria-checked")).toBe(String(expected));
+    await control.trigger("click");
+    expect(await submit(wrapper)).toMatchObject({ responses_prompt_cache_key_enabled: !expected });
+    wrapper.unmount();
+  });
+
   it("shows both switches off for a group that follows the client", async () => {
     const wrapper = await openEditDialog(sourceGroup);
 

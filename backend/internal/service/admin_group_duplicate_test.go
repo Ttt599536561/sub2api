@@ -164,6 +164,7 @@ func TestDuplicateGroupCopiesConfigurationDeeplyAndResetsRuntimeState(t *testing
 		MCPXMLInject:                    true,
 		SupportedModelScopes:            []string{"claude", "gemini_text"},
 		SortOrder:                       9,
+		ResponsesPromptCacheKeyEnabled:  true,
 		AllowMessagesDispatch:           true,
 		AllowLive:                       true,
 		ForceOpenAIFast:                 true,
@@ -216,6 +217,7 @@ func TestDuplicateGroupCopiesConfigurationDeeplyAndResetsRuntimeState(t *testing
 	require.Equal(t, source.FallbackGroupID, duplicate.FallbackGroupID)
 	require.Equal(t, source.ModelRouting, duplicate.ModelRouting)
 	require.Equal(t, source.MessagesDispatchModelConfig, duplicate.MessagesDispatchModelConfig)
+	require.Equal(t, source.ResponsesPromptCacheKeyEnabled, duplicate.ResponsesPromptCacheKeyEnabled)
 	require.Equal(t, source.ForceOpenAIFast, duplicate.ForceOpenAIFast)
 	require.Equal(t, source.ForceOpenAIUltrafast, duplicate.ForceOpenAIUltrafast)
 	require.Equal(t, source.FreeOpenAIFast, duplicate.FreeOpenAIFast)

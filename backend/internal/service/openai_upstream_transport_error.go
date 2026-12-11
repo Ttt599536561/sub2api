@@ -98,6 +98,10 @@ func isClientCanceledTransportError(ctx context.Context, err error) bool {
 //
 // passthrough tags the Ops error event for the OpenAI passthrough forward path.
 func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Context, c *gin.Context, account *Account, err error, passthrough bool) error {
+	if errors.Is(err, errPrepareResponsesCachePolicy) {
+		// Local preparation failed before contacting an account.
+		return err
+	}
 	if isMonitorProbeContext(ctx) {
 		return &UpstreamFailoverError{StatusCode: http.StatusBadGateway, ResponseBody: openAITransportFailoverBody}
 	}

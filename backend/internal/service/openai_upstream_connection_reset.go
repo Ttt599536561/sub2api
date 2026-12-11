@@ -53,7 +53,7 @@ var openAIUpstreamNonResetMarkers = []string{
 // cancellation and dialing failures are explicitly excluded: they are not the
 // shared-connection incident this retry is meant to absorb.
 func isOpenAIUpstreamConnectionResetError(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, errPrepareResponsesCachePolicy) {
 		return false
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

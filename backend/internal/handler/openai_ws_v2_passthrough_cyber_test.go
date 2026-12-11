@@ -320,7 +320,8 @@ func TestOpenAIResponsesWebSocketV2PassthroughNonCyberTurnAllowsFollowup(t *test
 	}
 	select {
 	case second := <-secondUpstreamFrame:
-		require.JSONEq(t, secondPayload, string(second))
+		// The default group policy omits the client cache key at dispatch.
+		require.JSONEq(t, `{"type":"response.create","model":"gpt-5.1","input":"follow-up"}`, string(second))
 	default:
 		t.Fatal("non-cyber follow-up did not reach upstream")
 	}

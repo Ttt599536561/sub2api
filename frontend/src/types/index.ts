@@ -645,6 +645,7 @@ export interface Group {
 }
 
 export interface AdminGroup extends Group {
+  responses_prompt_cache_key_enabled?: boolean
   // 管理端的 name / description 始终是原字段，各语言译文另放在 i18n 里
   i18n?: GroupI18n
   force_openai_fast: boolean
@@ -815,6 +816,7 @@ export interface UpdateApiKeyRequest {
 }
 
 export interface CreateGroupRequest {
+  responses_prompt_cache_key_enabled?: boolean
   name: string
   description?: string | null
   i18n?: GroupI18n
@@ -884,6 +886,7 @@ export interface CreateGroupRequest {
 }
 
 export interface UpdateGroupRequest {
+  responses_prompt_cache_key_enabled?: boolean
   name?: string
   description?: string | null
   i18n?: GroupI18n

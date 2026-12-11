@@ -1579,7 +1579,7 @@ func buildGrokResponsesRequest(ctx context.Context, c *gin.Context, account *Acc
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
+	req, err := newResponsesHTTPPost(ctx, targetURL, body)
 	if err != nil {
 		return nil, err
 	}

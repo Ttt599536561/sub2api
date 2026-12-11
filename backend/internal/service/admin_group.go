@@ -398,7 +398,8 @@ func normalizeCreateGroupInputForSimpleMode(input *CreateGroupInput) {
 	}
 	*input = CreateGroupInput{
 		Name: input.Name, Description: input.Description, I18n: input.I18n, Platform: input.Platform,
-		RateMultiplier: 1, SubscriptionType: SubscriptionTypeStandard,
+		ResponsesPromptCacheKeyEnabled: input.ResponsesPromptCacheKeyEnabled,
+		RateMultiplier:                 1, SubscriptionType: SubscriptionTypeStandard,
 	}
 }
 
@@ -406,7 +407,10 @@ func normalizeUpdateGroupInputForSimpleMode(input *UpdateGroupInput) {
 	if input == nil {
 		return
 	}
-	*input = UpdateGroupInput{Name: input.Name, Description: input.Description, I18n: input.I18n}
+	*input = UpdateGroupInput{
+		Name: input.Name, Description: input.Description, I18n: input.I18n,
+		ResponsesPromptCacheKeyEnabled: input.ResponsesPromptCacheKeyEnabled,
+	}
 }
 
 func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupInput) (*Group, error) {
@@ -645,6 +649,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		ModelRouting:                    input.ModelRouting,
 		MCPXMLInject:                    mcpXMLInject,
 		SupportedModelScopes:            input.SupportedModelScopes,
+		ResponsesPromptCacheKeyEnabled:  input.ResponsesPromptCacheKeyEnabled,
 		AllowMessagesDispatch:           input.AllowMessagesDispatch,
 		AllowLive:                       input.AllowLive,
 		ForceOpenAIFast:                 input.ForceOpenAIFast,
@@ -1122,7 +1127,12 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		}
 	}
 
-	if err := s.groupRepo.Update(ctx, group); err != nil {
+	if input.ResponsesPromptCacheKeyEnabled != nil {
+		err = s.groupPolicyWriter.UpdateWithResponsesPromptCacheKey(ctx, group, *input.ResponsesPromptCacheKeyEnabled)
+	} else {
+		err = s.groupRepo.Update(ctx, group)
+	}
+	if err != nil {
 		return nil, err
 	}
 

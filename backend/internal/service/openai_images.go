@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
@@ -108,6 +109,9 @@ type OpenAIImagesRequest struct {
 	MarkupUpload       *OpenAIImagesUpload
 	Body               []byte
 	bodyHash           string
+
+	// The image bridge rebuilds JSON from multipart input. Keep the original text field.
+	multipartPromptCacheKey string
 }
 
 // Keep SVG author options separate from the image model and its complexity.
@@ -510,8 +514,13 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 			continue
 		}
 
-		value := strings.TrimSpace(string(data))
+		rawValue := string(data)
+		value := strings.TrimSpace(rawValue)
 		switch name {
+		case "prompt_cache_key":
+			if value != "" && utf8.ValidString(rawValue) {
+				req.multipartPromptCacheKey = rawValue
+			}
 		case "model":
 			req.Model = value
 			req.ExplicitModel = value != ""
@@ -757,6 +766,10 @@ func (s *OpenAIGatewayService) ForwardImages(
 	case AccountTypeAPIKey:
 		return s.forwardOpenAIImagesAPIKey(ctx, c, account, body, parsed, channelMappedModel)
 	case AccountTypeOAuth, AccountTypeSetupToken:
+		if policy, ok := ctx.Value(responsesPromptCachePolicyContextKey{}).(responsesPromptCachePolicy); ok && policy.enabled && parsed.multipartPromptCacheKey != "" {
+			policy.clientKey = parsed.multipartPromptCacheKey
+			ctx = context.WithValue(ctx, responsesPromptCachePolicyContextKey{}, policy)
+		}
 		return s.forwardOpenAIImagesOAuth(ctx, c, account, parsed, channelMappedModel)
 	default:
 		return nil, fmt.Errorf("unsupported account type: %s", account.Type)

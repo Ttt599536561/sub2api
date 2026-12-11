@@ -290,7 +290,9 @@ type CreateGroupInput struct {
 	ModelRoutingEnabled bool // 是否启用模型路由
 	MCPXMLInject        *bool
 	// 支持的模型系列（仅 antigravity 平台使用）
-	SupportedModelScopes []string
+	SupportedModelScopes           []string
+	ResponsesPromptCacheKeyEnabled bool
+
 	// OpenAI Messages 调度配置（仅 openai 平台使用）
 	AllowMessagesDispatch       bool
 	AllowLive                   bool
@@ -375,7 +377,9 @@ type UpdateGroupInput struct {
 	ModelRoutingEnabled *bool // 是否启用模型路由
 	MCPXMLInject        *bool
 	// 支持的模型系列（仅 antigravity 平台使用）
-	SupportedModelScopes *[]string
+	SupportedModelScopes           *[]string
+	ResponsesPromptCacheKeyEnabled *bool
+
 	// OpenAI Messages 调度配置（仅 openai 平台使用）
 	AllowMessagesDispatch       *bool
 	AllowLive                   *bool
@@ -707,6 +711,7 @@ type adminServiceImpl struct {
 	cfg                  *config.Config
 	userRepo             UserRepository
 	groupRepo            GroupRepository
+	groupPolicyWriter    groupPolicyWriter
 	groupDuplicateRepo   GroupDuplicateRepository
 	emptyGroupDeleteRepo EmptyGroupDeleteRepository
 	accountRepo          AccountRepository
@@ -784,6 +789,7 @@ func NewAdminService(
 		cfg:                  cfg,
 		userRepo:             userRepo,
 		groupRepo:            groupRepo,
+		groupPolicyWriter:    groupRepo,
 		groupDuplicateRepo:   groupRepo,
 		emptyGroupDeleteRepo: groupRepo,
 		accountRepo:          accountRepo,

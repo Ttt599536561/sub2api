@@ -460,6 +460,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 
 	setOpsRequestContext(c, "", false)
+	c.Request = c.Request.WithContext(h.gatewayService.CaptureResponsesPromptCachePolicy(c.Request.Context(), c, body))
+
 	sessionHashBody := body
 	body, ok = h.normalizeOpenAIResponsesCompactRequest(c, reqLog, body)
 	if !ok {
@@ -1401,6 +1403,8 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return
 	}
+
+	c.Request = c.Request.WithContext(h.gatewayService.CaptureResponsesPromptCachePolicy(c.Request.Context(), c, body))
 
 	modelResult := gjson.GetBytes(body, "model")
 	if !modelResult.Exists() || modelResult.Type != gjson.String || modelResult.String() == "" {
@@ -3060,6 +3064,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("response.create payload declares field %.64q more than once", field))
 		return
 	}
+	// Freeze the first turn before account selection and any replay.
+	c.Request = c.Request.WithContext(h.gatewayService.CaptureResponsesPromptCacheFramePolicy(c.Request.Context(), c, firstMessage))
 	// Keep the client model in the frame for admission, response identity and usage.
 	// Apply the resolved upstream model through MapRequestModel on every turn.
 	wsRouteModel := reqModel
@@ -3853,6 +3859,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			defer cleanupPreempt()
 		}
 
+		wsForwardCtx := wsAttemptCtx
 		for {
 			// All ingress implementations skip BeforeRequest for their first frame.
 			// Reserve its actual retry payload only after admission/audit has passed.
@@ -3860,7 +3867,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
 				return
 			}
-			err := h.gatewayService.ProxyResponsesWebSocketFromClient(wsAttemptCtx, c, wsConn, account, token, wsFirstMessage, hooks)
+			err := h.gatewayService.ProxyResponsesWebSocketFromClient(wsForwardCtx, c, wsConn, account, token, wsFirstMessage, hooks)
 			// BeforeTurn/map/proxy failures may not produce AfterTurn. Drain only
 			// handler references; already queued usage tasks retain their own.
 			turnReservations.releaseAll()
@@ -3883,6 +3890,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				wsAttemptMessage = nextAttemptMessage
 				if retryCurrentTurn {
+					// Retain only the accepted policy for both same-account and
+					// replacement-account retries, not the full replay error.
+					wsForwardCtx = service.WithOpenAIWSCurrentTurnRetryPolicy(wsAttemptCtx, err)
+					ctx = service.WithOpenAIWSCurrentTurnRetryPolicy(ctx, err)
 					previousResponseID = ""
 					retryModPayload := retryPayload
 					if len(retryModPayload) == 0 {

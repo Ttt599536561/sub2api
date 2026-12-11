@@ -1488,7 +1488,10 @@ func TestOpenAIGatewayService_Forward_WSv2_GeneratePrewarm(t *testing.T) {
 	}
 
 	body := []byte(`{"model":"gpt-5.1","stream":false,"input":[{"type":"input_text","text":"hello"}]}`)
-	result, err := svc.Forward(context.Background(), c, account, body)
+	groupID := int64(42)
+	c.Set("api_key", &APIKey{ID: 9, GroupID: &groupID, Group: &Group{ID: groupID, ResponsesPromptCacheKeyEnabled: true}})
+	ctx := svc.CaptureResponsesPromptCachePolicy(c.Request.Context(), c, body)
+	result, err := svc.Forward(ctx, c, account, body)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, "resp_main_1", result.RequestID)
@@ -1496,6 +1499,9 @@ func TestOpenAIGatewayService_Forward_WSv2_GeneratePrewarm(t *testing.T) {
 	require.Len(t, captureConn.writes, 2, "开启 generate=false 预热后应发送两次 WS 请求")
 	firstWrite := requestToJSONString(captureConn.writes[0])
 	secondWrite := requestToJSONString(captureConn.writes[1])
+	generatedKey := gjson.Get(secondWrite, "prompt_cache_key").Str
+	require.NotEmpty(t, generatedKey)
+	require.Equal(t, generatedKey, gjson.Get(firstWrite, "prompt_cache_key").Str)
 	require.True(t, gjson.Get(firstWrite, "generate").Exists())
 	require.False(t, gjson.Get(firstWrite, "generate").Bool())
 	require.False(t, gjson.Get(secondWrite, "generate").Exists())

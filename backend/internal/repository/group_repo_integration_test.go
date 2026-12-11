@@ -325,6 +325,28 @@ func (s *GroupRepoSuite) TestGetByID_PreservesMessagesDispatchModelConfig() {
 	s.Require().Equal(group.MessagesDispatchModelConfig, got.MessagesDispatchModelConfig)
 }
 
+func (s *GroupRepoSuite) TestResponsesPromptCacheKeyPolicySurvivesStalePartialUpdate() {
+	g := &service.Group{Name: "policy", Platform: service.PlatformOpenAI, RateMultiplier: 1, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard}
+	s.Require().NoError(s.repo.Create(s.ctx, g))
+	stale, err := s.repo.GetByIDLite(s.ctx, g.ID)
+	s.Require().NoError(err)
+	s.Require().False(stale.ResponsesPromptCacheKeyEnabled)
+
+	s.Require().NoError(s.repo.UpdateWithResponsesPromptCacheKey(s.ctx, g, true))
+	stale.Description = "older client editing the description"
+	s.Require().NoError(s.repo.Update(s.ctx, stale))
+	s.True(stale.ResponsesPromptCacheKeyEnabled)
+	for _, enabled := range []bool{true, false, true} {
+		s.Require().NoError(s.repo.UpdateWithResponsesPromptCacheKey(s.ctx, g, enabled))
+		actual, err := s.repo.GetResponsesPromptCacheKeyEnabled(s.ctx, g.ID)
+		s.Require().NoError(err)
+		s.Equal(enabled, actual)
+		readback, err := s.repo.GetByIDLite(s.ctx, g.ID)
+		s.Require().NoError(err)
+		s.Equal(enabled, readback.ResponsesPromptCacheKeyEnabled)
+	}
+}
+
 func (s *GroupRepoSuite) TestDelete() {
 	group := &service.Group{
 		Name:             "to-delete",

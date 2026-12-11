@@ -1009,6 +1009,20 @@ func (_u *GroupUpdate) SetNillableAllowMessagesDispatch(v *bool) *GroupUpdate {
 	return _u
 }
 
+// SetResponsesPromptCacheKeyEnabled sets the "responses_prompt_cache_key_enabled" field.
+func (_u *GroupUpdate) SetResponsesPromptCacheKeyEnabled(v bool) *GroupUpdate {
+	_u.mutation.SetResponsesPromptCacheKeyEnabled(v)
+	return _u
+}
+
+// SetNillableResponsesPromptCacheKeyEnabled sets the "responses_prompt_cache_key_enabled" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableResponsesPromptCacheKeyEnabled(v *bool) *GroupUpdate {
+	if v != nil {
+		_u.SetResponsesPromptCacheKeyEnabled(*v)
+	}
+	return _u
+}
+
 // SetAllowLive sets the "allow_live" field.
 func (_u *GroupUpdate) SetAllowLive(v bool) *GroupUpdate {
 	_u.mutation.SetAllowLive(v)
@@ -1911,6 +1925,9 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AllowMessagesDispatch(); ok {
 		_spec.SetField(group.FieldAllowMessagesDispatch, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.ResponsesPromptCacheKeyEnabled(); ok {
+		_spec.SetField(group.FieldResponsesPromptCacheKeyEnabled, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.AllowLive(); ok {
 		_spec.SetField(group.FieldAllowLive, field.TypeBool, value)
@@ -3263,6 +3280,20 @@ func (_u *GroupUpdateOne) SetNillableAllowMessagesDispatch(v *bool) *GroupUpdate
 	return _u
 }
 
+// SetResponsesPromptCacheKeyEnabled sets the "responses_prompt_cache_key_enabled" field.
+func (_u *GroupUpdateOne) SetResponsesPromptCacheKeyEnabled(v bool) *GroupUpdateOne {
+	_u.mutation.SetResponsesPromptCacheKeyEnabled(v)
+	return _u
+}
+
+// SetNillableResponsesPromptCacheKeyEnabled sets the "responses_prompt_cache_key_enabled" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableResponsesPromptCacheKeyEnabled(v *bool) *GroupUpdateOne {
+	if v != nil {
+		_u.SetResponsesPromptCacheKeyEnabled(*v)
+	}
+	return _u
+}
+
 // SetAllowLive sets the "allow_live" field.
 func (_u *GroupUpdateOne) SetAllowLive(v bool) *GroupUpdateOne {
 	_u.mutation.SetAllowLive(v)
@@ -4195,6 +4226,9 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.AllowMessagesDispatch(); ok {
 		_spec.SetField(group.FieldAllowMessagesDispatch, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.ResponsesPromptCacheKeyEnabled(); ok {
+		_spec.SetField(group.FieldResponsesPromptCacheKeyEnabled, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.AllowLive(); ok {
 		_spec.SetField(group.FieldAllowLive, field.TypeBool, value)

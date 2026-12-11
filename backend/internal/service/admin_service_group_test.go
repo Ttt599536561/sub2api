@@ -51,6 +51,11 @@ func (s *groupRepoStubForAdmin) Create(_ context.Context, g *Group) error {
 	return nil
 }
 
+func (s *groupRepoStubForAdmin) UpdateWithResponsesPromptCacheKey(ctx context.Context, g *Group, enabled bool) error {
+	g.ResponsesPromptCacheKeyEnabled = enabled
+	return s.Update(ctx, g)
+}
+
 func (s *groupRepoStubForAdmin) Update(_ context.Context, g *Group) error {
 	s.updated = g
 	return nil

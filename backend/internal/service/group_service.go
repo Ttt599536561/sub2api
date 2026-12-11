@@ -49,9 +49,14 @@ type GroupDuplicateRepository interface {
 	CreateFromSource(ctx context.Context, group *Group, sourceGroupID int64) error
 }
 
+type groupPolicyWriter interface {
+	UpdateWithResponsesPromptCacheKey(context.Context, *Group, bool) error
+}
+
 // AdminGroupRepository makes the group-duplication write capability an explicit
 // admin-service dependency without widening gateway-only group test doubles.
 type AdminGroupRepository interface {
+	groupPolicyWriter
 	GroupRepository
 	GroupDuplicateRepository
 	EmptyGroupDeleteRepository

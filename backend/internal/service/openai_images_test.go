@@ -1829,10 +1829,20 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyStreamingDrainsAfterClientDisco
 }
 
 func TestOpenAIGatewayServiceForwardImages_OAuthEditsMultipartUsesResponsesAPI(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("group_enabled_%t", enabled), func(t *testing.T) {
+			testOAuthEditsMultipartResponsesAPI(t, enabled)
+		})
+	}
+}
+
+func testOAuthEditsMultipartResponsesAPI(t *testing.T, enabled bool) {
 	gin.SetMode(gin.TestMode)
 
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
+	const formKey = "  explicit multipart key  "
+	require.NoError(t, writer.WriteField("prompt_cache_key", formKey))
 	require.NoError(t, writer.WriteField("model", "gpt-image-1"))
 	require.NoError(t, writer.WriteField("prompt", "replace background with aurora"))
 	require.NoError(t, writer.WriteField("input_fidelity", "high"))
@@ -1862,9 +1872,12 @@ func TestOpenAIGatewayServiceForwardImages_OAuthEditsMultipartUsesResponsesAPI(t
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = req
-	c.Set("api_key", &APIKey{ID: 100})
+	groupID := int64(72)
+	c.Set("api_key", &APIKey{ID: 100, GroupID: &groupID, Group: &Group{ID: groupID, ResponsesPromptCacheKeyEnabled: enabled}})
+	req.Header.Set("session_id", "other-session")
 
 	svc := &OpenAIGatewayService{}
+	ctx := svc.CaptureResponsesPromptCachePolicy(c.Request.Context(), c, nil)
 	parsed, err := svc.ParseOpenAIImagesRequest(c, body.Bytes())
 	require.NoError(t, err)
 
@@ -1893,10 +1906,17 @@ func TestOpenAIGatewayServiceForwardImages_OAuthEditsMultipartUsesResponsesAPI(t
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, account, body.Bytes(), parsed, "")
+	result, err := svc.ForwardImages(ctx, c, account, body.Bytes(), parsed, "")
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, 1, result.ImageCount)
+	require.Equal(t, "/backend-api/codex/responses", upstream.lastReq.URL.Path)
+	cacheKey := gjson.GetBytes(upstream.lastBody, "prompt_cache_key")
+	if enabled {
+		require.Equal(t, formKey, cacheKey.Str)
+	} else {
+		require.False(t, cacheKey.Exists())
+	}
 	require.Equal(t, "gpt-image-1", gjson.GetBytes(upstream.lastBody, "tools.0.model").String())
 	require.Equal(t, "edit", gjson.GetBytes(upstream.lastBody, "tools.0.action").String())
 	require.False(t, gjson.GetBytes(upstream.lastBody, "tools.0.input_fidelity").Exists())

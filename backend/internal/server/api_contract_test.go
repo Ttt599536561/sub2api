@@ -1841,6 +1841,11 @@ func (stubGroupRepo) GetByIDLite(ctx context.Context, id int64) (*service.Group,
 	return nil, service.ErrGroupNotFound
 }
 
+func (s stubGroupRepo) UpdateWithResponsesPromptCacheKey(ctx context.Context, g *service.Group, enabled bool) error {
+	g.ResponsesPromptCacheKeyEnabled = enabled
+	return s.Update(ctx, g)
+}
+
 func (stubGroupRepo) Update(ctx context.Context, group *service.Group) error {
 	return errors.New("not implemented")
 }

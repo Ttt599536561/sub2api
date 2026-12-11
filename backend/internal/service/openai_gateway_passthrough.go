@@ -596,7 +596,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 		return nil, normalizeErr
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
+	req, err := newResponsesHTTPPost(ctx, targetURL, body)
 	if err != nil {
 		return nil, err
 	}

@@ -62,11 +62,14 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		return
 	}
 
+	setOpsRequestContext(c, "", false)
+	policyBody := body
 	if isMultipartImagesContentType(c.GetHeader("Content-Type")) {
-		setOpsRequestContext(c, "", false)
-	} else {
-		setOpsRequestContext(c, "", false)
+		// Freeze the group here. The form parser extracts any explicit key
+		// while reading the parts, without scanning image bytes as JSON.
+		policyBody = nil
 	}
+	c.Request = c.Request.WithContext(h.gatewayService.CaptureResponsesPromptCachePolicy(c.Request.Context(), c, policyBody))
 
 	parsed, err := h.gatewayService.ParseOpenAIImagesRequest(c, body)
 	if err != nil {

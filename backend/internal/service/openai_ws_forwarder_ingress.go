@@ -84,6 +84,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	if account == nil {
 		return errors.New("account is nil")
 	}
+	// Direct callers enter here after accepting the first client frame.
+	if ctx.Value(responsesPromptCachePolicyContextKey{}) == nil {
+		ctx = s.CaptureResponsesPromptCacheFramePolicy(ctx, c, firstClientMessage)
+	}
 	// A handler may reuse the same gin context across account failover attempts.
 	// Never let an OAuth attempt's response aliases leak into the next account.
 	setCodexToolNameReverse(c, nil)
@@ -189,6 +193,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	isCodexCLI := openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator")) || (s.cfg != nil && s.cfg.Gateway.ForceCodexCLI)
 
 	type openAIWSClientPayload struct {
+		turnCtx                  context.Context
 		payloadRaw               []byte
 		accountIdentitySourceRaw []byte
 		rawForHash               []byte
@@ -276,6 +281,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				fmt.Sprintf("unsupported websocket request type: %s", eventType),
 				nil,
 			)
+		}
+		turnCtx := ctx
+		if turn > 1 {
+			turnCtx = s.CaptureResponsesPromptCacheFramePolicy(ctx, c, trimmed)
 		}
 		requestedReasoningEffort := CanonicalRequestedReasoningEffort(normalized, strings.TrimSpace(values[1].String()))
 		if next, policyErr := applyOpenAIWSReasoningEffortPolicy(normalized, hooks); policyErr != nil {
@@ -508,6 +517,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		ingressSessionUpstreamModel = upstreamModel
 
 		return openAIWSClientPayload{
+			turnCtx:                  turnCtx,
 			payloadRaw:               normalized,
 			accountIdentitySourceRaw: accountIdentitySourceRaw,
 			rawForHash:               trimmed,
@@ -819,7 +829,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				disabled: !cacheTurn,
 			}
 			result, bridgeErr := s.proxyOpenAIWSHTTPBridgeTurn(
-				ctx,
+				currentBridgePayload.turnCtx,
 				c,
 				account,
 				token,
@@ -859,7 +869,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					if !retrySafe {
 						retryPayload = nil
 					}
-					return newOpenAIWSCurrentTurnFailoverError(bridgeErr, retryPayload)
+					return newOpenAIWSCurrentTurnFailoverError(currentBridgePayload.turnCtx, bridgeErr, retryPayload)
 				}
 				return bridgeErr
 			}
@@ -1126,6 +1136,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	}
 
 	var rejectedFieldRetryState *openAIResponsesRejectedFieldRetryState
+	currentTurnCtx := firstPayload.turnCtx
 	sendAndRelay := func(turn int, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string, allowPrevResponseRecovery bool) (*OpenAIForwardResult, error) {
 		responseModelObserver := &upstreamResponseModelObserver{}
 		if lease == nil {
@@ -1145,6 +1156,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if converted {
 				upstreamPayload = listPayload
 			}
+		}
+		upstreamPayload, policyErr := applyResponsesPromptCachePolicyToFrame(currentTurnCtx, upstreamPayload)
+		if policyErr != nil {
+			return nil, policyErr
 		}
 		captureOpenAICyberBillingRequest(c, upstreamPayload, firstValidTrimmedGJSONString(upstreamPayload, "model"))
 		if err := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(upstreamPayload), s.openAIWSWriteTimeout()); err != nil {
@@ -1547,7 +1562,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			// Native ingress does not retain a complete conversation for account
 			// migration. A nil current-turn payload makes the handler close the
 			// client connection instead of replaying its original first message.
-			returnErr = newOpenAIWSCurrentTurnFailoverError(returnErr, nil)
+			returnErr = newOpenAIWSCurrentTurnFailoverError(currentTurnCtx, returnErr, nil)
 		}
 	}()
 	rejectedFieldRetryState = newOpenAIResponsesRejectedFieldRetryState(currentPayload)
@@ -2235,6 +2250,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 			}
 		}
+		currentTurnCtx = nextPayload.turnCtx
 		currentPayload = nextPayload.payloadRaw
 		currentClientPayload = nextPayload.rawForHash
 		currentOriginalModel = nextPayload.originalModel

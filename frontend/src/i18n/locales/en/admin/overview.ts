@@ -1237,6 +1237,10 @@ export default {
           detector: 'Detector'
         }
       },
+      responsesCacheKey: {
+        title: "Send a cache key with Responses requests",
+        hint: "When enabled, upstream Responses requests keep a valid client key or receive a stable generated key. Turning this off removes the key. A stable key increases the chance of reusing the same prefix. Actual cache hits depend on the upstream provider.",
+      },
       claudeCode: {
         title: 'Claude Code Client Restriction',
         tooltip: 'When enabled, this group only allows official Claude Code clients. Non-Claude Code requests will be rejected or fallback to the specified group.',

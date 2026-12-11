@@ -1541,7 +1541,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", targetURL, bytes.NewReader(body))
+	req, err := newResponsesHTTPPost(ctx, targetURL, body)
 	if err != nil {
 		return nil, err
 	}

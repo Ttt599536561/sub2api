@@ -600,6 +600,11 @@
           </select>
           <p class="input-hint">{{ t("admin.groups.copyAccounts.hint") }}</p>
         </div>
+        <div>
+          <label class="input-label" for="create-responses-cache-key">{{ t("admin.groups.responsesCacheKey.title") }}</label>
+          <Toggle id="create-responses-cache-key" v-model="createForm.responses_prompt_cache_key_enabled" aria-describedby="create-responses-cache-key-hint" />
+          <p id="create-responses-cache-key-hint" class="input-hint">{{ t("admin.groups.responsesCacheKey.hint") }}</p>
+        </div>
         <template v-if="!authStore.isSimpleMode">
         <div>
           <label class="input-label">{{
@@ -2133,6 +2138,11 @@
             data-tour="group-form-platform"
           />
           <p class="input-hint">{{ t("admin.groups.platformNotEditable") }}</p>
+        </div>
+        <div>
+          <label class="input-label" for="edit-responses-cache-key">{{ t("admin.groups.responsesCacheKey.title") }}</label>
+          <Toggle id="edit-responses-cache-key" v-model="editForm.responses_prompt_cache_key_enabled" aria-describedby="edit-responses-cache-key-hint" />
+          <p id="edit-responses-cache-key-hint" class="input-hint">{{ t("admin.groups.responsesCacheKey.hint") }}</p>
         </div>
         <template v-if="!authStore.isSimpleMode">
         <!-- 从分组复制账号（编辑时） -->
@@ -4976,6 +4986,8 @@ const createForm = reactive({
   claude_code_only: false,
   fallback_group_id: null as number | null,
   fallback_group_id_on_invalid_request: null as number | null,
+  responses_prompt_cache_key_enabled: false,
+
   // OpenAI Messages 调度配置（仅 openai 平台使用）
   allow_messages_dispatch: false,
   allow_live: false,
@@ -5345,6 +5357,8 @@ const editForm = reactive({
   claude_code_only: false,
   fallback_group_id: null as number | null,
   fallback_group_id_on_invalid_request: null as number | null,
+  responses_prompt_cache_key_enabled: false,
+
   // OpenAI Messages 调度配置（仅 openai 平台使用）
   allow_messages_dispatch: false,
   allow_live: false,
@@ -5771,6 +5785,7 @@ const closeCreateModal = () => {
   });
   clearAllAccountSearchState();
   createForm.name = "";
+  createForm.responses_prompt_cache_key_enabled = false;
   createForm.description = "";
   createForm.i18n = {};
   createForm.platform = "anthropic";
@@ -6042,6 +6057,7 @@ const handleCreateGroup = async () => {
     const payload = authStore.isSimpleMode
       ? {
           name: createForm.name,
+          responses_prompt_cache_key_enabled: createForm.responses_prompt_cache_key_enabled,
           description: createForm.description,
           i18n: createForm.i18n,
           platform: createForm.platform,
@@ -6128,6 +6144,7 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.profit_safety_buffer_percent = decimalToPercent(
     group.profit_safety_buffer ?? 0,
   );
+  editForm.responses_prompt_cache_key_enabled = group.responses_prompt_cache_key_enabled ?? false;
   editForm.claude_code_only = group.claude_code_only || false;
   editForm.fallback_group_id = group.fallback_group_id;
   editForm.fallback_group_id_on_invalid_request =
@@ -6415,6 +6432,7 @@ const handleUpdateGroup = async () => {
     const requestData = authStore.isSimpleMode
       ? {
           name: editForm.name,
+          responses_prompt_cache_key_enabled: editForm.responses_prompt_cache_key_enabled,
           description: editForm.description,
           i18n: editForm.i18n,
         }

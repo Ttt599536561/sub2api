@@ -42,7 +42,12 @@ func openAIWSHeaderValueForLog(headers http.Header, key string) string {
 	if headers == nil {
 		return "-"
 	}
-	return truncateOpenAIWSLogValue(headers.Get(key), openAIWSHeaderValueMaxLen)
+	value := headers.Get(key)
+	// A client cache key can double as a handshake session identifier.
+	if strings.EqualFold(key, "session_id") || strings.EqualFold(key, "conversation_id") {
+		value = hashSensitiveValueForLog(value)
+	}
+	return truncateOpenAIWSLogValue(value, openAIWSHeaderValueMaxLen)
 }
 
 func hasOpenAIWSHeader(headers http.Header, key string) bool {

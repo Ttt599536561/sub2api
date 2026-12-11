@@ -97,8 +97,9 @@ type openAIWSIngressTurnError struct {
 }
 
 type openAIWSCurrentTurnFailoverError struct {
-	cause        error
-	retryPayload []byte
+	promptCachePolicy *responsesPromptCachePolicy
+	cause             error
+	retryPayload      []byte
 }
 
 func (e *openAIWSCurrentTurnFailoverError) Error() string {
@@ -115,11 +116,25 @@ func (e *openAIWSCurrentTurnFailoverError) Unwrap() error {
 	return e.cause
 }
 
-func newOpenAIWSCurrentTurnFailoverError(cause error, retryPayload []byte) error {
-	return &openAIWSCurrentTurnFailoverError{
+func newOpenAIWSCurrentTurnFailoverError(ctx context.Context, cause error, retryPayload []byte) error {
+	retry := &openAIWSCurrentTurnFailoverError{
 		cause:        cause,
 		retryPayload: append([]byte(nil), retryPayload...),
 	}
+	if policy, ok := ctx.Value(responsesPromptCachePolicyContextKey{}).(responsesPromptCachePolicy); ok {
+		retry.promptCachePolicy = &policy
+	}
+	return retry
+}
+
+// WithOpenAIWSCurrentTurnRetryPolicy transfers only the accepted turn's cache
+// policy. Account selection, cancellation and deadlines belong to the new attempt.
+func WithOpenAIWSCurrentTurnRetryPolicy(ctx context.Context, err error) context.Context {
+	var retry *openAIWSCurrentTurnFailoverError
+	if errors.As(err, &retry) && retry.promptCachePolicy != nil {
+		return context.WithValue(ctx, responsesPromptCachePolicyContextKey{}, *retry.promptCachePolicy)
+	}
+	return ctx
 }
 
 // OpenAIWSCurrentTurnRetryPayload returns an isolated copy of the payload that

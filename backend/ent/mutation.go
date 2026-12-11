@@ -22162,6 +22162,7 @@ type GroupMutation struct {
 	sort_order                              *int
 	addsort_order                           *int
 	allow_messages_dispatch                 *bool
+	responses_prompt_cache_key_enabled      *bool
 	allow_live                              *bool
 	force_openai_fast                       *bool
 	force_openai_ultrafast                  *bool
@@ -25026,6 +25027,42 @@ func (m *GroupMutation) ResetAllowMessagesDispatch() {
 	m.allow_messages_dispatch = nil
 }
 
+// SetResponsesPromptCacheKeyEnabled sets the "responses_prompt_cache_key_enabled" field.
+func (m *GroupMutation) SetResponsesPromptCacheKeyEnabled(b bool) {
+	m.responses_prompt_cache_key_enabled = &b
+}
+
+// ResponsesPromptCacheKeyEnabled returns the value of the "responses_prompt_cache_key_enabled" field in the mutation.
+func (m *GroupMutation) ResponsesPromptCacheKeyEnabled() (r bool, exists bool) {
+	v := m.responses_prompt_cache_key_enabled
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldResponsesPromptCacheKeyEnabled returns the old "responses_prompt_cache_key_enabled" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldResponsesPromptCacheKeyEnabled(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldResponsesPromptCacheKeyEnabled is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldResponsesPromptCacheKeyEnabled requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldResponsesPromptCacheKeyEnabled: %w", err)
+	}
+	return oldValue.ResponsesPromptCacheKeyEnabled, nil
+}
+
+// ResetResponsesPromptCacheKeyEnabled resets all changes to the "responses_prompt_cache_key_enabled" field.
+func (m *GroupMutation) ResetResponsesPromptCacheKeyEnabled() {
+	m.responses_prompt_cache_key_enabled = nil
+}
+
 // SetAllowLive sets the "allow_live" field.
 func (m *GroupMutation) SetAllowLive(b bool) {
 	m.allow_live = &b
@@ -26071,7 +26108,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 70)
+	fields := make([]string, 0, 71)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -26230,6 +26267,9 @@ func (m *GroupMutation) Fields() []string {
 	}
 	if m.allow_messages_dispatch != nil {
 		fields = append(fields, group.FieldAllowMessagesDispatch)
+	}
+	if m.responses_prompt_cache_key_enabled != nil {
+		fields = append(fields, group.FieldResponsesPromptCacheKeyEnabled)
 	}
 	if m.allow_live != nil {
 		fields = append(fields, group.FieldAllowLive)
@@ -26396,6 +26436,8 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.SortOrder()
 	case group.FieldAllowMessagesDispatch:
 		return m.AllowMessagesDispatch()
+	case group.FieldResponsesPromptCacheKeyEnabled:
+		return m.ResponsesPromptCacheKeyEnabled()
 	case group.FieldAllowLive:
 		return m.AllowLive()
 	case group.FieldForceOpenaiFast:
@@ -26545,6 +26587,8 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldSortOrder(ctx)
 	case group.FieldAllowMessagesDispatch:
 		return m.OldAllowMessagesDispatch(ctx)
+	case group.FieldResponsesPromptCacheKeyEnabled:
+		return m.OldResponsesPromptCacheKeyEnabled(ctx)
 	case group.FieldAllowLive:
 		return m.OldAllowLive(ctx)
 	case group.FieldForceOpenaiFast:
@@ -26958,6 +27002,13 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetAllowMessagesDispatch(v)
+		return nil
+	case group.FieldResponsesPromptCacheKeyEnabled:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetResponsesPromptCacheKeyEnabled(v)
 		return nil
 	case group.FieldAllowLive:
 		v, ok := value.(bool)
@@ -27747,6 +27798,9 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldAllowMessagesDispatch:
 		m.ResetAllowMessagesDispatch()
+		return nil
+	case group.FieldResponsesPromptCacheKeyEnabled:
+		m.ResetResponsesPromptCacheKeyEnabled()
 		return nil
 	case group.FieldAllowLive:
 		m.ResetAllowLive()

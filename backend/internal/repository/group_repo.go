@@ -24,6 +24,8 @@ type sqlExecutor interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
+var _ service.ResponsesPromptCachePolicyReader = (*groupRepository)(nil)
+
 type groupRepository struct {
 	client *dbent.Client
 	sql    sqlExecutor
@@ -136,6 +138,7 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		SetNillableFallbackGroupIDOnInvalidRequest(groupIn.FallbackGroupIDOnInvalidRequest).
 		SetModelRoutingEnabled(groupIn.ModelRoutingEnabled).
 		SetMcpXMLInject(groupIn.MCPXMLInject).
+		SetResponsesPromptCacheKeyEnabled(groupIn.ResponsesPromptCacheKeyEnabled).
 		SetAllowMessagesDispatch(groupIn.AllowMessagesDispatch).
 		SetAllowLive(groupIn.AllowLive).
 		SetForceOpenaiFast(groupIn.ForceOpenAIFast).
@@ -284,7 +287,20 @@ func (r *groupRepository) GetByIDLite(ctx context.Context, id int64) (*service.G
 	return groupEntityToService(m), nil
 }
 
+func (r *groupRepository) GetResponsesPromptCacheKeyEnabled(ctx context.Context, id int64) (bool, error) {
+	enabled, err := r.client.Group.Query().Where(group.IDEQ(id)).Select(group.FieldResponsesPromptCacheKeyEnabled).Bool(ctx)
+	return enabled, translatePersistenceError(err, service.ErrGroupNotFound, nil)
+}
+
 func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) error {
+	return r.update(ctx, groupIn, nil)
+}
+
+func (r *groupRepository) UpdateWithResponsesPromptCacheKey(ctx context.Context, groupIn *service.Group, enabled bool) error {
+	return r.update(ctx, groupIn, &enabled)
+}
+
+func (r *groupRepository) update(ctx context.Context, groupIn *service.Group, enabled *bool) error {
 	modelPricing, err := json.Marshal(groupIn.ModelPricing)
 	if err != nil {
 		return fmt.Errorf("marshal group model pricing: %w", err)
@@ -351,7 +367,8 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetPeakRateMultiplier(groupIn.PeakRateMultiplier).
 		SetProfitControlEnabled(groupIn.ProfitControlEnabled).
 		SetProfitMinMargin(groupIn.ProfitMinMargin).
-		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer)
+		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer).
+		SetNillableResponsesPromptCacheKeyEnabled(enabled)
 
 	// 显式处理可空字段：nil 需要 clear，非 nil 需要 set。
 	if groupIn.DailyLimitUSD != nil {
@@ -463,6 +480,7 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 			return translatePersistenceError(err, nil, nil)
 		}
 	}
+	groupIn.ResponsesPromptCacheKeyEnabled = updated.ResponsesPromptCacheKeyEnabled
 	groupIn.UpdatedAt = updated.UpdatedAt
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group update failed: group=%d err=%v", groupIn.ID, err)

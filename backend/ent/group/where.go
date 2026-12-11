@@ -295,6 +295,11 @@ func AllowMessagesDispatch(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldAllowMessagesDispatch, v))
 }
 
+// ResponsesPromptCacheKeyEnabled applies equality check predicate on the "responses_prompt_cache_key_enabled" field. It's identical to ResponsesPromptCacheKeyEnabledEQ.
+func ResponsesPromptCacheKeyEnabled(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldResponsesPromptCacheKeyEnabled, v))
+}
+
 // AllowLive applies equality check predicate on the "allow_live" field. It's identical to AllowLiveEQ.
 func AllowLive(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldAllowLive, v))
@@ -2308,6 +2313,16 @@ func AllowMessagesDispatchEQ(v bool) predicate.Group {
 // AllowMessagesDispatchNEQ applies the NEQ predicate on the "allow_messages_dispatch" field.
 func AllowMessagesDispatchNEQ(v bool) predicate.Group {
 	return predicate.Group(sql.FieldNEQ(FieldAllowMessagesDispatch, v))
+}
+
+// ResponsesPromptCacheKeyEnabledEQ applies the EQ predicate on the "responses_prompt_cache_key_enabled" field.
+func ResponsesPromptCacheKeyEnabledEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldResponsesPromptCacheKeyEnabled, v))
+}
+
+// ResponsesPromptCacheKeyEnabledNEQ applies the NEQ predicate on the "responses_prompt_cache_key_enabled" field.
+func ResponsesPromptCacheKeyEnabledNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldResponsesPromptCacheKeyEnabled, v))
 }
 
 // AllowLiveEQ applies the EQ predicate on the "allow_live" field.

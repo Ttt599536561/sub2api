@@ -1234,6 +1234,10 @@ export default {
           detector: '内置识别'
         }
       },
+      responsesCacheKey: {
+        title: "Responses 请求携带缓存键",
+        hint: "开启后，发往上游的 Responses 生成请求会保留有效的客户端键，缺键时生成稳定键。关闭后移除正文中的缓存键。稳定键可提高相同前缀的复用机会，实际命中率取决于上游。",
+      },
       claudeCode: {
         title: 'Claude Code 客户端限制',
         tooltip:

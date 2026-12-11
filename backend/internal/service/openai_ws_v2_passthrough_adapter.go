@@ -808,6 +808,14 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, blocked.Message, blocked)
 	}
 	firstClientMessage = updatedFirst
+	// Passthrough forwards control frames and untyped events unchanged.
+	// Only an explicit response.create starts a generation on this transport.
+	if strings.TrimSpace(gjson.GetBytes(updatedFirst, "type").String()) == "response.create" {
+		firstClientMessage, policyErr = applyResponsesPromptCachePolicyToFrame(ctx, updatedFirst)
+		if policyErr != nil {
+			return policyErr
+		}
+	}
 
 	// 在 policy filter 之后再提取 service_tier / reasoning_effort 用于
 	// usage 上报：filter 命中时 service_tier 已经从 firstClientMessage 中删除，
@@ -1010,10 +1018,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			}
 			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
 			isResponseCreate := eventType == "response.create"
+			turnCtx := ctx
 			responseCreateAt := time.Time{}
 			acceptedTurn := false
 			if isResponseCreate {
 				responseCreateAt = time.Now()
+				turnCtx = s.CaptureResponsesPromptCacheFramePolicy(ctx, c, payload)
 				if !turnLifecycle.beginResponseCreate(clientFrameConn.markTurnStarted) {
 					err := errors.New("overlapping response.create is not supported")
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, err.Error(), err)
@@ -1147,6 +1157,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			//     覆盖（Store(nil)），因为 OpenAI 上游对该帧实际不传
 			//     service_tier 时按 default 处理，billing 应如实反映。
 			if policyErr == nil && blocked == nil && isResponseCreate {
+				out, policyErr = applyResponsesPromptCachePolicyToFrame(turnCtx, out)
+				if policyErr != nil {
+					return nil, nil, policyErr
+				}
 				usageMeta.updateFromResponseCreate(out, model, requestModelForThisFrame)
 				_, actualModel := usageMeta.turnModels(requestModelForThisFrame)
 				captureOpenAICyberBillingRequest(c, out, actualModel)

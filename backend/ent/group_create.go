@@ -724,6 +724,20 @@ func (_c *GroupCreate) SetNillableAllowMessagesDispatch(v *bool) *GroupCreate {
 	return _c
 }
 
+// SetResponsesPromptCacheKeyEnabled sets the "responses_prompt_cache_key_enabled" field.
+func (_c *GroupCreate) SetResponsesPromptCacheKeyEnabled(v bool) *GroupCreate {
+	_c.mutation.SetResponsesPromptCacheKeyEnabled(v)
+	return _c
+}
+
+// SetNillableResponsesPromptCacheKeyEnabled sets the "responses_prompt_cache_key_enabled" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableResponsesPromptCacheKeyEnabled(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetResponsesPromptCacheKeyEnabled(*v)
+	}
+	return _c
+}
+
 // SetAllowLive sets the "allow_live" field.
 func (_c *GroupCreate) SetAllowLive(v bool) *GroupCreate {
 	_c.mutation.SetAllowLive(v)
@@ -1207,6 +1221,10 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultAllowMessagesDispatch
 		_c.mutation.SetAllowMessagesDispatch(v)
 	}
+	if _, ok := _c.mutation.ResponsesPromptCacheKeyEnabled(); !ok {
+		v := group.DefaultResponsesPromptCacheKeyEnabled
+		_c.mutation.SetResponsesPromptCacheKeyEnabled(v)
+	}
 	if _, ok := _c.mutation.AllowLive(); !ok {
 		v := group.DefaultAllowLive
 		_c.mutation.SetAllowLive(v)
@@ -1427,6 +1445,9 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.AllowMessagesDispatch(); !ok {
 		return &ValidationError{Name: "allow_messages_dispatch", err: errors.New(`ent: missing required field "Group.allow_messages_dispatch"`)}
+	}
+	if _, ok := _c.mutation.ResponsesPromptCacheKeyEnabled(); !ok {
+		return &ValidationError{Name: "responses_prompt_cache_key_enabled", err: errors.New(`ent: missing required field "Group.responses_prompt_cache_key_enabled"`)}
 	}
 	if _, ok := _c.mutation.AllowLive(); !ok {
 		return &ValidationError{Name: "allow_live", err: errors.New(`ent: missing required field "Group.allow_live"`)}
@@ -1732,6 +1753,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.AllowMessagesDispatch(); ok {
 		_spec.SetField(group.FieldAllowMessagesDispatch, field.TypeBool, value)
 		_node.AllowMessagesDispatch = value
+	}
+	if value, ok := _c.mutation.ResponsesPromptCacheKeyEnabled(); ok {
+		_spec.SetField(group.FieldResponsesPromptCacheKeyEnabled, field.TypeBool, value)
+		_node.ResponsesPromptCacheKeyEnabled = value
 	}
 	if value, ok := _c.mutation.AllowLive(); ok {
 		_spec.SetField(group.FieldAllowLive, field.TypeBool, value)
@@ -2836,6 +2861,18 @@ func (u *GroupUpsert) SetAllowMessagesDispatch(v bool) *GroupUpsert {
 // UpdateAllowMessagesDispatch sets the "allow_messages_dispatch" field to the value that was provided on create.
 func (u *GroupUpsert) UpdateAllowMessagesDispatch() *GroupUpsert {
 	u.SetExcluded(group.FieldAllowMessagesDispatch)
+	return u
+}
+
+// SetResponsesPromptCacheKeyEnabled sets the "responses_prompt_cache_key_enabled" field.
+func (u *GroupUpsert) SetResponsesPromptCacheKeyEnabled(v bool) *GroupUpsert {
+	u.Set(group.FieldResponsesPromptCacheKeyEnabled, v)
+	return u
+}
+
+// UpdateResponsesPromptCacheKeyEnabled sets the "responses_prompt_cache_key_enabled" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateResponsesPromptCacheKeyEnabled() *GroupUpsert {
+	u.SetExcluded(group.FieldResponsesPromptCacheKeyEnabled)
 	return u
 }
 
@@ -4135,6 +4172,20 @@ func (u *GroupUpsertOne) SetAllowMessagesDispatch(v bool) *GroupUpsertOne {
 func (u *GroupUpsertOne) UpdateAllowMessagesDispatch() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateAllowMessagesDispatch()
+	})
+}
+
+// SetResponsesPromptCacheKeyEnabled sets the "responses_prompt_cache_key_enabled" field.
+func (u *GroupUpsertOne) SetResponsesPromptCacheKeyEnabled(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetResponsesPromptCacheKeyEnabled(v)
+	})
+}
+
+// UpdateResponsesPromptCacheKeyEnabled sets the "responses_prompt_cache_key_enabled" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateResponsesPromptCacheKeyEnabled() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateResponsesPromptCacheKeyEnabled()
 	})
 }
 
@@ -5637,6 +5688,20 @@ func (u *GroupUpsertBulk) SetAllowMessagesDispatch(v bool) *GroupUpsertBulk {
 func (u *GroupUpsertBulk) UpdateAllowMessagesDispatch() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateAllowMessagesDispatch()
+	})
+}
+
+// SetResponsesPromptCacheKeyEnabled sets the "responses_prompt_cache_key_enabled" field.
+func (u *GroupUpsertBulk) SetResponsesPromptCacheKeyEnabled(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetResponsesPromptCacheKeyEnabled(v)
+	})
+}
+
+// UpdateResponsesPromptCacheKeyEnabled sets the "responses_prompt_cache_key_enabled" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateResponsesPromptCacheKeyEnabled() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateResponsesPromptCacheKeyEnabled()
 	})
 }
 
