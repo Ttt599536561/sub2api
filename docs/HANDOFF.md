@@ -2,11 +2,9 @@
 
 ## 当前代码和发布状态
 
-**待发布版本（2026-12-12）**　`0.2.28-r16` 发行源码 `8a62cac37` 已推送至 main，包含 r15。手动与自动探测在同一分组内换号，每次探测只记录一个结果。[分组探测验收](../tasks/prd-channel-monitor-v2-group-probe-status.md#r16-实现与验收) · [Linux 发布工作流](../.github/workflows/publish-custom-v0228-r16.yml)
+**当前公开版本（2026-12-12）**　[0.2.28-r16 Linux 镜像与升级记录](../deploy/CUSTOM_IMAGE_0.2.28-r16.md) 已发布，发行源码 `8a62cac37`，发布配置 `87e9a82e2`。GitHub CI、安全扫描、双架构构建、容器启动和匿名拉取校验通过。未部署服务器，运行版本须按目标实例核实。
 
-**当前公开版本（2026-12-12）**　[0.2.28-r14 Linux 镜像与升级记录](../deploy/CUSTOM_IMAGE_0.2.28-r14.md) 已发布，发行源码 `b712c3295`，发布配置 `f0202c1f3`。GitHub CI、安全扫描、双架构构建、容器启动和匿名拉取校验通过。未部署服务器，运行版本须按目标实例核实。
-
-**从 r14 升级**　包含 r15 的[最近时段可用率](../tasks/prd-channel-monitor-v2-low-traffic.md#卡片可用率取值)。需配套更新后端和前端，无新增迁移。
+**从 r14 升级**　包含 r15 的[最近时段可用率](../tasks/prd-channel-monitor-v2-low-traffic.md#卡片可用率取值)和 r16 的[组内探测换号](../tasks/prd-channel-monitor-v2-group-probe-status.md#r16-实现与验收)。需配套更新后端和前端，无新增迁移。上游故障时可能产生额外探测调用。
 
 **从 r13 升级**　分组 TPS 优先展示当前窗口内的实测均值，缺少有效样本时使用该组已保存的区间，未配置则显示「—」。无需新增迁移或重填配置。[规则与验收](../tasks/prd-channel-monitor-v2-average-tps.md#r14-按窗口选择实测或参考值)
 

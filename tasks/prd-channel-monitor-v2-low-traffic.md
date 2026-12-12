@@ -1,6 +1,6 @@
 # 渠道监控 V2 · 低流量分组卡片
 
-低流量展示、探测调度和卡片缓存率已发布。本地 `v0.2.28-r15` 增加[最近时段可用率](#卡片可用率取值)，尚未发布。分组 TPS 独立于低流量阈值，按所选窗口的有效样本和分组区间取值。[r10 发布记录](../deploy/CUSTOM_IMAGE_0.2.24-r10.md) · [分组 TPS 展示规则](prd-channel-monitor-v2-average-tps.md#卡片与设置)
+低流量展示、探测调度和卡片缓存率已发布。r15 增加的[最近时段可用率](#卡片可用率取值)随 [v0.2.28-r16 Linux 镜像发布](../deploy/CUSTOM_IMAGE_0.2.28-r16.md)。分组 TPS 独立于低流量阈值，按所选窗口的有效样本和分组区间取值。[r10 发布记录](../deploy/CUSTOM_IMAGE_0.2.24-r10.md) · [分组 TPS 展示规则](prd-channel-monitor-v2-average-tps.md#卡片与设置)
 
 ## 分组展示与统计
 
