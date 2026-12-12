@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	coderws "github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -54,6 +55,112 @@ func TestInflightEffortFinalRoute(t *testing.T) {
 	require.Equal(t, "high", req.forwardedEffort(bound, key, account, CompositeRouteEndpointMessages, PlatformOpenAI, req.Model, req.Model))
 	req.ThinkingType = "disabled"
 	require.Equal(t, "none", req.forwardedEffort(bound, key, account, CompositeRouteEndpointMessages, PlatformOpenAI, req.Model, req.Model))
+}
+
+func TestInflightGPT63PersistentMatchesSettlement(t *testing.T) {
+	const wire = "gpt-6.3-astra"
+	for _, tc := range []struct {
+		name, body string
+		fast       bool
+	}{
+		{"api", `{"model":"public","reasoning":{"experimental":{"persistent":{}}}}`, false},
+		{"codex_fast", `{"model":"public","reasoning":{"effort":"disabled"}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			usage := &openAIRecordUsageLogRepoStub{inserted: true}
+			svc := newOpenAIRecordUsageServiceForTest(usage, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+			g := &Group{ID: 92, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true, RateMultiplier: 1,
+				MaxReasoningEffort: "high", AllowUserKeyFast: true,
+				ReasoningEffortMappings: []ReasoningEffortMapping{{From: "high", To: "low"}},
+				ModelPricing: []ChannelModelPricing{{Models: []string{"public", wire}, BillingMode: BillingModeToken,
+					InputPrice: new(.01), OutputPrice: new(.02), ReasoningEffortMultipliers: map[string]float64{"high": 3, "low": .5}}}}
+			key := &APIKey{ID: 1, GroupID: &g.ID, Group: g, User: &User{ID: 2}, UserFastEnabled: tc.fast}
+			account := compositePoolTestAccount(3, PlatformOpenAI, g.ID, 1, map[string]any{"public": wire})
+			gateway := newInflightEstimateGateway(t, nil)
+			attachInflightSnapshot(gateway, &inflightSnapshotCacheStub{byBucket: map[string][]Account{inflightBucketKey(g.ID, PlatformOpenAI): {account}}})
+			svc.schedulerSnapshot = gateway.schedulerSnapshot
+			svc.cfg.Billing.InflightReservation = gateway.cfg.Billing.InflightReservation
+			svc.resolver = NewModelPricingResolver(nil, svc.billingService)
+			ctx := context.WithValue(t.Context(), ctxkey.Group, g)
+			body := []byte(tc.body)
+			req := InflightEstimateRequest{Model: "public", Kind: InflightEstimateToken, BodyBytes: 400, MaxTokens: 100, OpenAIHTTPResponses: true,
+				ReasoningEffort: gjson.GetBytes(body, "reasoning.effort").String(), PersistentReasoning: gjson.GetBytes(body, "reasoning.experimental.persistent").IsObject()}
+			reserved, priced := svc.EstimateInflightReservation(ctx, key, req)
+			require.True(t, priced)
+			out, changed, err := enforceOpenAIGPT63PersistentCeilingFromContext(ctx, &account, wire, body)
+			require.NoError(t, err)
+			require.True(t, changed)
+			result := &OpenAIForwardResult{RequestID: "resp_persistent_" + tc.name, Model: "public", UpstreamModel: wire,
+				ReasoningEffort: extractOpenAIReasoningEffortFromBody(out, wire), Usage: OpenAIUsage{InputTokens: 100, OutputTokens: 100}}
+			want := 9.0 // (100 * .01 + 100 * .02) * 3 for high, without a second mapping.
+			if tc.fast {
+				tier := OpenAIFastTierPriority
+				result.ServiceTier, result.userKeyFastPolicy, result.UpstreamResponseServiceTier = &tier, true, "default"
+				want *= 2
+			}
+			require.NoError(t, svc.RecordUsage(ctx, &OpenAIRecordUsageInput{APIKey: key, User: key.User, Account: &account, Result: result}))
+			require.NotNil(t, usage.lastLog)
+			require.InDelta(t, want, usage.lastLog.ActualCost, 1e-10)
+			require.InDelta(t, usage.lastLog.ActualCost, reserved, 1e-10)
+		})
+	}
+}
+
+func TestInflightConfigurationUpdateFollowsWireModel(t *testing.T) {
+	req := InflightEstimateRequest{Model: "public", Kind: InflightEstimateToken, ReasoningEffort: "medium", OpenAIHTTPResponses: true}
+	body := []byte(`{"reasoning":{"effort":"medium"},"input":[{"type":"configuration_update","reasoning":{"effort":"max"}},{"type":"configuration_update","reasoning":{"effort":"disabled"}}]}`)
+	req.CaptureResponsesEffortUpdate(body)
+	key := &APIKey{Group: &Group{Platform: PlatformOpenAI, MaxReasoningEffort: "high"}}
+	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	for _, wire := range []string{"gpt-5.4", "gpt-6.2-astra", "gpt-6.3-astra"} {
+		ctx := context.WithValue(t.Context(), ctxkey.Group, &Group{ID: 1, Status: StatusActive, Hydrated: true, Platform: PlatformOpenAI, MaxReasoningEffort: "high"})
+		out, _, err := enforceOpenAIGPT63PersistentCeilingFromContext(ctx, account, wire, body)
+		require.NoError(t, err)
+		effective := extractOpenAIReasoningEffortFromBody(out, wire)
+		require.NotNil(t, effective)
+		require.Equal(t, *effective, req.forwardedEffort(ctx, key, account, CompositeRouteEndpointResponses, PlatformOpenAI, req.Model, wire), wire)
+	}
+}
+
+func TestInflightEffortOrdinaryGroupUsesMappedModelForMax(t *testing.T) {
+	const model = "public"
+	const gid = int64(342)
+	card := ChannelModelPricing{Platform: PlatformOpenAI, Models: []string{model}, BillingMode: BillingModePerRequest, PerRequestPrice: new(1.), ReasoningEffortMultipliers: map[string]float64{"max": 1, "xhigh": 3}}
+	channel := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{gid}, BillingModelSource: BillingModelSourceRequested, ModelPricing: []ChannelModelPricing{card}}
+	svc := newInflightEstimateGateway(t, newTestChannelService(makeStandardRepo(channel, map[int64]string{gid: PlatformOpenAI})))
+	account := compositePoolTestAccount(1, PlatformOpenAI, gid, 0, map[string]any{model: "gpt-5.4"})
+	attachInflightSnapshot(svc, &inflightSnapshotCacheStub{byBucket: map[string][]Account{inflightBucketKey(gid, PlatformOpenAI): {account}}})
+	oa := &OpenAIGatewayService{cfg: svc.cfg, billingService: svc.billingService, resolver: svc.resolver, schedulerSnapshot: svc.schedulerSnapshot, channelService: svc.channelService}
+	group := &Group{ID: gid, Platform: PlatformOpenAI, RateMultiplier: 1}
+	key := &APIKey{GroupID: &group.ID, Group: group, User: &User{ID: 91}}
+	req := InflightEstimateRequest{Model: model, Kind: InflightEstimateToken, OpenAIHTTPResponses: true, ReasoningEffort: "max"}
+	amount, priced := oa.EstimateInflightReservation(t.Context(), key, req)
+	require.True(t, priced)
+	require.Equal(t, 3.0, amount)
+}
+
+func TestInflightGPT63PersistentWSAndUnrelatedModels(t *testing.T) {
+	ctx := context.WithValue(t.Context(), openAIRequestTransportKey{}, OpenAIUpstreamTransportResponsesWebsocketV2Ingress)
+	key := &APIKey{Group: &Group{Platform: PlatformOpenAI, MaxReasoningEffort: "high"}}
+	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	req := InflightEstimateRequest{Model: "public", Kind: InflightEstimateToken, ReasoningEffort: "disabled"}
+	quote := func(wire string) string {
+		return req.forwardedEffort(ctx, key, account, CompositeRouteEndpointResponses, PlatformOpenAI, req.Model, wire)
+	}
+	const wire = "gpt-6.3-astra-2026-12-11"
+	out, err := enforceOpenAIWSGPT63PersistentCeiling([]byte(`{"type":"response.create","reasoning":{"effort":"disabled"}}`), wire, &OpenAIWSIngressHooks{MaxReasoningEffort: "high"})
+	require.NoError(t, err)
+	require.Equal(t, "high", quote(wire))
+	require.Equal(t, gjson.GetBytes(out, "reasoning.effort").String(), quote(wire))
+	require.Empty(t, quote("gpt-6.2-astra"))
+	require.Empty(t, quote("gpt-6.3-unknown"))
+	key.Group.MaxReasoningEffortOverLimit = ReasoningEffortOverLimitDeny
+	require.Empty(t, quote(wire))
+	key.Group.MaxReasoningEffortOverLimit, key.Group.MaxReasoningEffort = "", ""
+	require.Empty(t, quote(wire))
+	req.ReasoningEffort, req.PersistentReasoning, key.Group.MaxReasoningEffort = "", true, "max"
+	require.Equal(t, "max", quote(wire))
+	require.Empty(t, quote("third-party"))
 }
 
 func TestInflightEffortPassthroughSecondFrameMappedOnce(t *testing.T) {

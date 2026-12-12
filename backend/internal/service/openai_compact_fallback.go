@@ -248,23 +248,30 @@ func (s *OpenAIGatewayService) appendOpenAICompactFallbackRetryOps(
 	})
 }
 
-// applyOpenAICompactFallbackServiceTierPolicy keeps group-forced Ultrafast or key-selected Fast
-// across model changes and reevaluates model-specific global block rules.
-// Other groups retain their existing retry behavior.
-func (s *OpenAIGatewayService) applyOpenAICompactFallbackServiceTierPolicy(
+// applyOpenAICompactFallbackPolicies checks the new wire model before retrying.
+// A fallback to GPT-6.3 can introduce persistent reasoning even in a group
+// without a forced service tier. Do not apply model mappings a second time.
+func (s *OpenAIGatewayService) applyOpenAICompactFallbackPolicies(
 	ctx context.Context,
 	c *gin.Context,
 	account *Account,
-	_ []byte, retryBody []byte,
+	retryBody []byte,
 ) ([]byte, error) {
 	if ctx == nil || account == nil || account.Platform != PlatformOpenAI {
 		return retryBody, nil
 	}
+	model := strings.TrimSpace(gjson.GetBytes(retryBody, "model").String())
+	if capped, changed, err := enforceOpenAIGPT63PersistentCeilingFromContext(ctx, account, model, retryBody); err != nil {
+		if IsReasoningEffortPolicyDenied(err) {
+			writeOpenAIReasoningEffortPolicyDeniedResponse(c, err)
+		}
+		return nil, err
+	} else if changed {
+		retryBody = capped
+	}
 	if !openAIGroupForcesUltrafast(ctx, account) && !userKeyFastPolicyApplies(ctx, account) {
 		return retryBody, nil
 	}
-
-	model := strings.TrimSpace(gjson.GetBytes(retryBody, "model").String())
 	updated, err := s.applyOpenAIFastPolicyToBody(ctx, account, model, retryBody)
 	if err != nil {
 		var blocked *OpenAIFastBlockedError
@@ -299,6 +306,10 @@ func (s *OpenAIGatewayService) prepareOpenAICompactFallbackRetry(
 		return currentBody, "", false
 	}
 	retryBody := ReplaceModelInBody(currentBody, fallbackModel)
+	retryBody, err := normalizeGPT63ResponsesRequest(retryBody, fallbackModel)
+	if err != nil {
+		return currentBody, "", false
+	}
 	if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(retryBody, "model").String()), currentModel) {
 		return currentBody, "", false
 	}

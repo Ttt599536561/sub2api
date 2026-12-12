@@ -57,6 +57,7 @@ func readInflightTokenFields(body []byte, req *service.InflightEstimateRequest) 
 					req.NestedReasoning = true
 				}
 				req.ReasoningMode = text(value.Get("mode"))
+				req.PersistentReasoning = value.Get("experimental.persistent").IsObject()
 			case "reasoning_effort":
 				if req.ReasoningEffort == "" {
 					req.ReasoningEffort = text(value)
@@ -111,6 +112,9 @@ func readInflightTokenFields(body []byte, req *service.InflightEstimateRequest) 
 		}
 		return req != nil || seen != allMaxTokenBits
 	})
+	if req != nil {
+		req.CaptureResponsesEffortUpdate(body)
+	}
 	for _, v := range vals {
 		if v > 0 {
 			return v

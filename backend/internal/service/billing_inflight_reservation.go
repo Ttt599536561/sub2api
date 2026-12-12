@@ -418,11 +418,13 @@ type InflightEstimateRequest struct {
 	Kind      InflightEstimateKind
 	// Reasoning fields are captured after ingress rewriting and before any
 	// account-specific conversion. Do not substitute the client's audit value.
-	ReasoningEffort string
-	NestedReasoning bool
-	ReasoningMode   string
-	OutputEffort    string
-	ThinkingType    string
+	ReasoningEffort     string
+	NestedReasoning     bool
+	ReasoningMode       string
+	PersistentReasoning bool // Public Responses reasoning.experimental.persistent object.
+	persistentUpdate    bool // A disabled input update is active only on GPT-6.3.
+	OutputEffort        string
+	ThinkingType        string
 	// SkipForcedServiceTier retains standard token estimates for dedicated non-generation endpoints.
 	SkipForcedServiceTier bool
 	// OpenAIHTTPResponses distinguishes HTTP body transformations from WS and Chat routes.
@@ -921,7 +923,10 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 	}
 	// A scoped global filter can give two accounts forwarding the same billing
 	// model different outbound tiers. Price each eligible route before taking the maximum.
-	if len(candidates) == 0 && keyFast && QuotaPlatform(ctx, apiKey) == PlatformOpenAI {
+	// A Persistent request can acquire a billable fixed effort only after
+	// account mapping to GPT-6.3, even when the public alias has its own price.
+	if len(candidates) == 0 && QuotaPlatform(ctx, apiKey) == PlatformOpenAI &&
+		(keyFast || d.needsEffortRoute(ctx, apiKey, req)) {
 		candidates = []string{PlatformOpenAI}
 	}
 	if len(candidates) > 0 {
@@ -1060,6 +1065,8 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		messagesFallback = key.Group.MessagesDispatchModelForRoute(selectionCtx, routed)
 	}
 	keyFast := platform == PlatformOpenAI && req.Kind == InflightEstimateToken && !req.SkipForcedServiceTier && key.IsUserFastEnabled()
+	routeEffort := platform == PlatformOpenAI && (req.persistentUpdate || req.persistentCeiling(key.Group) != "" ||
+		strings.EqualFold(req.ReasoningEffort, "max"))
 	quoteRoute := func(model string, account *Account, wireModel string, flatImage bool) inflightPoolQuote {
 		effort := req.forwardedEffort(selectionCtx, key, account, endpoint, platform, mapping.MappedModel, wireModel)
 		q := quoteModel(model, effort)
@@ -1107,7 +1114,7 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 	}
 	var accounts []Account
 	var err error
-	hasRepository := (ordinaryMessages || keyFast || fixedEffort) && d.openAI != nil && d.openAI.accountRepo != nil
+	hasRepository := (ordinaryMessages || keyFast || fixedEffort || routeEffort) && d.openAI != nil && d.openAI.accountRepo != nil
 	if d.snapshot != nil {
 		// The generic pool forces single-platform buckets. A pinned native
 		// route may also select a mixed-scheduling Antigravity account.
@@ -1202,7 +1209,7 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		if _, custom := ctx.Value(openAIRequestModelResolverKey{}).(openAIRequestModelResolver); openAI && !custom {
 			billingModel, upstream = resolveOpenAIForwardMappedModels(account, mapping.MappedModel, req.OpenAICompactPath)
 		}
-		if !keyFast || !openAI || !req.OpenAIHTTPResponses || shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
+		if (!keyFast && !routeEffort) || !openAI || !req.OpenAIHTTPResponses || shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
 			include(billingModel, upstream, false)
 			continue
 		}
@@ -1228,7 +1235,7 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		// A native compaction trigger may retry on the same account. A
 		// locally blocked first attempt cannot reach that upstream retry.
 		if req.OpenAICompactionFallback && compactModel != "" && compactModel != upstream &&
-			inflightUserFastFactor(ctx, key, account, upstream) != 0 {
+			(!keyFast || inflightUserFastFactor(ctx, key, account, upstream) != 0) {
 			include(billingModel, compactModel, false)
 		}
 	}

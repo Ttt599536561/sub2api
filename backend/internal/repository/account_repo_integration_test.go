@@ -1725,6 +1725,31 @@ func (s *AccountRepoSuite) TestBulkUpdate_MergeCredentials() {
 	s.Require().Equal("new_value", got.Credentials["new_key"])
 }
 
+func (s *AccountRepoSuite) TestBulkUpdate_OpenAITierOverrideFollowsRelayURL() {
+	const flag = service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey
+	const relay = "https://relay.example.com/v1"
+	create := func(name, url string) *service.Account {
+		return mustCreateAccount(s.T(), s.client, &service.Account{
+			Name: name, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+			Credentials: map[string]any{"base_url": url},
+			Extra:       map[string]any{flag: true, "openai_apikey_responses_websockets_v2_mode": "http_bridge"},
+		})
+	}
+	same := create("keep-tier", relay)
+	changed := create("reset-tier", "https://other.example.com/v1")
+	_, err := s.repo.BulkUpdate(s.ctx, []int64{same.ID, changed.ID}, service.AccountBulkUpdate{
+		Credentials: map[string]any{"base_url": relay},
+	})
+	s.Require().NoError(err)
+	for _, id := range []int64{same.ID, changed.ID} {
+		got, err := s.repo.GetByID(s.ctx, id)
+		s.Require().NoError(err)
+		s.Require().Equal(relay, got.Credentials["base_url"])
+		s.Require().Equal(id == same.ID, got.IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled())
+		s.Require().Equal("http_bridge", got.Extra["openai_apikey_responses_websockets_v2_mode"])
+	}
+}
+
 func (s *AccountRepoSuite) TestBulkUpdate_MergeExtra() {
 	a1 := mustCreateAccount(s.T(), s.client, &service.Account{
 		Name:  "bulk-extra",

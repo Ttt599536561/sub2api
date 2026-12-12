@@ -524,7 +524,10 @@ func TestCompositePoolWSCooldownUsesTransportMappingOnce(t *testing.T) {
 	for _, tc := range []struct{ mode, want string }{{"ctx_pool", wire}, {"passthrough", provider}} {
 		t.Run(tc.mode, func(t *testing.T) {
 			account := compositePoolTestAccount(1, PlatformOpenAI, gid, 0, map[string]any{provider: wire, wire: "second-mapping"})
-			account.Extra = map[string]any{"openai_apikey_responses_websockets_v2_mode": tc.mode}
+			account.Extra = map[string]any{
+				"openai_apikey_responses_websockets_v2_mode": tc.mode,
+				modelRateLimitsKey:                           map[string]any{public: map[string]any{"rate_limit_reset_at": time.Now().Add(time.Hour).Format(time.RFC3339)}},
+			}
 			svc := newCompositePoolTestService([]Account{account}, &compositePoolTestCache{})
 			svc.cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
 			svc.channelService = newPoolAttemptChannelService(t, Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{gid},

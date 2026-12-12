@@ -96,6 +96,7 @@ func TestInflightEstimate_GroupUltrafastAllModelsWithRequestedPricing(t *testing
 		{name: "target_mapped_to_non_target", requestModel: "gpt-6-astra", channelModel: "gpt-5.4", want: 1.20},
 		{name: "priced_alias_account_mapping_to_target", requestModel: "client-model", accountModels: []string{"gpt-6.1-sol"}, want: 1.20},
 		{name: "older_model", requestModel: "gpt-5.4", want: 1.20},
+		{name: "gpt63_astra", requestModel: "gpt-6.3-astra", want: 1.20},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inputPrice, outputPrice := 0.001, 0.002

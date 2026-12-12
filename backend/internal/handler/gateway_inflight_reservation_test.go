@@ -25,6 +25,29 @@ func TestRequestMaxOutputTokens(t *testing.T) {
 	require.Equal(t, 0, requestMaxOutputTokens([]byte(`{}`)))
 }
 
+func TestInflightGPT63UsesLatestEffortUpdate(t *testing.T) {
+	req := responsesInflightEstimate("public", []byte(`{"input":[{"type":"configuration_update","reasoning":{"effort":"max"}},{"type":"configuration_update","reasoning":{"effort":"disabled"}},{"type":"configuration_update","reasoning":{"effort":"bogus"}}],"reasoning":{"effort":"low"}}`))
+	require.Equal(t, "max", req.ReasoningEffort, "retain the last ordinary update until the route is known")
+	require.True(t, req.NestedReasoning)
+}
+
+func TestInflightRecognizedEffortOnLegacyModel(t *testing.T) {
+	req := responsesInflightEstimate("gpt-5.4", []byte(`{"reasoning":{"effort":"high"},"input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}}]}`))
+	require.Equal(t, "high", req.ReasoningEffort)
+}
+
+func TestInflightGPT63PersistentFields(t *testing.T) {
+	req := tokenInflightEstimate("public", []byte(`{"max_tokens":42,"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`))
+	require.Equal(t, 42, req.MaxTokens)
+	require.True(t, req.PersistentReasoning)
+	require.Empty(t, req.ReasoningEffort)
+
+	req = responsesInflightEstimate("public", []byte(`{"reasoning":{"effort":"disabled","experimental":{"persistent":false}}}`))
+	require.False(t, req.PersistentReasoning)
+	require.Equal(t, "disabled", req.ReasoningEffort)
+	require.True(t, req.NestedReasoning)
+}
+
 type countingEstimator struct {
 	calls  int
 	cost   float64

@@ -159,7 +159,8 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 	}
 
 	var modelKey string
-	if input, pool := openAIWSPoolChannelInput(ctx, a, requestedModel); pool {
+	input, pool := openAIWSPoolChannelInput(ctx, a, requestedModel)
+	if pool {
 		// This is already the wire name, including WS passthrough semantics.
 		// Applying the account's mapping again can pick an unrelated cooldown.
 		modelKey = canonicalOpenAIAccountSchedulingModelWithContext(ctx, a, input, false)
@@ -178,6 +179,15 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 	case PlatformAntigravity:
 		return antigravityModelRateLimitKeys(a, modelKey)
 	case PlatformOpenAI:
+		// Cooldowns written by Responses forwarding use the model sent upstream.
+		// Keep older mapped keys, except in a WS pool where the public
+		// model can have an unrelated cooldown and the wire name is final.
+		if limits, _ := a.Extra[modelRateLimitsKey].(map[string]any); !pool && len(limits) > 0 {
+			upstreamModel := canonicalOpenAIAccountSchedulingModelWithContext(ctx, a, requestedModel, false)
+			if upstreamModel != "" && upstreamModel != modelKey {
+				keys = append(keys, upstreamModel)
+			}
+		}
 		if openAIImageGenerationRateLimitApplies(ctx, requestedModel, modelKey) && modelKey != openAIImageGenerationRateLimitKey {
 			keys = append(keys, openAIImageGenerationRateLimitKey)
 		}

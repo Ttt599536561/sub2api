@@ -185,6 +185,38 @@ func TestChannelMonitorV2ProbePluginRequiresACompleteSuccessfulResponse(t *testi
 	}
 }
 
+func TestChannelMonitorV2ProbeRespectsAutoResetWindowsWithoutTriggeringCredit(t *testing.T) {
+	for _, window := range []string{"5h", "7d"} {
+		t.Run(window, func(t *testing.T) {
+			const accountID int64 = 990272
+			t.Cleanup(func() { openAIAutoResetSchedulerNotifiedAt.Delete(accountID) })
+			now := time.Now().UTC()
+			account := &Account{ID: accountID, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Extra: map[string]any{
+				OpenAIAutoResetCreditEnabledExtraKey:    true,
+				OpenAIAutoResetCredit5hDisabledExtraKey: window != "5h",
+				OpenAIAutoResetCredit7dDisabledExtraKey: window != "7d",
+				"codex_usage_updated_at":                now.Format(time.RFC3339),
+				"codex_5h_used_percent":                 100.0,
+				"codex_7d_used_percent":                 100.0,
+				"codex_5h_reset_at":                     now.Add(time.Hour).Format(time.RFC3339),
+				"codex_7d_reset_at":                     now.Add(24 * time.Hour).Format(time.RFC3339),
+			}}
+
+			paused, decision := shouldAutoPauseOpenAIAccountByQuota(WithMonitorProbeContext(t.Context()), account)
+			require.True(t, paused)
+			require.Equal(t, "quota_auto_reset_pending_"+window, decision.reason)
+			_, scheduled := openAIAutoResetSchedulerNotifiedAt.Load(accountID)
+			require.False(t, scheduled, "probe must not schedule a reset or consume the notification cooldown")
+
+			paused, normal := shouldAutoPauseOpenAIAccountByQuota(t.Context(), account)
+			require.True(t, paused)
+			require.Equal(t, decision, normal)
+			_, scheduled = openAIAutoResetSchedulerNotifiedAt.Load(accountID)
+			require.True(t, scheduled, "ordinary scheduling still notifies the reset worker")
+		})
+	}
+}
+
 func TestChannelMonitorV2ProbeDoesNotRefreshCodexSnapshotOrScheduleReset(t *testing.T) {
 	repo := &snapshotUpdateAccountRepo{updateExtraCalls: make(chan map[string]any, 1)}
 	svc := &OpenAIGatewayService{accountRepo: repo, codexSnapshotThrottle: newAccountWriteThrottle(time.Minute)}
