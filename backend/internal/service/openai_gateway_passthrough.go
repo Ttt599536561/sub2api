@@ -20,7 +20,6 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -134,7 +133,6 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	canonicalImageIntentBody []byte,
 	reqModel string,
 	attemptImageIntentInvalidated bool,
-	reasoningEffort *string,
 	reqStream bool,
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
@@ -268,7 +266,6 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		return nil, ceilingErr
 	} else if changed {
 		body = cappedBody
-		reasoningEffort = extractOpenAIReasoningEffortFromBody(body, policyModel, reqModel)
 	}
 	updatedBody, policyErr := s.applyOpenAIFastPolicyToBody(ctx, account, policyModel, body)
 	if policyErr != nil {
@@ -370,17 +367,15 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	responseID := ""
 	imageCount := 0
 	var imageOutputSizes []string
+	var actualModel string
 	for {
 		if compactModelFallbackRetried {
 			body, err = s.applyOpenAICompactFallbackPolicies(ctx, c, account, body)
 			if err != nil {
 				return nil, err
 			}
-			if openai.GPT63ModelID(upstreamPassthroughModel) != "" {
-				reasoningEffort = extractOpenAIReasoningEffortFromBody(body, upstreamPassthroughModel, reqModel)
-			}
 		}
-		actualModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+		actualModel = strings.TrimSpace(gjson.GetBytes(body, "model").String())
 		if actualModel == "" {
 			actualModel = reqModel
 		}
@@ -521,6 +516,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		break
 	}
 	defer func() { _ = resp.Body.Close() }()
+	// Passthrough skips normal model_mapping. Compact requests and retries
+	// can still change models, so normalize effort against the final request.
+	reasoningEffort := extractOpenAIReasoningEffortFromBody(body, actualModel, reqModel)
+	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, body, actualModel)
 	serviceTier := extractOpenAIServiceTierFromBody(body)
 	s.bindHTTPResponseAccount(ctx, c, account, responseID)
 

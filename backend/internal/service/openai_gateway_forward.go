@@ -314,11 +314,6 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Stripped /responses image_generation tool for Codex client by account policy")
 			}
 		}
-		// 透传分支只需要轻量提取字段，避免热路径全量 Unmarshal。
-		mappedModel := account.GetMappedModel(reqModel)
-		reasoningEffort := extractOpenAIReasoningEffortFromView(requestView, mappedModel)
-		// 国产模型默认 effort 补充：也要用 mappedModel 判定是否是 passback-required 上游。
-		reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, body, mappedModel)
 		return s.forwardOpenAIPassthrough(
 			ctx,
 			c,
@@ -327,7 +322,6 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			canonicalImageIntentBody,
 			reqModel,
 			attemptImageIntentInvalidated,
-			reasoningEffort,
 			reqStream,
 			startTime,
 		)
@@ -1111,17 +1105,19 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		return nil, wsErr
 	}
 
-	reasoningEffort := extractOpenAIReasoningEffortFromView(requestView, upstreamModel, billingModel, originalModel)
-	// 国产模型默认 effort 补充：此处 reqModel 已被 mapping 重写为 billingModel。
-	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, body, reqModel)
-	reasoningEffortValue := ""
-	if reasoningEffort != nil {
-		reasoningEffortValue = *reasoningEffort
+	// A compact retry can change the model's effort scale in either direction.
+	// Keep the request timeout and usage record on the same effective level.
+	resolveEffort := func(thinkingModel string) (*string, string, time.Duration) {
+		effort := extractOpenAIReasoningEffortFromView(requestView, upstreamModel, billingModel, originalModel)
+		effort = ApplyThinkingEnabledFallback(effort, body, thinkingModel)
+		value := optionalStringValue(effort)
+		var timeout time.Duration
+		if reqStream && account.Platform == PlatformOpenAI {
+			timeout = s.openAIFirstOutputTimeout(value)
+		}
+		return effort, value, timeout
 	}
-	firstOutputTimeout := time.Duration(0)
-	if reqStream && account.Platform == PlatformOpenAI {
-		firstOutputTimeout = s.openAIFirstOutputTimeout(reasoningEffortValue)
-	}
+	reasoningEffort, reasoningEffortValue, firstOutputTimeout := resolveEffort(reqModel)
 
 	httpInvalidEncryptedContentRetryTried := false
 	compactModelFallbackRetried := false
@@ -1137,17 +1133,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			if err != nil {
 				return nil, err
 			}
-			if openai.GPT63ModelID(upstreamModel) != "" {
-				requestView = newOpenAIRequestView(body)
-				reasoningEffort = extractOpenAIReasoningEffortFromView(requestView, upstreamModel, billingModel, originalModel)
-				reasoningEffortValue = ""
-				if reasoningEffort != nil {
-					reasoningEffortValue = *reasoningEffort
-				}
-				if reqStream {
-					firstOutputTimeout = s.openAIFirstOutputTimeout(reasoningEffortValue)
-				}
-			}
+			requestView = newOpenAIRequestView(body)
+			reasoningEffort, reasoningEffortValue, firstOutputTimeout = resolveEffort(upstreamModel)
 		}
 		// Build upstream request
 		upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)

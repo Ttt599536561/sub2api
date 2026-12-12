@@ -585,7 +585,7 @@ func TestGPT63MappedAliasPersistentCeilingEnforcedAcrossHTTPFallbacks(t *testing
 			Credentials: map[string]any{"api_key": "sk-test", "base_url": "https://api.openai.com/v1"},
 			Extra:       map[string]any{"openai_passthrough": true},
 		}
-		_, err := svc.forwardOpenAIPassthrough(denyCtx, c, passthroughAcct, body, body, "public", false, nil, false, time.Now())
+		_, err := svc.forwardOpenAIPassthrough(denyCtx, c, passthroughAcct, body, body, "public", false, false, time.Now())
 		require.True(t, IsReasoningEffortPolicyDenied(err))
 		require.Equal(t, http.StatusForbidden, recorder.Code)
 		require.True(t, IsResponseCommitted(c))
@@ -609,7 +609,7 @@ func TestGPT63MappedAliasPersistentCeilingEnforcedAcrossHTTPFallbacks(t *testing
 			Credentials: map[string]any{"api_key": "sk-test", "base_url": "https://api.openai.com/v1"},
 			Extra:       map[string]any{"openai_passthrough": true},
 		}
-		_, err := passthroughSvc.forwardOpenAIPassthrough(downgradeCtx, c, passthroughAcct, body, body, "public", false, nil, false, time.Now())
+		_, err := passthroughSvc.forwardOpenAIPassthrough(downgradeCtx, c, passthroughAcct, body, body, "public", false, false, time.Now())
 		require.Error(t, err)
 		require.NotEmpty(t, captured.lastBody)
 		var outbound map[string]any

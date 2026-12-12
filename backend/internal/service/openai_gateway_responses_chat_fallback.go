@@ -108,9 +108,18 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		return nil, fmt.Errorf("convert responses to chat completions: %w", err)
 	}
 
-	reasoningEffort := extractOpenAIReasoningEffortFromBody(body, upstreamModel, billingModel, originalModel)
-	// 国产模型默认 effort 补充：需要 mappedModel 判定，推迟到 billingModel 算出之后。
-	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, body, billingModel)
+	// Chat has no configuration_update item. Project the active turn onto
+	// its scalar effort after group policy, leaving the cached prefix intact.
+	if _, effort := activeResponsesEffortUpdate(body, openai.GPT63ModelID(upstreamModel) != ""); effort != "" {
+		if err := openai.ValidateGPT61ReasoningEffort(upstreamModel, effort); err != nil {
+			writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+			return nil, err
+		}
+		if strings.EqualFold(effort, "none") && !shouldPreserveOpenAIResponsesNoneReasoningEffort(account) {
+			effort = ""
+		}
+		chatReq.ReasoningEffort = strings.ToLower(effort)
+	}
 	chatReq.Model = upstreamModel
 	if openai.GPT62ModelID(upstreamModel) != "" || openai.GPT63ModelID(upstreamModel) != "" {
 		chatReq.Temperature = nil
@@ -138,6 +147,8 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	// reasoning_content → reasoning）再 clamp max_tokens。
 	chatBody = applyRawChatCompletionsReasoningCompatRequest(account, upstreamModel, chatBody)
 	chatBody = clampOllamaCloudUpstreamMaxTokens(account, chatBody)
+	reasoningEffort := extractOpenAIReasoningEffortFromBody(chatBody, upstreamModel, billingModel, originalModel)
+	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, body, billingModel)
 	// Keep the final outbound tier for usage-time reconciliation. A policy
 	// filter that removes the field therefore leaves this nil.
 	serviceTier := extractOpenAIServiceTierFromBody(chatBody)

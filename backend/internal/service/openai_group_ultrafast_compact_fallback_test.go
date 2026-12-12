@@ -33,6 +33,8 @@ func TestForward_GroupUltrafastCompactFallbackReappliesTierForActualModel(t *tes
 			groupDisabled bool
 			wantBlocked   bool
 			effortPolicy  string
+			requestEffort string
+			wantEffort    string
 		}{
 			{name: "non_target_to_astra", requestModel: "gpt-5.5", fallbackModel: "gpt-6-astra", wantTier: OpenAIFastTierUltrafast},
 			{name: "flex_to_sol", requestModel: "gpt-5.5", fallbackModel: "gpt-6.1-sol", inputTier: OpenAIFastTierFlex, wantTier: OpenAIFastTierUltrafast},
@@ -44,16 +46,17 @@ func TestForward_GroupUltrafastCompactFallbackReappliesTierForActualModel(t *tes
 			{name: "global_force_priority_cannot_downgrade_fallback", requestModel: "gpt-5.5", fallbackModel: "gpt-6-astra", wantTier: OpenAIFastTierUltrafast, policyAction: OpenAIFastPolicyActionForcePriority},
 			{name: "global_block_rejects_fallback_before_upstream", requestModel: "gpt-5.5", fallbackModel: "gpt-6-astra", policyAction: BetaPolicyActionBlock, wantBlocked: true},
 			{name: "disabled_group_retains_existing_behavior", requestModel: "gpt-5.5", fallbackModel: "gpt-6-astra", inputTier: OpenAIFastTierPriority, wantTier: OpenAIFastTierPriority, groupDisabled: true},
-			{name: "persistent_fallback_denied", requestModel: "gpt-5.5", fallbackModel: "gpt-6.3-astra", groupDisabled: true, effortPolicy: ReasoningEffortOverLimitDeny},
-			{name: "persistent_fallback_capped", requestModel: "gpt-5.5", fallbackModel: "gpt-6.3-astra", groupDisabled: true, effortPolicy: ReasoningEffortOverLimitDowngrade},
+			{name: "max_to_legacy", requestModel: "gpt-6.3-astra", fallbackModel: "gpt-5.4", groupDisabled: true, requestEffort: "max", wantEffort: "xhigh"},
+			{name: "persistent_fallback_denied", requestModel: "gpt-5.5", fallbackModel: "gpt-6.3-astra", groupDisabled: true, requestEffort: "disabled", effortPolicy: ReasoningEffortOverLimitDeny},
+			{name: "persistent_fallback_capped", requestModel: "gpt-5.5", fallbackModel: "gpt-6.3-astra", groupDisabled: true, requestEffort: "disabled", wantEffort: "high", effortPolicy: ReasoningEffortOverLimitDowngrade},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				request := map[string]any{
 					"model": tc.requestModel, "stream": false, "instructions": "compact fallback tier test",
 					"input": []any{map[string]any{"type": "message", "role": "user", "content": "hello"}, map[string]any{"type": "compaction_trigger"}},
 				}
-				if tc.effortPolicy != "" {
-					request["reasoning"] = map[string]any{"effort": "disabled"}
+				if tc.requestEffort != "" {
+					request["reasoning"] = map[string]any{"effort": tc.requestEffort}
 				}
 				if tc.inputTier != "" {
 					request["service_tier"] = tc.inputTier
@@ -122,10 +125,13 @@ func TestForward_GroupUltrafastCompactFallbackReappliesTierForActualModel(t *tes
 				require.NoError(t, err)
 				require.NotNil(t, result)
 				require.Len(t, upstream.bodies, 2)
+				if tc.wantEffort != "" {
+					require.Equal(t, tc.fallbackModel, result.UpstreamModel)
+					require.NotNil(t, result.ReasoningEffort)
+					require.Equal(t, tc.wantEffort, *result.ReasoningEffort)
+				}
 				if tc.effortPolicy == ReasoningEffortOverLimitDowngrade {
 					require.Equal(t, "high", gjson.GetBytes(upstream.bodies[1], "reasoning.effort").String())
-					require.NotNil(t, result.ReasoningEffort)
-					require.Equal(t, "high", *result.ReasoningEffort)
 				}
 				require.Equal(t, tc.fallbackModel, gjson.GetBytes(upstream.bodies[1], "model").String())
 				require.Equal(t, tc.wantTier, gjson.GetBytes(upstream.bodies[1], "service_tier").String())

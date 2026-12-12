@@ -183,7 +183,12 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 		// Keep older mapped keys, except in a WS pool where the public
 		// model can have an unrelated cooldown and the wire name is final.
 		if limits, _ := a.Extra[modelRateLimitsKey].(map[string]any); !pool && len(limits) > 0 {
-			upstreamModel := canonicalOpenAIAccountSchedulingModelWithContext(ctx, a, requestedModel, false)
+			forward, _ := openAIForwardModelFromContext(ctx)
+			inputModel := requestedModel
+			if forward.useCompactModelMapping && forward.model != "" {
+				inputModel = forward.model
+			}
+			upstreamModel := canonicalOpenAIAccountSchedulingModelWithContext(ctx, a, inputModel, forward.useCompactModelMapping)
 			if upstreamModel != "" && upstreamModel != modelKey {
 				keys = append(keys, upstreamModel)
 			}

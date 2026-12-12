@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/tidwall/gjson"
@@ -455,6 +456,13 @@ func WithOpenAIReasoningEffortPolicyForMessages(ctx context.Context, body []byte
 	effort := gjson.GetBytes(body, "output_config.effort")
 	if effort.Type != gjson.String || strings.TrimSpace(effort.String()) == "" {
 		if gjson.GetBytes(body, "thinking.type").String() != "disabled" {
+			// A recognized model suffix is an explicit client preference,
+			// unlike the medium default synthesized by the Messages bridge.
+			request := apicompat.AnthropicRequest{Model: gjson.GetBytes(body, "model").String()}
+			applyOpenAICompatModelNormalization(&request)
+			if request.OutputConfig != nil && request.OutputConfig.Effort != "" {
+				return WithOpenAIReasoningEffortPolicy(ctx, maxEffort, mappings, overLimit)
+			}
 			maxEffort = ""
 		}
 		noneMappings := make([]ReasoningEffortMapping, 0, len(mappings))
