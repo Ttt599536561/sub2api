@@ -174,6 +174,10 @@ func (r *channelMonitorV2Repository) populateGroupSummaries(ctx context.Context,
 	for _, id := range activeIDs {
 		g := groups[id]
 		m, h, signals := g.total.result(cfg.HealthThresholds, cfg.LowTrafficDisplay.MinimumRealRequests)
+		// Keep overall health based on the original evidence, but never use
+		// the window average as a substitute for a missing interval.
+		m.Availability = nil
+		signals.Availability = "no-data"
 		m.AverageTPS = averages[id].average
 		m.ReferenceTPS = averages[id].reference
 		if g.total.input.Real.RequestCount == 0 {
@@ -192,6 +196,12 @@ func (r *channelMonitorV2Repository) populateGroupSummaries(ctx context.Context,
 			metrics, health, bucketSignals := g.buckets[i].result(cfg.HealthThresholds, cfg.LowTrafficDisplay.MinimumRealRequests)
 			bucket := service.ChannelMonitorV2SummaryBucket{Start: at, End: at.Add(f.Bucket), Health: g.buckets[i].input.BucketHealth(health), ChannelMonitorV2SummaryMetrics: metrics}
 			row.Buckets[i] = bucket
+			// A measured zero is an outage. Later empty intervals must not
+			// erase it or fall back to an older successful interval.
+			if bucket.Availability != nil {
+				row.Metrics.Availability = bucket.Availability
+				row.MetricHealth.Availability = bucketSignals.Availability
+			}
 			// Buckets are chronological. Use the same value as the latest recorded
 			// bucket's tooltip, keeping the saved round draw for a wholly idle window.
 			if bucket.Health != "no-data" {

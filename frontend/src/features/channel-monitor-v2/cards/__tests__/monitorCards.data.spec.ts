@@ -29,19 +29,21 @@ describe('monitor card data', () => {
     const [card] = buildCards({ ...input(), rows: [row({ buckets: [latest, earlier] })] })
     expect(card.bars.at(-1)?.metrics).toBeNull()
     expect(card.bars.filter(bar => bar.metrics).map(bar => bar.metrics?.cache_rate)).toEqual([metrics.cache_rate, latestRate])
-    expect(card.metrics).toEqual({ cache_rate: latestRate, availability: 1 - metrics.error_rate, ttft_p50_ms: metrics.ttft.p50_ms })
+    expect(card.metrics).toEqual({ cache_rate: latestRate, availability: 0.5, ttft_p50_ms: metrics.ttft.p50_ms })
     expect(card.metricHealth).toEqual({ availability: health.error_rate, ttft: health.ttft, cache: latest.health.cache })
     expect(card.health).toBe(health.overall)
   })
-  it('leaves cache unavailable when traffic is summarized without a displayed history record', () => {
+  it('leaves cache and availability unavailable when only the window has data', () => {
     const [card] = buildCards({ ...input(), rows: [row({ buckets: [] })] })
-    expect(card.metrics).toEqual({ cache_rate: null, availability: 1 - metrics.error_rate, ttft_p50_ms: metrics.ttft.p50_ms })
+    expect(card.metrics).toEqual({ cache_rate: null, availability: null, ttft_p50_ms: metrics.ttft.p50_ms })
     expect(card.metricHealth.cache).toBe('no-data')
+    expect(card.metricHealth.availability).toBe('no-data')
   })
   it('excludes history outside the displayed bar limit when choosing the current cache rate', () => {
     const [card] = buildCards({ ...input(), coverage: { ...coverage, bucket_seconds: 60 }, rows: [row({ buckets: [{ bucket_start: '2026-10-23T00:05:00Z', metrics, health }] })] })
     expect(card.bars.every(bar => !bar.metrics)).toBe(true)
     expect(card.metrics?.cache_rate).toBeNull()
+    expect(card.metrics?.availability).toBeNull()
   })
   it('keeps unavailable TTFT neutral', () => {
     const [card] = buildCards({ ...input(), rows: [row({ metrics: { ...metrics, ttft: { ...metrics.ttft, p50_ms: null } } })] })
@@ -115,8 +117,28 @@ describe('monitor card data', () => {
   it('uses an ordinary group platform when dimension platform is absent', () => {
     expect(buildCards({ ...input(), groups: [group({ platform: 'anthropic' })] })[0].provider).toBe('anthropic')
   })
-  it('retains nonzero summarized error ratios without a bucket', () => {
-    expect(buildCards({ ...input(), rows: [row({ metrics: { ...zeroMetrics, error_rate: 0.2 }, buckets: [] })] })[0].metrics?.availability).toBe(0.8)
+  it.each([0, 0.01, 1])('uses the newest valid bucket with error rate %s even after redaction', error_rate => {
+    const old = { bucket_start: '2026-10-23T01:00:00Z', metrics: { ...metrics, error_rate: 0.67 }, health }
+    const recovered = { bucket_start: '2026-10-23T01:05:00Z', metrics: { ...zeroMetrics, error_rate, error_rate_available: true },
+      health: { ...health, error_rate: 'unknown' as const } }
+    const tokensOnly = { bucket_start: '2026-10-23T01:10:00Z', metrics: { ...zeroMetrics, error_rate_available: false,
+      cache_rate_available: true, cache_rate: 0.625 }, health }
+    const [card] = buildCards({ ...input(), rows: [row({ buckets: [recovered, tokensOnly, old] })] })
+    expect(card.metrics?.availability).toBe(1 - error_rate)
+    expect(card.metricHealth.availability).toBe('unknown')
+    expect(card.metrics?.cache_rate).toBe(0.625)
+    expect(card.metrics?.ttft_p50_ms).toBe(metrics.ttft.p50_ms)
+    expect(card.bars.at(-4)?.metrics?.availability).toBe(1 - tokensOnly.metrics.error_rate)
+    expect(card.health).toBe(health.overall)
+  })
+  it('skips invalid rates without replacing them with the full-window average', () => {
+    const buckets = [NaN, Infinity, -0.1, 1.1, null].map((error_rate, i) => ({
+      bucket_start: new Date(Date.parse(coverage.requested_start) + i * 300000).toISOString(),
+      metrics: { ...metrics, error_rate: error_rate as number }, health,
+    }))
+    const [card] = buildCards({ ...input(), rows: [row({ buckets })] })
+    expect(card.metrics?.availability).toBeNull()
+    expect(card.metricHealth.availability).toBe('no-data')
   })
   it('retains an explicit nonzero success ratio without buckets or absolute counts', () => {
     expect(buildCards({ ...input(), rows: [row({ metrics: { ...zeroMetrics, success_rate: 0.8 }, buckets: [] })] })[0].metrics).not.toBeNull()

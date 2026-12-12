@@ -2,6 +2,7 @@
 export default {
   channelMonitorV2: {
     cards: {
+      latestAvailabilityHint: 'Shows the last interval with availability data in the selected range. Empty intervals are skipped. A dash means no data in this range.',
       availabilityHint: '1 minus the counted error rate; follows server ignored-error settings, not the raw request success rate',
       "viewLabel": "Display mode",
       "cardsView": "Cards",

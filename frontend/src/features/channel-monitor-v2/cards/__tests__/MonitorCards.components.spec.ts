@@ -39,6 +39,44 @@ afterEach(() => {
 })
 
 describe('MonitorCard', () => {
+  it.each([0.99, 0])('matches the last measured interval (%s) while preserving the previous tooltip and badge', async availability => {
+    const latestHealth = availability === 0 ? 'critical' : 'healthy'
+    const edges = ['01:10', '01:15', '01:20', '01:25', '01:30'].map(time => `2026-10-23T${time}:00Z`)
+    const pricing = { groups: [], userRates: {}, ratesAvailable: false }
+    const [regular] = buildCards({
+      ...pricing, range: '90m', coverage, dimensionGroups: [],
+      rows: [row({ buckets: [
+        { bucket_start: edges[0], metrics: { ...metrics, error_rate: 0.67 }, health },
+        { bucket_start: edges[1], metrics: { ...metrics, error_rate: 1 - availability }, health: { ...health, error_rate: latestHealth } },
+      ] })],
+    })
+    const saved = { cache_rate: 0.8, ttft_p50_ms: 120 }
+    const [published] = buildPublishedCards([{
+      group_id: 7, name: 'Published', platform: 'openai', health: 'warning',
+      metrics: { ...saved, availability },
+      metric_health: { availability: latestHealth, ttft: 'healthy', cache: 'healthy' },
+      buckets: [0.33, availability, null, null].map((value, i) => ({
+        ...saved, start: edges[i], end: edges[i + 1], availability: value,
+        health: value == null ? 'no-data' : 'warning',
+      })),
+    }], pricing)
+    const expected = availability === 0 ? '0.00%' : '99.0%'
+    const wrapper = mount(MonitorCard, { attachTo: document.body, props: { card: regular, countdownSeconds: 60 } })
+    mounted.push(wrapper)
+    for (const card of [regular, published]) {
+      await wrapper.setProps({ card })
+      const value = wrapper.get('[data-metric="availability"]')
+      expect(value.get('dd').text()).toBe(expected)
+      expect(value.attributes('data-health')).toBe(latestHealth)
+      expect(wrapper.get('[data-testid="card-health"]').attributes('data-health')).toBe('warning')
+      const bars = wrapper.findAll('.monitor-bar')
+      await bars.at(-4)!.trigger('mouseenter')
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toContain('Availability: 33.0%')
+      await bars.at(-3)!.trigger('mouseenter')
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toContain('Availability: ' + expected)
+    }
+  })
+
   it.each<{
     current: SummaryHealth; history: [SummaryHealth, SummaryHealth]; availability: number | null
   }>([

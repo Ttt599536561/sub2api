@@ -2,6 +2,7 @@
 export default {
   channelMonitorV2: {
     cards: {
+      latestAvailabilityHint: '显示所选范围内最近一个有可用率数据的时间段。末尾空段会跳过，整个范围无数据时显示「—」。',
       availabilityHint: '1 − 计入监控的错误率；遵循后台忽略错误配置，不等同于实际请求成功率',
       "viewLabel": "展示方式",
       "cardsView": "卡片",

@@ -102,7 +102,10 @@ func TestChannelMonitorV2OrdinaryMatrixCacheRateAvailability(t *testing.T) {
 		addUsage(slot, fmt.Sprintf("client:error-%d", slot), service.RequestTypeCyberBlocked, tc.input, 0, tc.cached)
 		addError(slot, 200, "cyber_policy", "content policy", false)
 	}
-	lastRecorded := outputOnly + len(freePolicy)
+	// A metered policy rejection without a terminal record has tokens but
+	// no availability denominator. Zero counted errors alone cannot tell.
+	lastRecorded := outputOnly + len(freePolicy) + 1
+	addUsage(lastRecorded, "tokens-only", service.RequestTypeCyberBlocked, 10, 0, 90)
 	// A recovered upstream attempt and a count-tokens call do not create a record.
 	addError(lastRecorded+1, 200, "upstream_error", "recovered", false)
 	addError(lastRecorded+2, 502, "upstream_error", "bad gateway", true)
@@ -134,6 +137,8 @@ func TestChannelMonitorV2OrdinaryMatrixCacheRateAvailability(t *testing.T) {
 		bucket := buckets[slot]
 		require.Equal(t, start.Add(time.Duration(slot)*period), bucket.BucketStart.UTC())
 		require.Equal(t, errorRate, bucket.Metrics.ErrorRate)
+		require.Zero(t, bucket.Metrics.RequestCount)
+		require.Equal(t, slot != lastRecorded, bucket.Metrics.ErrorRateAvailable)
 		require.Zero(t, bucket.Metrics.CacheRateDenominator, "public matrix must redact exact token counts")
 		require.Zero(t, bucket.Metrics.CacheRateNumerator)
 		encoded, err := json.Marshal(bucket.Metrics)
@@ -165,6 +170,7 @@ func TestChannelMonitorV2OrdinaryMatrixCacheRateAvailability(t *testing.T) {
 	assertBucket(t, mixed, true, .5, .5)
 	assertBucket(t, meteredFailure, true, 0, 1)
 	assertBucket(t, outputOnly, false, 0, 0)
+	assertBucket(t, lastRecorded, true, .9, 0)
 	for i, tc := range freePolicy {
 		t.Run("free_policy_"+tc.name, func(t *testing.T) {
 			slot := outputOnly + i + 1

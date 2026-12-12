@@ -94,6 +94,8 @@ export interface MonitorMetric {
   rpm: number
   tpm: number
   error_rate: number
+  /** Computed before redaction. A token-only bucket has no request denominator. */
+  error_rate_available?: boolean
   /** True success ratio; error_rate can exclude configured ignored errors. */
   success_rate?: number
   cache_rate: number

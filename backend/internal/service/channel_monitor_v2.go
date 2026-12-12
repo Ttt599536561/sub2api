@@ -108,6 +108,7 @@ type ChannelMonitorV2Metric struct {
 	RPM                      float64                 `json:"rpm"`
 	TPM                      float64                 `json:"tpm"`
 	ErrorRate                float64                 `json:"error_rate"`
+	ErrorRateAvailable       bool                    `json:"error_rate_available"`
 	SuccessRate              float64                 `json:"success_rate"`
 	CacheRate                float64                 `json:"cache_rate"`
 	CacheRateAvailable       bool                    `json:"cache_rate_available"`

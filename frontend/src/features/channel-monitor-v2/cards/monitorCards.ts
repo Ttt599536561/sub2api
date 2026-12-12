@@ -90,14 +90,17 @@ function bucketCacheRate(bucket?: MonitorMatrixBucket): number | null {
   return available ? metric.cache_rate : null
 }
 
-function cardMetrics(metric: MonitorMetric, cacheRate: number | null): MonitorSummaryMetrics {
-  return { cache_rate: cacheRate, availability: 1 - metric.error_rate, ttft_p50_ms: metric.ttft.p50_ms }
+function hasAvailability(metric: MonitorMetric): boolean {
+  // Public responses redact counts. Older servers only sent the rate.
+  return metric.error_rate_available !== false && Number.isFinite(metric.error_rate) &&
+    metric.error_rate >= 0 && metric.error_rate <= 1
 }
 
 function buildBars(buckets: MonitorMatrixBucket[], window: CoverageWindow | null, range: MonitorRange) {
   const bars: MonitorBarData[] = []
   let latestBucket: MonitorMatrixBucket | undefined
-  if (!window) return { bars, latestBucket }
+  let latestAvailability: MonitorMatrixBucket | undefined
+  if (!window) return { bars, latestBucket, latestAvailability }
   const { start, end, step } = window
   const first = Math.floor(start / step)
   const last = Math.ceil(end / step) - 1
@@ -106,17 +109,24 @@ function buildBars(buckets: MonitorMatrixBucket[], window: CoverageWindow | null
   // Bound allocation before iteration, even if malformed coverage spans years.
   for (let index = from; index <= last; index++) {
     const bucket = indexed.get(index)
-    if (bucket) latestBucket = bucket
+    if (bucket) {
+      latestBucket = bucket
+      if (hasAvailability(bucket.metrics)) latestAvailability = bucket
+    }
     const slotStart = new Date(Math.max(start, index * step)).toISOString()
     bars.push({
       id: String(index),
       start: slotStart,
       end: new Date(Math.min(end, (index + 1) * step)).toISOString(),
       health: bucket ? bucket.health.overall : 'no-data',
-      metrics: bucket ? cardMetrics(bucket.metrics, bucketCacheRate(bucket)) : null,
+      metrics: bucket ? {
+        cache_rate: bucketCacheRate(bucket),
+        availability: 1 - bucket.metrics.error_rate,
+        ttft_p50_ms: bucket.metrics.ttft.p50_ms,
+      } : null,
     })
   }
-  return { bars, latestBucket }
+  return { bars, latestBucket, latestAvailability }
 }
 
 function hasMetricFlow(metrics: MonitorMetric | undefined): boolean {
@@ -195,7 +205,7 @@ export function buildCards(input: BuildCardsInput): MonitorCardData[] {
     const platform = (groupPlatform && groupPlatform !== 'composite' ? groupPlatform : rawPlatform.trim().toLowerCase())
     const provider = ALIASES[platform] ?? platform
     const buckets = validBuckets(row, window)
-    const { bars, latestBucket } = buildBars(buckets, window, input.range)
+    const { bars, latestBucket, latestAvailability } = buildBars(buckets, window, input.range)
     const hasTraffic = buckets.length > 0 || hasMetricFlow(row?.metrics)
     const rate = groupId == null ? undefined : input.userRates[groupId] ?? group?.rate_multiplier
     return {
@@ -210,11 +220,15 @@ export function buildCards(input: BuildCardsInput): MonitorCardData[] {
       averageTps: row?.metrics.average_tps ?? null,
       referenceTps: row?.metrics.reference_tps ?? null,
       metricHealth: {
-        availability: hasTraffic && row ? row.health.error_rate : 'no-data',
+        availability: latestAvailability?.health.error_rate ?? 'no-data',
         cache: latestBucket ? latestBucket.health.cache ?? 'unknown' : 'no-data',
         ttft: hasTraffic && row ? (isTtftUnavailable(row.metrics.ttft) ? 'unknown' : row.health.ttft) : 'no-data',
       },
-      metrics: hasTraffic && row ? cardMetrics(row.metrics, bucketCacheRate(latestBucket)) : null,
+      metrics: hasTraffic && row ? {
+        cache_rate: bucketCacheRate(latestBucket),
+        availability: latestAvailability ? 1 - latestAvailability.metrics.error_rate : null,
+        ttft_p50_ms: row.metrics.ttft.p50_ms,
+      } : null,
       bars,
     } satisfies MonitorCardData
   }).sort(compareCard)

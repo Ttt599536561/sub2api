@@ -50,8 +50,8 @@ function statusLabel(health: CardHealth) {
         <dd :aria-label="metricValues.cache + ', ' + statusLabel(card.metricHealth.cache)">{{ metricValues.cache }}</dd>
       </div>
       <div data-metric="availability" :data-health="card.metricHealth.availability">
-        <dt :title="t('channelMonitorV2.cards.availabilityHint')">{{ t('channelMonitorV2.cards.availability') }}</dt>
-        <dd :title="t('channelMonitorV2.cards.availabilityHint')" :aria-label="metricValues.availability + ', ' + statusLabel(card.metricHealth.availability)">{{ metricValues.availability }}</dd>
+        <dt :title="t('channelMonitorV2.cards.latestAvailabilityHint')">{{ t('channelMonitorV2.cards.availability') }}</dt>
+        <dd :title="t('channelMonitorV2.cards.latestAvailabilityHint')" :aria-label="metricValues.availability + ', ' + statusLabel(card.metricHealth.availability)">{{ metricValues.availability }}</dd>
       </div>
       <div data-metric="ttft" :data-health="card.metricHealth.ttft">
         <dt>{{ t('channelMonitorV2.cards.ttft') }}</dt>

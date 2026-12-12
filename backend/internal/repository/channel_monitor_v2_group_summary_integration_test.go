@@ -574,7 +574,8 @@ VALUES ($1,$2,1,$3,$3,$4,'success','admin:1',repeat('a',64),1)`,
 	require.Equal(t, "critical", card.Health)
 	require.Equal(t, "warning", card.Buckets[0].Health)
 	require.Equal(t, "critical", card.Buckets[1].Health)
-	require.InDelta(t, 1.0/3, *card.Metrics.Availability, 1e-12)
+	require.Zero(t, *card.Metrics.Availability, "the second bucket contains only a failure")
+	require.Equal(t, "critical", card.MetricHealth.Availability)
 	// A later ordinal breaks an identical start time deterministically.
 	add(6, 5*time.Minute, 5*time.Minute+5*time.Second, "success")
 	card = read(6 * time.Minute)
@@ -596,13 +597,14 @@ VALUES ($1,$2,1,$3,$3,$4,'success','admin:1',repeat('a',64),1)`,
 	card = read(10 * time.Minute)
 	require.Equal(t, "critical", card.Health)
 	require.Equal(t, "critical", card.Buckets[0].Health)
-	require.InDelta(t, 2.0/6, *card.Metrics.Availability, 1e-12)
+	require.Equal(t, .5, *card.Metrics.Availability, "older failures affect health but not the latest bucket's availability")
 	cfg.LowTrafficDisplay.MinimumRealRequests = 2
 	cfg.HealthThresholds = service.DefaultChannelMonitorV2HealthThresholds()
 	cfg.HealthThresholds.MinimumSample = 2
 	card = read(10 * time.Minute)
 	require.Equal(t, "critical", card.Health)
-	require.Zero(t, *card.Metrics.Availability)
+	require.Equal(t, card.Buckets[1].Availability, card.Metrics.Availability)
+	require.Equal(t, .5, *card.Metrics.Availability)
 	// Falling back to a reference speed must leave the outage visible.
 	cfg.TPSReferenceRanges = service.ChannelMonitorV2TPSReferenceRanges{group: {Min: 88.8, Max: 88.8}}
 	withReference := read(10 * time.Minute)
@@ -777,6 +779,57 @@ func TestChannelMonitorV2ConcurrentProbeTotals(t *testing.T) {
 	 WHERE group_id=$1 AND bucket_start=$2`, group, start).Scan(&successes, &failures))
 	require.EqualValues(t, 12, successes)
 	require.EqualValues(t, 12, failures)
+}
+
+func TestChannelMonitorV2CardAvailabilityUsesLatestMeasuredBucket(t *testing.T) {
+	ctx, tx := t.Context(), testTx(t)
+	repo := &channelMonitorV2Repository{snapshot: tx}
+	var id int64
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO groups(name,platform) VALUES ('latest-availability','openai') RETURNING id").Scan(&id))
+	start := time.Date(2031, 1, 5, 12, 0, 0, 0, time.UTC)
+	filter := service.ChannelMonitorV2Filter{Start: start, End: start.Add(20 * time.Minute), Bucket: 5 * time.Minute}
+	cfg := service.ChannelMonitorV2Config{
+		Enabled: true, Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}},
+		LowTrafficDisplay: &service.ChannelMonitorV2LowTrafficConfig{Enabled: true, MinimumRealRequests: 1, PublishedGroups: []service.ChannelMonitorV2PublishedGroup{{GroupID: id}}},
+		HealthThresholds:  service.DefaultChannelMonitorV2HealthThresholds(),
+	}
+	cfg.HealthThresholds.MinimumSample = 1
+	cfg.HealthThresholds.WarningErrorRate = .05
+	cfg.HealthThresholds.CriticalErrorRate = .2
+	_, err := tx.ExecContext(ctx, `UPDATE channel_monitor_v2_watermarks
+		SET usage_coverage_start=$1,error_coverage_start=$1,data_through=$2,last_successful_at=$2 WHERE id=1`, start, filter.End)
+	require.NoError(t, err)
+	read := func() service.ChannelMonitorV2GroupSummary {
+		t.Helper()
+		require.NoError(t, repo.recomputeFixedRollups(ctx, tx, start, filter.End))
+		var result service.ChannelMonitorV2GroupSummaries
+		require.NoError(t, repo.populateGroupSummaries(ctx, filter, cfg, filter.End, &result))
+		require.Len(t, result.Items, 1)
+		return result.Items[0]
+	}
+	empty := read()
+	require.Nil(t, empty.Metrics.Availability)
+	require.Equal(t, "no-data", empty.MetricHealth.Availability)
+
+	_, err = tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_metrics_1m
+		(bucket_start,platform,group_id,model,success_requests,error_requests)
+		VALUES ($1,'openai',$3,'model',33,67),($2,'openai',$3,'model',99,1)`, start, start.Add(5*time.Minute), id)
+	require.NoError(t, err)
+	recovered := read()
+	require.Len(t, recovered.Buckets, 4)
+	require.InDelta(t, .33, *recovered.Buckets[0].Availability, 1e-12)
+	require.Nil(t, recovered.Buckets[2].Availability)
+	require.Nil(t, recovered.Buckets[3].Availability)
+	require.Equal(t, .99, *recovered.Metrics.Availability)
+	require.Equal(t, "healthy", recovered.MetricHealth.Availability)
+
+	_, err = tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_metrics_1m
+		(bucket_start,platform,group_id,model,error_requests) VALUES ($1,'openai',$2,'model',1)`, start.Add(10*time.Minute), id)
+	require.NoError(t, err)
+	failed := read()
+	require.Zero(t, *failed.Metrics.Availability)
+	require.Equal(t, "critical", failed.MetricHealth.Availability)
+	require.Equal(t, recovered.Buckets[:2], failed.Buckets[:2])
 }
 
 func TestChannelMonitorV2CardCacheUsesLastRecordedBucket(t *testing.T) {
