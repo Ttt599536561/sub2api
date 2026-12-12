@@ -259,8 +259,9 @@ func (r *dashboardAggregationRepository) CleanupUsageLogs(ctx context.Context, c
 	return r.SyncGroupUsageRollups(ctx, service.GroupUsageTodayStart(r.now()))
 }
 
-// Natural retention archives activity from the rows being discarded. Group and
-// hour are sufficient for the product windows, including Beijing midnight.
+const monitorUsageActivityPredicate = "coalesce(request_type,0) BETWEEN 0 AND 5"
+
+// Natural retention archives activity from the rows being discarded.
 const archiveMonitorActivitySQL = `
 	INSERT INTO channel_monitor_v2_archived_activity AS h (group_id, bucket_start, first_request_at)
 	SELECT group_id, date_trunc('hour',created_at,'UTC'), min(created_at)

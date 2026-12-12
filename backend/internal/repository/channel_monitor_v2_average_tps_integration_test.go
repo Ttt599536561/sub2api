@@ -199,11 +199,29 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 	combined = 29.3
 	addUsage(c, early, 40, 1000, service.RequestTypeStream, "token")
 	_, err = tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_metrics_1m
-		(bucket_start,platform,group_id,model,success_requests) VALUES ($1,'openai',$2,'text',1),($1,'gemini',$2,'text',1)`, early, c)
+		(bucket_start,platform,group_id,model,success_requests,error_requests)
+		VALUES ($1,'openai',$2,'text',1,0),($1,'gemini',$2,'text',1,0),($1,'openai',$2,'selected-model',0,1)`, early, c)
 	require.NoError(t, err)
 	require.NoError(t, repo.recomputeFixedRollups(ctx, tx, f.Start, f.End))
 	_, err = tx.ExecContext(ctx, `UPDATE channel_monitor_v2_watermarks SET usage_coverage_start=$1,error_coverage_start=$1,data_through=$2,last_successful_at=$2 WHERE id=1`, f.Start, f.End)
 	require.NoError(t, err)
+	// Only the failed model is selected. Keep its existing provider row and
+	// fall back without borrowing a speed from the other model.
+	cfg.TPSReferenceRanges = service.ChannelMonitorV2TPSReferenceRanges{c: {Min: 88.8, Max: 88.8}}
+	onlyFailures := f
+	onlyFailures.GroupIDs = []int64{c}
+	onlyFailures.Models = []string{"selected-model"}
+	failed, err := repo.GetMatrix(ctx, onlyFailures, cfg, service.ChannelMonitorV2GroupByPlatformGroup, false)
+	require.NoError(t, err)
+	require.Len(t, failed.Items, 1)
+	require.Equal(t, "openai", failed.Items[0].Platform)
+	require.Nil(t, failed.Items[0].Metrics.AverageTPS)
+	require.Equal(t, new(88.8), failed.Items[0].Metrics.ReferenceTPS)
+	onlyFailures.AllowedGroupIDs = []int64{a, b}
+	hidden, err := repo.GetMatrix(ctx, onlyFailures, cfg, service.ChannelMonitorV2GroupByPlatformGroup, false)
+	require.NoError(t, err)
+	require.Empty(t, hidden.Items)
+
 	matrix, err := repo.GetMatrix(ctx, f, cfg, service.ChannelMonitorV2GroupByPlatformGroup, false)
 	require.NoError(t, err)
 	var providers []string
@@ -211,6 +229,7 @@ func TestChannelMonitorV2GroupAverageTPS(t *testing.T) {
 		if *item.GroupID == c {
 			providers = append(providers, item.Platform)
 			assertCard(item.Metrics, &combined)
+			require.Nil(t, item.Metrics.ReferenceTPS)
 		}
 	}
 	require.ElementsMatch(t, []string{"openai", "gemini"}, providers)
@@ -279,6 +298,7 @@ func TestChannelMonitorV2ReferenceTPSOnIdleGroups(t *testing.T) {
 		t.Helper()
 		f, err := service.NewChannelMonitorV2Service(repo).ParseFilter(window, nil, nil, nil)
 		require.NoError(t, err)
+		f.AsOf = asOf
 		f.RestrictGroups, f.AllowedGroupIDs = true, ids
 		matrix, err := repo.GetMatrix(ctx, f, cfg, service.ChannelMonitorV2GroupByPlatformGroup, false)
 		require.NoError(t, err)
@@ -309,13 +329,10 @@ func TestChannelMonitorV2ReferenceTPSOnIdleGroups(t *testing.T) {
 			}
 		}
 		var ordinaryIDs, publishedIDs []int64
-		// The ordinary matrix reads the wall clock. If a round rolled over
-		// during the query, only the range and precision are comparable.
-		sameRound := asOf.Truncate(time.Minute).Equal(time.Now().UTC().Truncate(time.Minute))
 		for _, item := range matrix.Items {
 			ordinaryIDs = append(ordinaryIDs, *item.GroupID)
 			assertValues(*item.GroupID, item.Metrics.AverageTPS, item.Metrics.ReferenceTPS)
-			if sameRound && item.Metrics.ReferenceTPS != nil {
+			if item.Metrics.ReferenceTPS != nil {
 				id := *item.GroupID
 				require.Equal(t, cfg.TPSReferenceRanges[id].Draw(id, asOf, cfg.RefreshIntervalSeconds), *item.Metrics.ReferenceTPS)
 			}
@@ -335,6 +352,17 @@ func TestChannelMonitorV2ReferenceTPSOnIdleGroups(t *testing.T) {
 	for _, window := range []string{"90m", "24h", "7d", "30d"} {
 		checkCards(window, nil, &firstRange)
 	}
+	// A configured reference alone must not synthesize a provider row
+	// for a composite group under a platform or model filter.
+	for _, filter := range []service.ChannelMonitorV2Filter{
+		{Platforms: []string{"openai"}}, {Models: []string{"text"}},
+	} {
+		filter.GroupIDs = []int64{c}
+		filter.Start, filter.End, filter.Bucket = asOf.Add(-90*time.Minute), asOf, 5*time.Minute
+		matrix, err := repo.GetMatrix(ctx, filter, cfg, service.ChannelMonitorV2GroupByPlatformGroup, false)
+		require.NoError(t, err)
+		require.Empty(t, matrix.Items)
+	}
 	real := 40.0
 	addUsage(asOf.Add(-3 * 24 * time.Hour))
 	checkCards("90m", nil, &firstRange)
@@ -344,19 +372,20 @@ func TestChannelMonitorV2ReferenceTPSOnIdleGroups(t *testing.T) {
 	checkCards(" 7d ", &real, nil)
 	checkCards("\t30d ", &real, nil)
 
-	// The first user request today can fail. It ends the zero-request state
-	// without inventing either a speed or a fallback from the successful probe.
+	// A terminal error is not a speed sample. Keep the range fallback, never
+	// use the probe speed or the measured speed from a different window.
 	_, err := tx.ExecContext(ctx, `INSERT INTO ops_error_logs (user_id,api_key_id,account_id,group_id,created_at,platform,model,error_phase,error_type,status_code)
 			VALUES ($1,$2,$3,$4,$5,'openai','text','upstream','upstream_error',502)`, user, key, account, a, asOf)
 	require.NoError(t, err)
-	checkCards("90m", nil, nil)
+	checkCards("90m", nil, &firstRange)
+	checkCards("24h", nil, &firstRange)
+	checkCards("7d", &real, nil)
 	addUsage(asOf)
 	for _, window := range []string{"90m", "24h", "7d", "30d"} {
 		checkCards(window, &real, nil)
 	}
 
-	// Across Beijing midnight the same measured request remains in the short
-	// window, but the group's new day is idle. Only the short view changes.
+	// Midnight in Beijing does not invalidate a sample still in the window.
 	midnight := asOf.Add(8 * time.Hour).Truncate(24 * time.Hour).Add(-8 * time.Hour)
 	_, err = tx.ExecContext(ctx, `INSERT INTO usage_logs
 		(user_id,api_key_id,account_id,group_id,created_at,request_id,model,output_tokens,duration_ms,request_type,billing_mode)
@@ -369,12 +398,7 @@ func TestChannelMonitorV2ReferenceTPSOnIdleGroups(t *testing.T) {
 		f := service.ChannelMonitorV2Filter{Range: "90m", Start: end.Add(-90 * time.Minute), End: end, Bucket: 5 * time.Minute}
 		got, err := repo.loadGroupAverageTPS(ctx, f, cfg, []int64{b}, stamp)
 		require.NoError(t, err)
-		if stamp.Before(midnight) {
-			require.Equal(t, &real, got[b].average)
-			require.Nil(t, got[b].reference)
-		} else {
-			require.Nil(t, got[b].average)
-			require.Equal(t, new(firstRange.Draw(b, stamp, cfg.RefreshIntervalSeconds)), got[b].reference)
-		}
+		require.Equal(t, &real, got[b].average)
+		require.Nil(t, got[b].reference)
 	}
 }

@@ -124,5 +124,9 @@ func ChannelMonitorV2SummaryValues(in ChannelMonitorV2SummaryInput, th ChannelMo
 }
 
 func (s *ChannelMonitorV2Service) GroupSummaries(ctx context.Context, filter ChannelMonitorV2Filter) (*ChannelMonitorV2GroupSummaries, error) {
-	return s.repo.GetGroupSummaries(ctx, filter, s.now().UTC())
+	asOf := filter.AsOf
+	if asOf.IsZero() {
+		asOf = s.now().UTC()
+	}
+	return s.repo.GetGroupSummaries(ctx, filter, asOf)
 }

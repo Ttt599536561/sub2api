@@ -13,57 +13,141 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestChannelMonitorV2TPSReferenceActivity(t *testing.T) {
+func TestChannelMonitorV2TPSWindowFallback(t *testing.T) {
 	ctx, tx := t.Context(), testTx(t)
 	repo := channelMonitorV2Repository{snapshot: tx}
-	user, account, group, key := createMonitorUsageFixture(t, ctx, tx, "tps-reference-activity", service.PlatformOpenAI)
-	var idleGroup int64
-	require.NoError(t, tx.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES ('tps-reference-idle','openai') RETURNING id`).Scan(&idleGroup))
-	// Midnight in Beijing is 16:00 UTC, regardless of the server's configured day.
-	midnight := time.Now().UTC().Truncate(24 * time.Hour).Add(-8 * time.Hour)
-	asOf := midnight.Add(3 * time.Hour)
-	ids := []int64{group, idleGroup}
-	short := service.ChannelMonitorV2Filter{Range: "90m", Start: asOf.Add(-90 * time.Minute), End: asOf.Add(5 * time.Minute), Models: []string{"other"}, Platforms: []string{"gemini"}}
-	check := func(f service.ChannelMonitorV2Filter, want bool) {
-		t.Helper()
-		got, err := repo.hasChannelMonitorV2TPSActivity(ctx, ids, f, asOf)
-		require.NoError(t, err)
-		require.Equal(t, want, got[group])
-		require.False(t, got[idleGroup], "activity must stay within its group")
+	user, account, group, key := createMonitorUsageFixture(t, ctx, tx, "tps-window", service.PlatformOpenAI)
+	var overnight, retained int64
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO groups(name,platform) VALUES ('tps-overnight','openai') RETURNING id").Scan(&overnight))
+	require.NoError(t, tx.QueryRowContext(ctx, "INSERT INTO groups(name,platform) VALUES ('tps-retained','openai') RETURNING id").Scan(&retained))
+	// 08:00 Beijing on a past day. Align the windows as ParseFilter does.
+	asOf := time.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)
+	cfg := service.ChannelMonitorV2Config{
+		Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}},
+		TPSReferenceRanges: service.ChannelMonitorV2TPSReferenceRanges{
+			group:     {Min: 88.8, Max: 88.8},
+			overnight: {Min: 0, Max: 0},
+			retained:  {Min: 75, Max: 170},
+		},
+		LowTrafficDisplay: &service.ChannelMonitorV2LowTrafficConfig{Enabled: true, PublishedGroups: []service.ChannelMonitorV2PublishedGroup{
+			{GroupID: group}, {GroupID: overnight}, {GroupID: retained},
+		}},
 	}
-	ops := func(at time.Time, status int, countTokens bool) {
+	_, err := tx.ExecContext(ctx, `INSERT INTO usage_logs
+		(user_id,api_key_id,account_id,group_id,created_at,model,request_id,request_type,duration_ms,output_tokens,billing_mode)
+		VALUES ($1,$2,$3,$4,$6,'text','today-0115',1,2000,120,'token'),
+		       ($1,$2,$3,$5,$7,'text','yesterday-2135',1,2000,80,'token'),
+		       ($1,$2,$3,$4,$8,'other','no-output',1,150,0,'token'),
+		       ($1,$2,$3,$4,$8,'other','no-duration',1,NULL,50,'token'),
+		       ($1,$2,$3,$4,$8,'other','zero-duration',1,0,50,'token'),
+		       ($1,$2,$3,$4,$8,'other','image',1,1000,70,'image')`,
+		user, key, account, group, overnight, asOf.Add(-6*time.Hour-45*time.Minute), asOf.Add(-10*time.Hour-25*time.Minute), asOf.Add(-time.Minute))
+	require.NoError(t, err)
+	// This group's original logs have expired. Only the hourly sums remain.
+	_, err = tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_tps_1h
+		(group_id,bucket_start,source,account_id,model,rate_sum,sample_count,latest_finish)
+		VALUES ($1,$3,'usage',$2,'text',40,1,$3), ($1,$4,'usage',$2,'text',80,1,$4)`,
+		retained, account, asOf.Add(-3*24*time.Hour), asOf.Add(-15*24*time.Hour))
+	require.NoError(t, err)
+	for _, span := range []string{"90m", "24h", "7d", "30d"} {
+		t.Run(span, func(t *testing.T) {
+			f, err := service.NewChannelMonitorV2Service(&repo).ParseFilter(span, nil, nil, nil)
+			require.NoError(t, err)
+			width := f.End.Sub(f.Start)
+			f.AsOf = asOf
+			f.End = asOf.Truncate(f.Bucket).Add(f.Bucket)
+			f.Start = f.End.Add(-width)
+			f.RestrictGroups, f.AllowedGroupIDs = true, []int64{group, overnight, retained}
+			check := func(wantRates map[int64]float64) {
+				t.Helper()
+				assertTPS := func(id int64, average, reference *float64) {
+					t.Helper()
+					if rate, ok := wantRates[id]; ok {
+						require.Equal(t, &rate, average)
+						require.Nil(t, reference)
+					} else {
+						require.Nil(t, average)
+						require.Contains(t, cfg.TPSReferenceRanges, id)
+						require.Equal(t, new(cfg.TPSReferenceRanges[id].Draw(id, asOf, cfg.RefreshIntervalSeconds)), reference)
+					}
+				}
+				matrix, err := repo.GetMatrix(ctx, f, cfg, service.ChannelMonitorV2GroupByPlatformGroup, false)
+				require.NoError(t, err)
+				require.Len(t, matrix.Items, 3)
+				for _, item := range matrix.Items {
+					assertTPS(*item.GroupID, item.Metrics.AverageTPS, item.Metrics.ReferenceTPS)
+				}
+				published := &service.ChannelMonitorV2GroupSummaries{}
+				require.NoError(t, repo.populateGroupSummaries(ctx, f, cfg, asOf, published))
+				require.Len(t, published.Items, 3)
+				for _, item := range published.Items {
+					assertTPS(item.GroupID, item.Metrics.AverageTPS, item.Metrics.ReferenceTPS)
+				}
+			}
+			switch span {
+			case "90m":
+				check(nil)
+			case "24h":
+				check(map[int64]float64{group: 60, overnight: 40})
+			case "7d":
+				check(map[int64]float64{group: 60, overnight: 40, retained: 40})
+			case "30d":
+				check(map[int64]float64{group: 60, overnight: 40, retained: 60})
+			}
+			f.Models = []string{"other"}
+			check(nil)
+		})
+	}
+}
+
+func TestChannelMonitorV2TPSWindowEdges(t *testing.T) {
+	ctx, tx := t.Context(), testTx(t)
+	repo := channelMonitorV2Repository{snapshot: tx}
+	user, account, group, key := createMonitorUsageFixture(t, ctx, tx, "tps-edges", service.PlatformOpenAI)
+	// The final bucket extends past the observation time. A delayed read must
+	// keep the original cutoff for both samples and the reference draw.
+	end := time.Now().UTC().Truncate(time.Hour).Add(15 * time.Minute).Add(-time.Hour)
+	f := service.ChannelMonitorV2Filter{
+		Range: "90m", Start: end.Add(-90 * time.Minute), End: end, AsOf: end.Add(-time.Minute),
+		Bucket: 5 * time.Minute, RestrictGroups: true, AllowedGroupIDs: []int64{group},
+	}
+	cfg := service.ChannelMonitorV2Config{
+		Platforms:          []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}},
+		TPSReferenceRanges: service.ChannelMonitorV2TPSReferenceRanges{group: {Min: 75, Max: 170}},
+	}
+	add := func(at time.Time, output, ms int) {
 		t.Helper()
-		_, err := tx.ExecContext(ctx, `INSERT INTO ops_error_logs(user_id,api_key_id,account_id,group_id,created_at,platform,model,error_phase,error_type,status_code,is_count_tokens)
-			VALUES($1,$2,$3,$4,$5,'openai','text','upstream','upstream_error',$6,$7)`, user, key, account, group, at, status, countTokens)
+		_, err := tx.ExecContext(ctx, `INSERT INTO usage_logs
+			(user_id,api_key_id,account_id,group_id,created_at,model,request_id,request_type,duration_ms,output_tokens)
+			VALUES ($1,$2,$3,$4,$5,'text',$6,1,$7,$8)`, user, key, account, group, at, fmt.Sprintf("edge-%d", at.UnixMicro()), ms, output)
 		require.NoError(t, err)
 	}
-	ops(midnight.Add(-time.Microsecond), 502, false)
-	ops(asOf.Add(time.Microsecond), 502, false)
-	ops(asOf.Add(-time.Minute), 502, true)
-	ops(asOf.Add(-time.Minute), 200, false)
-	check(short, false)
-	ops(midnight, 502, false)
-	check(short, true) // real failure outside the display window, no metered output
-	_, err := tx.ExecContext(ctx, "DELETE FROM ops_error_logs WHERE group_id=$1", group)
-	require.NoError(t, err)
-
-	_, err = tx.ExecContext(ctx, `INSERT INTO usage_logs(user_id,api_key_id,account_id,group_id,created_at,model,request_id,request_type,duration_ms)
-		VALUES ($1,$2,$3,$4,$5,'text','tps-reference-unmetered',1,150)`, user, key, account, group, asOf)
-	require.NoError(t, err)
-	check(short, true) // real request with only elapsed time: no metering and no Ops error
-	_, err = tx.ExecContext(ctx, "DELETE FROM usage_logs WHERE group_id=$1", group)
-	require.NoError(t, err)
-
-	historical := midnight.Add(-12 * 24 * time.Hour)
-	_, err = tx.ExecContext(ctx, `INSERT INTO channel_monitor_v2_metrics_rollup
-		(bucket_start,bucket_seconds,platform,group_id,model,error_requests) VALUES ($1,3600,'openai',$2,'text',1)`, historical, group)
-	require.NoError(t, err)
-	check(short, false)
-	long := short
-	long.Range, long.Start = "7d", asOf.Truncate(12*time.Hour).Add(-7*24*time.Hour+12*time.Hour)
-	check(long, false)
-	long.Range, long.Start = "30d", asOf.Truncate(24*time.Hour).Add(-29*24*time.Hour)
-	check(long, true) // archive of a failed user request after raw log retention
+	check := func(want *float64) {
+		t.Helper()
+		matrix, err := repo.GetMatrix(ctx, f, cfg, service.ChannelMonitorV2GroupByPlatformGroup, false)
+		require.NoError(t, err)
+		require.Len(t, matrix.Items, 1)
+		m := matrix.Items[0].Metrics
+		require.Equal(t, want, m.AverageTPS)
+		if want == nil {
+			require.Equal(t, new(cfg.TPSReferenceRanges[group].Draw(group, f.AsOf, cfg.RefreshIntervalSeconds)), m.ReferenceTPS)
+		} else {
+			require.Nil(t, m.ReferenceTPS)
+		}
+	}
+	add(f.Start.Add(-time.Microsecond), 500, 1000)
+	add(f.AsOf.Add(time.Microsecond), 500, 1000)
+	add(f.End, 500, 1000)
+	check(nil)
+	add(f.Start, 1, 30000)
+	check(new(0.0)) // A very slow measurement is still a measurement.
+	f.Start = f.Start.Add(5 * time.Minute)
+	check(nil)
+	// Two samples in a complete hour and one at the partial edge.
+	add(end.Add(-65*time.Minute), 20, 1000)
+	add(end.Add(-30*time.Minute), 40, 1000)
+	add(f.AsOf, 90, 1000)
+	check(new(50.0))
 }
 
 func TestChannelMonitorV2UnmeteredActivitySurvivesRetention(t *testing.T) {
@@ -95,12 +179,8 @@ func TestChannelMonitorV2UnmeteredActivitySurvivesRetention(t *testing.T) {
 			require.NoError(t, e)
 			for _, id := range ids {
 				require.Nil(t, rows[id].average)
-				if span == "30d" {
-					require.Nil(t, rows[id].reference)
-				} else {
-					interval := cfg.TPSReferenceRanges[id]
-					require.Equal(t, new(interval.Draw(id, now, cfg.RefreshIntervalSeconds)), rows[id].reference)
-				}
+				interval := cfg.TPSReferenceRanges[id]
+				require.Equal(t, new(interval.Draw(id, now, cfg.RefreshIntervalSeconds)), rows[id].reference)
 			}
 		}
 	}
@@ -169,10 +249,11 @@ func TestChannelMonitorV2TerminalOpsActivitySurvivesRetention(t *testing.T) {
 					require.NoError(t, e)
 					got, e := reader.loadGroupAverageTPS(ctx, f, cfg, []int64{1, 2}, now)
 					require.NoError(t, e)
-					require.Nil(t, got[1].average)
-					require.Nil(t, got[1].reference)
-					ref := cfg.TPSReferenceRanges[2]
-					require.Equal(t, new(ref.Draw(2, now, cfg.RefreshIntervalSeconds)), got[2].reference)
+					for _, id := range []int64{1, 2} {
+						require.Nil(t, got[id].average)
+						ref := cfg.TPSReferenceRanges[id]
+						require.Equal(t, new(ref.Draw(id, now, cfg.RefreshIntervalSeconds)), got[id].reference)
+					}
 				}
 			}
 			check()

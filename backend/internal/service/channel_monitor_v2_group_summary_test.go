@@ -56,8 +56,21 @@ func TestChannelMonitorV2GroupSummaryLowTrafficStates(t *testing.T) {
 	require.JSONEq(t, `{"availability":null,"cache_rate":null,"ttft_p50_ms":null,"average_tps":null}`, string(body))
 }
 
-func (s *channelMonitorV2RepoStub) GetGroupSummaries(context.Context, ChannelMonitorV2Filter, time.Time) (*ChannelMonitorV2GroupSummaries, error) {
-	return nil, nil
+func (s *channelMonitorV2RepoStub) GetGroupSummaries(_ context.Context, _ ChannelMonitorV2Filter, asOf time.Time) (*ChannelMonitorV2GroupSummaries, error) {
+	return &ChannelMonitorV2GroupSummaries{ComputedAt: asOf}, nil
+}
+
+func TestChannelMonitorV2GroupSummaryUsesWindowCutoff(t *testing.T) {
+	now := time.Date(2026, 12, 12, 7, 59, 59, 0, time.UTC)
+	svc := NewChannelMonitorV2Service(&channelMonitorV2RepoStub{})
+	svc.now = func() time.Time { return now }
+	f, err := svc.ParseFilter("90m", nil, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, now, f.AsOf)
+	now = now.Add(2 * time.Second)
+	summary, err := svc.GroupSummaries(t.Context(), f)
+	require.NoError(t, err)
+	require.Equal(t, f.AsOf, summary.ComputedAt)
 }
 
 func TestChannelMonitorV2GroupSummaryFlagsAnEntirelyFailedProbeSet(t *testing.T) {

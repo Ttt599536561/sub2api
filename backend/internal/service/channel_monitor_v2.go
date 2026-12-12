@@ -86,9 +86,11 @@ type ChannelMonitorV2Filter struct {
 	AllowedGroupIDs []int64
 	RestrictGroups  bool
 	Models          []string
-	Start           time.Time
-	End             time.Time
-	Bucket          time.Duration
+	// Freeze the sample cutoff and reference round when selecting the window.
+	AsOf   time.Time
+	Start  time.Time
+	End    time.Time
+	Bucket time.Duration
 }
 
 type ChannelMonitorV2Metric struct {
@@ -474,7 +476,7 @@ func (s *ChannelMonitorV2Service) ParseFilter(rangeValue string, platforms, mode
 	}
 	return ChannelMonitorV2Filter{
 		Range: rangeValue, Platforms: normalizeStringSet(platforms), Models: normalizeStringSet(models), GroupIDs: normalizeInt64Set(groupIDs),
-		Start: start, End: end, Bucket: bucket,
+		AsOf: now, Start: start, End: end, Bucket: bucket,
 	}, nil
 }
 

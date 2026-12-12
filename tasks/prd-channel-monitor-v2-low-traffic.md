@@ -1,6 +1,6 @@
 # 渠道监控 V2 · 低流量分组卡片
 
-已交付。r7 发布低流量展示，r9 更新探测调度，r10 更新卡片缓存率。本页记录上述已发布规则。分组 TPS 在 [0.2.28-r11](../deploy/CUSTOM_IMAGE_0.2.28-r11.md) 零请求时显示区间，本地 r12 改为按轮抽取单值。[r10 发布记录](../deploy/CUSTOM_IMAGE_0.2.24-r10.md) · [分组 TPS 展示规则](prd-channel-monitor-v2-average-tps.md#卡片与设置)
+已交付。r7 发布低流量展示，r9 更新探测调度，r10 更新卡片缓存率。本页记录上述已发布规则。分组 TPS 独立于低流量阈值，按所选窗口的有效样本和分组区间取值。[r10 发布记录](../deploy/CUSTOM_IMAGE_0.2.24-r10.md) · [分组 TPS 展示规则](prd-channel-monitor-v2-average-tps.md#卡片与设置)
 
 ## 分组展示与统计
 

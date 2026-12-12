@@ -199,6 +199,24 @@ func TestChannelMonitorV2MatrixDoesNotSeedGroupsForEmptyViewerScope(t *testing.T
 	require.Empty(t, accs)
 }
 
+func TestChannelMonitorV2TPSQueryFailureIsNotAnEmptyWindow(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	repo := &channelMonitorV2Repository{db: db}
+	cfg := service.ChannelMonitorV2Config{
+		Platforms:          []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}},
+		TPSReferenceRanges: service.ChannelMonitorV2TPSReferenceRanges{3: {Min: 75, Max: 170}},
+	}
+	f, err := service.NewChannelMonitorV2Service(repo).ParseFilter("90m", nil, nil, nil)
+	require.NoError(t, err)
+	mock.ExpectQuery("FROM channel_monitor_v2_tps_1h").WillReturnError(context.DeadlineExceeded)
+	values, err := repo.loadGroupAverageTPS(t.Context(), f, cfg, []int64{3}, f.AsOf)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Nil(t, values)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestChannelMonitorV2EmptyRestrictedScopeReturnsEmptyInventory(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)

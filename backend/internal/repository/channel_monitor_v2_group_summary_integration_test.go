@@ -603,6 +603,12 @@ VALUES ($1,$2,1,$3,$3,$4,'success','admin:1',repeat('a',64),1)`,
 	card = read(10 * time.Minute)
 	require.Equal(t, "critical", card.Health)
 	require.Zero(t, *card.Metrics.Availability)
+	// Falling back to a reference speed must leave the outage visible.
+	cfg.TPSReferenceRanges = service.ChannelMonitorV2TPSReferenceRanges{group: {Min: 88.8, Max: 88.8}}
+	withReference := read(10 * time.Minute)
+	require.Equal(t, new(88.8), withReference.Metrics.ReferenceTPS)
+	withReference.Metrics.ReferenceTPS = nil
+	require.Equal(t, card, withReference)
 }
 
 func TestChannelMonitorV2CardCacheUsesProbeBucketDrawWithoutRealTraffic(t *testing.T) {

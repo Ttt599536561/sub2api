@@ -15,8 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Release a pending writer after the first SELECT has obtained its PostgreSQL
-// snapshot. Both queries and their isolation level are the production ones.
+// Release a pending writer after the TPS query has taken its snapshot.
 type monitorTPSAfterReadConnector struct {
 	driver.Connector
 	afterRead func()
@@ -94,8 +93,8 @@ func TestChannelMonitorV2ReferenceTPSConcurrentFirstRequest(t *testing.T) {
 	ids := []int64{group}
 	first, err := repo.loadGroupAverageTPS(ctx, f, cfg, ids, asOf)
 	require.NoError(t, err)
-	require.Nil(t, first[group].average, "yesterday's 40 must not be combined with today's newly committed activity")
-	require.Equal(t, new(ref.Draw(group, asOf, cfg.RefreshIntervalSeconds)), first[group].reference)
+	require.Equal(t, new(40.0), first[group].average, "the previous day's sample is still in the 90m window")
+	require.Nil(t, first[group].reference)
 	next, err := repo.loadGroupAverageTPS(ctx, f, cfg, ids, asOf)
 	require.NoError(t, err)
 	require.NotNil(t, next[group].average)
@@ -104,7 +103,7 @@ func TestChannelMonitorV2ReferenceTPSConcurrentFirstRequest(t *testing.T) {
 }
 
 // TRUNCATE and partition DROP need stronger locks than ordinary row deletion.
-// The archive and raw rows must switch ownership before or after a card read.
+// The published summary must hold both source locks throughout the read.
 func TestChannelMonitorV2SnapshotLocksRetentionSources(t *testing.T) {
 	ctx := t.Context()
 	repo := channelMonitorV2Repository{db: integrationDB}

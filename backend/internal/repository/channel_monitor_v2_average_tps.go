@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -53,35 +52,6 @@ SELECT group_id, round(sum(rate_sum) / sum(sample_count), 1),
 FROM scoped WHERE platform = ANY($5)`
 
 func (r *channelMonitorV2Repository) loadGroupAverageTPS(ctx context.Context, f service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, ids []int64, asOf time.Time) (map[int64]channelMonitorV2GroupTPS, error) {
-	var configured []int64
-	for _, id := range ids {
-		if _, ok := cfg.TPSReferenceRanges[id]; ok {
-			configured = append(configured, id)
-		}
-	}
-	if r.snapshot != nil || len(configured) == 0 {
-		return r.readGroupTPS(ctx, f, cfg, ids, configured, asOf)
-	}
-
-	// A first request can commit between the speed and activity queries.
-	// Ordinary cards must make the same single-snapshot decision as published cards.
-	tx, err := r.beginReadSnapshot(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	reader := channelMonitorV2Repository{snapshot: tx}
-	values, err := reader.readGroupTPS(ctx, f, cfg, ids, configured, asOf)
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return values, nil
-}
-
-func (r *channelMonitorV2Repository) readGroupTPS(ctx context.Context, f service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, ids, configured []int64, asOf time.Time) (map[int64]channelMonitorV2GroupTPS, error) {
 	values := make(map[int64]channelMonitorV2GroupTPS, len(ids))
 	if len(ids) == 0 {
 		return values, nil
@@ -127,26 +97,12 @@ func (r *channelMonitorV2Repository) readGroupTPS(ctx context.Context, f service
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// Only configured, visible groups need an activity check. A real request
-	// without a usable speed still counts as activity and suppresses the fallback.
-	if f.Range == "7d" || f.Range == "30d" {
-		configured = slices.DeleteFunc(configured, func(id int64) bool { return values[id].average != nil })
-	}
-	if len(configured) == 0 {
-		return values, nil
-	}
-	active, err := r.hasChannelMonitorV2TPSActivity(ctx, configured, f, asOf)
-	if err != nil {
-		return nil, err
-	}
-	for _, id := range configured {
-		if active[id] {
-			continue
+	// Decide from this query's filtered samples alone. A measured rate that
+	// rounds to zero still takes precedence over the group's reference.
+	for _, id := range ids {
+		if interval, ok := cfg.TPSReferenceRanges[id]; ok && values[id].average == nil {
+			values[id] = channelMonitorV2GroupTPS{reference: new(interval.Draw(id, asOf, cfg.RefreshIntervalSeconds))}
 		}
-		result := values[id]
-		result.reference = new(cfg.TPSReferenceRanges[id].Draw(id, asOf, cfg.RefreshIntervalSeconds))
-		result.average = nil
-		values[id] = result
 	}
 	return values, nil
 }
@@ -167,7 +123,11 @@ func (r *channelMonitorV2Repository) matrixGroupAverageTPS(ctx context.Context, 
 			ids = append(ids, id)
 		}
 	}
-	averages, err := r.loadGroupAverageTPS(ctx, f, cfg, ids, time.Now().UTC())
+	asOf := f.AsOf
+	if asOf.IsZero() {
+		asOf = time.Now().UTC()
+	}
+	averages, err := r.loadGroupAverageTPS(ctx, f, cfg, ids, asOf)
 	if err != nil {
 		return nil, err
 	}
@@ -176,8 +136,8 @@ func (r *channelMonitorV2Repository) matrixGroupAverageTPS(ctx context.Context, 
 		if group.platform != service.PlatformComposite {
 			continue
 		}
-		// An entirely idle composite group has no contributing provider. Its
-		// unfiltered group card can still display the configured reference.
+		// Without provider rows, only the unfiltered composite card can show
+		// a reference. A range alone cannot match a platform or model filter.
 		if result.reference != nil && !seen[id] && len(result.platforms) == 0 && len(f.Platforms) == 0 && len(f.Models) == 0 {
 			key := channelMonitorV2MatrixKey{groupID: id, platform: service.PlatformComposite}
 			accs[key] = &channelMonitorV2MatrixAccumulator{groupName: group.name, total: newMetricAccumulator()}
