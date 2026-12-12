@@ -15,6 +15,8 @@
 | 用户端渠道监控 V2 | [管理员分组配置](../frontend/src/features/channel-monitor-v2/MonitorSettingsPanel.vue)、[自动探测](../backend/internal/service/channel_monitor_v2_probe_worker.go)、[分组摘要](../backend/internal/repository/channel_monitor_v2_group_summary.go)、[用户卡片](../frontend/src/features/channel-monitor-v2/cards/MonitorCard.vue) |
 | 签到、抽奖与订阅 | [福利规则](WELFARE_CENTER.md)、[福利服务](../backend/internal/service/welfare_service.go)、[订阅补额历史](changes/2026-11-17-subscription-supplements.md) |
 | 邮箱验证与换绑 | [账号邮箱绑定服务](../backend/internal/service/auth_email_binding.go) |
+| Responses WebSocket 426、WS mode 和 HTTP 桥接 | [正式站维护与验收](changes/2026-12-12-responses-websocket.md)、[握手入口](../backend/internal/handler/openai_gateway_handler.go)、[账号调度](../backend/internal/service/openai_account_scheduler.go) |
+| 侧栏自定义菜单、页面 URL 和 SVG 图标 | [图标恢复与主题检查](changes/2026-12-12-custom-menu-icons.md)、[设置表单](../frontend/src/views/admin/SettingsView.vue)、[侧栏渲染](../frontend/src/components/layout/AppSidebar.vue) |
 | 发布和迁移 | [GitHub 工作流](../.github/workflows)、[发行记录](../deploy)、[数据库迁移](../backend/migrations) |
 
 ## Cross-project contract
