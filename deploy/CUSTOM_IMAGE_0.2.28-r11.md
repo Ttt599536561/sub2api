@@ -23,7 +23,7 @@ docker pull ghcr.io/ttt599536561/sub2api-custom:0.2.28-r11
 
 ## 发行范围
 
-- 基于[官方 v0.2.28 合并记录](../docs/changes/2026-12-11-upstream-v0228.md)，包含[渠道监控分组 TPS](../tasks/prd-channel-monitor-v2-average-tps.md)、[Responses 缓存键](../tasks/prd-group-responses-prompt-cache-key.md)、[用户密钥付费 Fast](../tasks/prd-api-key-user-fast.md) 和[用户使用记录缓存率](../tasks/prd-user-usage-cache-share.md)。
+- 基于[官方 v0.2.28 合并记录](../docs/changes/2026-12-11-upstream-v0228.md)，包含[渠道监控分组 TPS](../docs/channel-monitor-v2-safe-defaults.md#卡片指标)、[Responses 缓存键](../docs/changes/2026-12-12-group-responses-prompt-cache-key.md#出站规则)、[用户密钥付费 Fast](../docs/changes/2026-12-12-user-key-fast-and-cache-share.md#密钥付费-fast) 和[用户使用记录缓存率](../docs/changes/2026-12-12-user-key-fast-and-cache-share.md#缓存率)。
 - [网关、计费和退款修复](../docs/changes/2026-12-12-v0228-r10-audit.md)涵盖推理等级预留、匿名 WebSocket 多轮记账、断连后结算、并发槽续租与上游延迟采样。采样默认关闭。
 - 本地用户验收版本 `9be81ddba`。首次 GitHub 检查后，`c76255aa6` 升级 Go 1.27.5 和 x/net v0.64.0，`087a606b1` 处理检查返回值与测试辅助代码。`a6192d11a` 更新 Fast 显式编辑和升级回归用例。以上调整均保留用户端缓存率公式、展示及计费规则。
 - [专用工作流](../.github/workflows/publish-custom-v0228-r11.yml)固定发行源码 `a6192d11a881cd280ed10665d85b87a564894da2`，仅构建 linux/amd64、linux/arm64。每种架构分别检查版本、OCI 标签、打包内容、首页和初始化接口，再合并公开清单。拒绝覆盖已存在的版本标签。

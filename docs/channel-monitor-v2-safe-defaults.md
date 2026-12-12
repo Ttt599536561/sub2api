@@ -1,64 +1,28 @@
-# Channel Monitor V2 Safe Defaults & Gentle Backfill
+# 渠道监控 V2 维护
 
-**Date:** 2026-08-08  
-**Status:** Approved for implementation  
-**Branch:** `fix/channel-monitor-v2-ops-ui-blockers` (onto channel-monitor-v2)
+未设置监控模式时默认使用 V1。管理员显式选择 V2 后停止 V1 主动探测。V2 低流量展示默认关闭，开启后登录用户仅看到管理员已发布的活跃分组。
 
-## Problem
+## 卡片指标
 
-1. **H2** — Migration 195 and code defaults set `channel_monitor_mode=v2`, so every upgrade without an existing key auto-opts into passive V2, stops V1 probes, and may leave users on an empty V2 view.
-2. **M1** — First-enable bootstrap forces 5s ticks and ~24h `RecomputeRange` chunks until `now-30d`, hammering the primary DB.
-3. Error dedup SQL matches `request_id` without a `created_at` bound, scanning `ops_error_logs` history via `candidate_ids`.
+| 指标 | 取值规则 |
+| --- | --- |
+| 可用率 | 取所选窗口内最近有可用率的时间格，跳过空格，保留 0%，全空显示「—」。90 分钟、24 小时、7 天、30 天分别按 5 分钟、1 小时、12 小时、1 天分格。 |
+| 发布组样本 | 每格真实请求达到门槛时只计真实请求。低于门槛时合并真实请求与已完成探测。失败数包括未忽略的真实错误和计入该格的探测失败。可用率为 1 减去失败占比。 |
+| 平均 TPS | 先用每笔有效请求的输出 Token 除以总耗时秒数，再取窗口内算术平均。无有效样本时取已配置区间内的同轮参考值，未配置显示「—」。查询失败不生成参考值。 |
+| 缓存率 | 取最近有记录格的[缓存读取率](changes/2026-12-12-user-key-fast-and-cache-share.md#缓存率)。发布组仅有探测时用该格保存的参考值，整窗无记录时可用本组最新轮次备用值。 |
 
-## Decisions
+## 分组探测
 
-| Topic | Decision |
-|-------|----------|
-| Default mode | **v1** (keep active probes). V2 is explicit opt-in. |
-| Existing `channel_monitor_mode=v2` rows | **Unchanged** (`ON CONFLICT DO NOTHING` / no force rewrite). |
-| Switch to v2 | V1 runner `fire()` and `RunCheck` require `ActiveProbesAllowed()` → probes stop. |
-| Backfill | Unified hard gates + adaptive soft gates (same rules, different observed load). |
-| Optional profile knob | **Not in this change** (YAGNI). |
+在「渠道监控 → V2 数据监控配置」保存分组和模型后点击「立即探测」。账号管理中的单账号测试不更新分组状态。
 
-## Optional low-traffic monitoring (2026-12-03 local acceptance)
+- 自动与手动探测都按同组、同模型依次尝试合格账号。一次探测共用 25 秒，每次选号和请求最多 12 秒。首次成功即停止。全部可测账号都失败才记一次失败，验证未完成不计失败。换号可能增加上游调用量。
+- 所选窗口无真实请求时，当前状态取近 90 分钟最新完成的有效探测，按开始时间排序。纯探测历史格全成功为绿、全失败为红、混合为黄、空格为灰。两次独立探测先失败后成功，当前可为绿、历史格为黄、该格可用率为 50%。
+- 用户页按配置每 60 或 300 秒刷新。排查时先核对运行版本和所选窗口，再比较卡片与最近有效格。单条探测结果只保存最终账号，不能据此还原完整换号顺序。
 
-The V2 low-traffic policy starts disabled, with an empty publication list. Enabling it lets signed-in users view summaries for the active groups an administrator publishes. The user-facing V2 page shows only cards. Bookmarks to the former detail view open cards for the selected time range. Error details and model rankings keep their existing viewer permissions. The separate V2 probe worker checks real traffic per group. ~~Share a budget of 100 model dispatches per Asia/Shanghai calendar day across replicas.~~ Shipped in r7/r8; superseded in local `main` at `c774f1713`. Eligible groups use their configured targets in a shared one- or five-minute round. The durable queue and dispatch fixes are in `ccaf07dc4`. [Current scheduling and verification](changes/2026-12-04-channel-monitor-v2-probe-reliability.md)
+## 聚合与回填
 
-To try this policy locally, follow the [acceptance steps](../tasks/prd-channel-monitor-v2-low-traffic.md#本机验收). The [r7 acceptance handoff](HANDOFF.md#2026-12-03-渠道监控-v2-复审入口) records that build and how to sign in. Check the [current handoff](HANDOFF.md#当前代码和发布状态) for delivery status.
+每轮先更新近期数据，再按数据库负载回填至多一个历史区段。初次为 90 分钟视图预热 2 小时，后续从 1 小时起步，失败缩短并退避。详细范围见[聚合器](../backend/internal/service/channel_monitor_v2_aggregator.go)。
 
-## Mode defaults
+HTTP 终态错误按关联 ID、密钥、分组和请求方式匹配。匹配的用量仍计入 Token 和耗时。WebSocket 按轮次记录，旧记录缺少可靠关联时沿用原归属。
 
-- Migration `195_channel_monitor_mode.sql`: insert `'v1'` when key missing.
-- If 195 already applied with old checksum, add migration checksum compatibility (do not force rewrite applied DBs to v1).
-- Code: `defaultChannelMonitorMode = v1`; empty/invalid normalize → v1.
-- Frontend Settings form default and public feature flag fallback → v1 when missing/invalid.
-- Nil settings on V1 `RunCheck` path remains **fail-closed** (no probes) for test safety — independent of product default.
-
-## Gentle backfill (low-resource phases)
-
-### Hard gates (all servers)
-
-- Tick interval = `refresh_interval` (60 or 300s). **No 5s bootstrap override.**
-- Each tick: (1) recent overlap (~10m), then (2) **at most one** historical chunk while product bootstrap incomplete / retention walk ongoing.
-- Single leader lock; single short transaction budget (~55s).
-- Chunk ceiling by depth (product phases 90m → 1d → 7d → 30d → silent 90d).
-
-### Soft gates (adaptive)
-
-- Initial historical chunk: **1h** (first seed still **2h** for 90m UI).
-- Min chunk: **15m**; max by depth: ≤1d → **2h**, ≤7d → **4h**, older → **6h**.
-- Success + fast: grow slowly (×1.5) up to depth max.
-- Failure/timeout: halve chunk; exponential backoff on wait (cap 10m).
-- Progressive UI: show whatever is covered; bootstrap banner vs 30d product window.
-
-### Error deduplication
-
-The aggregation scans terminal errors in the requested time range. For each error it checks for a later terminal record for the same request, API key and group within 90 minutes. HTTP requests use the gateway-generated correlation ID. Each recorded WebSocket turn failure counts separately because its correlation fields identify the connection. Legacy records without a gateway correlation ID use their scoped request ID when present.
-
-For synchronous and streaming HTTP requests, a terminal error matched by gateway correlation ID, API key, group and request mode contributes one failed request in its own minute. The corresponding usage still contributes observed tokens and latency, including requests priced at zero. Historical rows without a reliable cross-table identity retain their existing attribution. Recomputed buckets use these rules.
-
-## Out of scope
-
-- Force existing v2 → v1.
-- Separate backfill workers / read replicas.
-- Admin `backfill_profile` setting (may add later).
+[分组摘要](../backend/internal/repository/channel_monitor_v2_group_summary.go) · [探测执行器](../backend/internal/service/channel_monitor_v2_probe_executor.go) · [换号回归](../backend/internal/service/channel_monitor_v2_probe_failover_integration_test.go) · [升级与版本](HANDOFF.md#当前代码和发布状态)

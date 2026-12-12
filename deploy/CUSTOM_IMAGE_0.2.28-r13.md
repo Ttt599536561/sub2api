@@ -20,4 +20,4 @@ docker pull ghcr.io/ttt599536561/sub2api-custom:0.2.28-r13
 
 ## 升级
 
-从 0.2.28-r11 或 r12 升级无需新增数据库迁移。使用本镜像一起更新前后端并刷新页面。包含 [r12 分组平均 TPS 单值](../tasks/prd-channel-monitor-v2-average-tps.md#本机验收记录)和 [r13 管理员使用记录缓存率](../tasks/prd-user-usage-cache-share.md#r13-管理员验收)。从 0.2.24-r11 跨版本升级仍需遵循[上版迁移顺序](CUSTOM_IMAGE_0.2.28-r11.md#从-0224-r11-升级)。
+从 0.2.28-r11 或 r12 升级无需新增数据库迁移。使用本镜像一起更新前后端并刷新页面。包含 [r12 分组平均 TPS 单值](../docs/channel-monitor-v2-safe-defaults.md#卡片指标)和 [r13 管理员使用记录缓存率](../docs/changes/2026-12-12-user-key-fast-and-cache-share.md#缓存率)。从 0.2.24-r11 跨版本升级仍需遵循[上版迁移顺序](CUSTOM_IMAGE_0.2.28-r11.md#从-0224-r11-升级)。

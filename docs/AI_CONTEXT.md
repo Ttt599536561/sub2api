@@ -12,7 +12,7 @@
 
 | 任务 | 入口 |
 | --- | --- |
-| 用户端渠道监控 V2 | [管理员分组配置](../frontend/src/features/channel-monitor-v2/MonitorSettingsPanel.vue)、[自动探测](../backend/internal/service/channel_monitor_v2_probe_worker.go)、[分组摘要](../backend/internal/repository/channel_monitor_v2_group_summary.go)、[用户卡片](../frontend/src/features/channel-monitor-v2/cards/MonitorCard.vue) |
+| 用户端渠道监控 V2 | [卡片与探测规则](channel-monitor-v2-safe-defaults.md)、[管理员分组配置](../frontend/src/features/channel-monitor-v2/MonitorSettingsPanel.vue)、[自动探测](../backend/internal/service/channel_monitor_v2_probe_worker.go)、[分组摘要](../backend/internal/repository/channel_monitor_v2_group_summary.go)、[用户卡片](../frontend/src/features/channel-monitor-v2/cards/MonitorCard.vue) |
 | 签到、抽奖与订阅 | [福利规则](WELFARE_CENTER.md)、[福利服务](../backend/internal/service/welfare_service.go)、[订阅补额历史](changes/2026-11-17-subscription-supplements.md) |
 | 邮箱验证与换绑 | [账号邮箱绑定服务](../backend/internal/service/auth_email_binding.go) |
 | Responses WebSocket 426、WS mode 和 HTTP 桥接 | [正式站维护与验收](changes/2026-12-12-responses-websocket.md)、[握手入口](../backend/internal/handler/openai_gateway_handler.go)、[账号调度](../backend/internal/service/openai_account_scheduler.go) |
@@ -31,4 +31,4 @@ QQ 付费生图业务已退役。历史订单、图片、冻结余额及审计�
 
 ## Read next
 
-接手待办从[当前交接](HANDOFF.md#当前代码和发布状态)进入对应需求。已交付的变更查[更新日志](../CHANGELOG.md)，提交和交接规则查[开发指南](../DEV_GUIDE.md#更新记录与交接规范)。
+接手先看[当前交接](HANDOFF.md#当前代码和发布状态)。版本沿革查[更新日志](../CHANGELOG.md)，提交与交接规则见[开发指南](../DEV_GUIDE.md#更新记录与交接规范)。

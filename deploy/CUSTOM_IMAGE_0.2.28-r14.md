@@ -20,4 +20,4 @@ docker pull ghcr.io/ttt599536561/sub2api-custom:0.2.28-r14
 
 ## 升级
 
-从 [0.2.28-r13](CUSTOM_IMAGE_0.2.28-r13.md) 升级无需新增数据库迁移或重填 TPS 区间。更新全部后端副本后，普通分组和已发布分组按所选窗口显示实测均速。没有有效实测时使用已配置区间的参考值，未配置时显示「—」。[分组 TPS 规则与验收](../tasks/prd-channel-monitor-v2-average-tps.md#r14-按窗口选择实测或参考值)
+从 [0.2.28-r13](CUSTOM_IMAGE_0.2.28-r13.md) 升级无需新增数据库迁移或重填 TPS 区间。更新全部后端副本后，普通分组和已发布分组按所选窗口显示实测均速。没有有效实测时使用已配置区间的参考值，未配置时显示「—」。[分组 TPS 规则](../docs/channel-monitor-v2-safe-defaults.md#卡片指标)
