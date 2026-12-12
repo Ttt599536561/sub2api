@@ -995,6 +995,7 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusions(ctx context.C
 func (s *OpenAIGatewayService) selectAccountForModelWithExclusionsStickyHit(ctx context.Context, groupID *int64, platform string, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, stickyAccountID int64, requiredCapability OpenAIEndpointCapability, preferLowUpstreamRate bool) (*Account, bool, error) {
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	if s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
+		markMonitorProbeSelectionIncomplete(ctx)
 		slog.Warn("channel pricing restriction blocked request",
 			"group_id", derefGroupID(groupID),
 			"model", requestedModel)
@@ -1703,7 +1704,11 @@ func (s *OpenAIGatewayService) resolveFreshSchedulableOpenAIAccountBeforeProfit(
 	fresh := account
 	if s.schedulerSnapshot != nil {
 		current, err := s.getSchedulableAccount(ctx, account.ID)
-		if err != nil || current == nil {
+		if err != nil {
+			markMonitorProbeSelectionIncomplete(ctx)
+			return nil
+		}
+		if current == nil {
 			return nil
 		}
 		fresh = current
@@ -1736,7 +1741,10 @@ func (s *OpenAIGatewayService) parentAccountLookup(ctx context.Context) func(int
 		if s.accountRepo == nil {
 			return nil
 		}
-		a, _ := s.accountRepo.GetByID(ctx, id)
+		a, err := s.accountRepo.GetByID(ctx, id)
+		if err != nil {
+			markMonitorProbeSelectionIncomplete(ctx)
+		}
 		return a
 	}
 }
@@ -1777,7 +1785,11 @@ func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDBBeforeProfit(ct
 	}
 
 	latest, err := s.accountRepo.GetByID(ctx, account.ID)
-	if err != nil || latest == nil {
+	if err != nil {
+		markMonitorProbeSelectionIncomplete(ctx)
+		return nil
+	}
+	if latest == nil {
 		return nil
 	}
 	if !s.openAIAccountMatchesSchedulingGroup(latest, groupID) {

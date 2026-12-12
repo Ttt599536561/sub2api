@@ -23,13 +23,18 @@ import (
 
 const monitorProbeSystemOneQuestion = "probe"
 
+// Leave time for another account within the worker's 25-second budget.
+const monitorProbeAccountTimeout = 12 * time.Second
+
 var errMonitorProbeIncompleteResponse = errors.New("monitor probe received an incomplete response")
 
 type monitorProbeContextKey struct{}
 
 type monitorProbeContextState struct {
-	dispatched    atomic.Bool
-	exchangeNanos atomic.Int64
+	dispatched          atomic.Bool
+	denied              atomic.Bool
+	selectionIncomplete atomic.Bool
+	exchangeNanos       atomic.Int64
 }
 
 func withMonitorProbeContext(ctx context.Context) context.Context {
@@ -49,6 +54,14 @@ func monitorProbeState(ctx context.Context) *monitorProbeContextState {
 
 func isMonitorProbeContext(ctx context.Context) bool {
 	return monitorProbeState(ctx) != nil
+}
+
+// Shared selectors skip candidates on lookup errors. For a probe this means
+// exhaustion cannot prove that every eligible account failed.
+func markMonitorProbeSelectionIncomplete(ctx context.Context) {
+	if state := monitorProbeState(ctx); state != nil {
+		state.selectionIncomplete.Store(true)
+	}
 }
 
 // Monitoring uses existing credentials. Refresh and credential repair can
@@ -79,6 +92,11 @@ func MarkMonitorProbeDispatched(ctx context.Context) error {
 	if authorize, ok := ctx.Value(monitorProbeDispatchAuthorizationKey{}).(monitorProbeDispatchAuthorization); ok {
 		groupPlatform, _ := ctx.Value(monitorProbeDispatchGroupPlatformKey{}).(string)
 		if err := authorize(ctx, groupPlatform); err != nil {
+			// Losing an individual account still permits selecting another.
+			// Losing the group, configuration or job stops the entire probe.
+			if !errors.Is(err, errMonitorProbeAccountIneligible) {
+				state.denied.Store(true)
+			}
 			return err
 		}
 		if err := checkMonitorProbeDispatchTime(ctx); err != nil {
@@ -132,7 +150,18 @@ type monitorProbeRouteLookup interface {
 }
 
 type monitorProbeSender interface {
-	Probe(context.Context, int64, string, string) (monitorProbeResponse, error)
+	Probe(context.Context, int64, string, string, *monitorProbeCandidates) (monitorProbeResponse, error)
+}
+
+// Track selections only for this logical probe. An account that was busy or
+// failed preflight prevents a definitive group failure, but not a success.
+type monitorProbeCandidates struct {
+	excluded   map[int64]struct{}
+	unverified bool
+}
+
+func newMonitorProbeCandidates() *monitorProbeCandidates {
+	return &monitorProbeCandidates{excluded: make(map[int64]struct{})}
 }
 
 type monitorProbeOpenAIGateway interface {
@@ -145,11 +174,12 @@ type monitorProbeAccountSlots interface {
 }
 
 type monitorProbeResponse struct {
-	platform     string
-	OutputTokens int
-	StatusCode   int
-	Body         []byte
-	AccountID    int64
+	platform       string
+	receivedInTime bool
+	OutputTokens   int
+	StatusCode     int
+	Body           []byte
+	AccountID      int64
 }
 
 type monitorProbeExecutor struct {
@@ -207,11 +237,59 @@ func (e *monitorProbeExecutor) run(ctx context.Context, job monitorProbeJob, ena
 	if platform != PlatformComposite && (platform != PlatformGemini || !slices.Contains(enabledPlatforms, PlatformAntigravity)) {
 		probeCtx = context.WithValue(probeCtx, ctxkey.ForcePlatform, platform)
 	}
-	response, err := e.sender.Probe(probeCtx, group.ID, platform, model)
-	if !monitorProbeWasDispatched(probeCtx) {
-		return notDispatched()
+	return e.probeAccounts(probeCtx, group.ID, platform, model)
+}
+
+func (e *monitorProbeExecutor) probeAccounts(ctx context.Context, groupID int64, platform, model string) monitorProbeOutcome {
+	candidates := newMonitorProbeCandidates()
+	var last monitorProbeOutcome
+	for checkMonitorProbeDispatchTime(ctx) == nil {
+		// Never carry a previous transport's admission or latency into the next
+		// account. Keep the original route, round deadline and worker authority.
+		state := &monitorProbeContextState{}
+		attempt, cancel := context.WithTimeout(context.WithValue(ctx, monitorProbeContextKey{}, state), monitorProbeAccountTimeout)
+		response, err := e.sender.Probe(attempt, groupID, platform, model, candidates)
+		sent := state.dispatched.Load()
+		if sent {
+			last = monitorProbeResult(attempt, platform, response, err)
+		}
+		selectionComplete := attempt.Err() == nil && !state.selectionIncomplete.Load()
+		cancel()
+
+		if last.status == "success" {
+			return last
+		}
+		if state.denied.Load() || checkMonitorProbeDispatchTime(ctx) != nil {
+			break
+		}
+		if response.AccountID <= 0 {
+			// Only a clean exhaustion of candidates confirms a group failure.
+			if last.dispatched && !candidates.unverified && selectionComplete && errors.Is(err, ErrNoAvailableAccounts) {
+				return last
+			}
+			break
+		}
+		if !sent {
+			candidates.unverified = true
+		}
+		if _, seen := candidates.excluded[response.AccountID]; seen {
+			break
+		}
+		candidates.excluded[response.AccountID] = struct{}{}
 	}
-	if err != nil || ctx.Err() != nil {
+	if !last.dispatched {
+		return monitorProbeOutcome{status: "abandoned", reason: "not_dispatched"}
+	}
+	// Do not let the durable queue replay a partially executed probe.
+	last.status, last.reason = "abandoned", "failover_incomplete"
+	if errors.Is(ctx.Err(), context.Canceled) {
+		last.reason = "shutdown"
+	}
+	return last
+}
+
+func monitorProbeResult(ctx context.Context, platform string, response monitorProbeResponse, err error) monitorProbeOutcome {
+	if err != nil || (!response.receivedInTime && ctx.Err() != nil) {
 		return monitorProbeOutcome{status: "failure", reason: monitorProbeSendFailure(ctx, err), accountID: response.AccountID, dispatched: true}
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
@@ -228,12 +306,13 @@ func (e *monitorProbeExecutor) run(ctx context.Context, job monitorProbeJob, ena
 		tokens := int64(response.OutputTokens)
 		result.OutputTokens = &tokens
 	}
-	if duration := MonitorProbeTransportDuration(probeCtx); duration > 0 {
+	if duration := MonitorProbeTransportDuration(ctx); duration > 0 {
 		ms := float64(duration) / float64(time.Millisecond)
 		result.DurationMs = &ms
 	}
 	return result
 }
+
 func monitorProbeSendFailure(ctx context.Context, err error) string {
 	if ctx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded) {
 		return "timeout"
@@ -305,7 +384,7 @@ type monitorProbeGatewaySender struct {
 	concurrency monitorProbeAccountSlots
 }
 
-func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, platform, model string) (monitorProbeResponse, error) {
+func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, platform, model string, candidates *monitorProbeCandidates) (monitorProbeResponse, error) {
 	if s == nil || groupID <= 0 || strings.TrimSpace(platform) == "" || strings.TrimSpace(model) == "" {
 		return monitorProbeResponse{}, errors.New("invalid probe target")
 	}
@@ -324,7 +403,7 @@ func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, pl
 		thresholdModel = s.channelForwardModel(WithResolvedTargetPlatform(ctx, PlatformAnthropic), groupID, model)
 	}
 	ctx = context.WithValue(ctx, monitorProbeRequestedModelKey{}, thresholdModel)
-	account, release, err := s.selectAndAcquireAccount(ctx, groupID, func(excluded map[int64]struct{}) (*Account, error) {
+	account, release, err := s.selectAndAcquireAccount(ctx, groupID, candidates, func(excluded map[int64]struct{}) (*Account, error) {
 		if pool {
 			if s.gateway == nil {
 				return nil, errors.New("composite probe gateway is unavailable")
@@ -375,6 +454,10 @@ func (s *monitorProbeGatewaySender) Probe(ctx context.Context, groupID int64, pl
 		return monitorProbeResponse{}, fmt.Errorf("unsupported probe platform %q", platform)
 	}
 	response.platform = platform
+	response.AccountID = account.ID
+	// The deferred Redis slot release can outlive the attempt deadline.
+	// A reply already received in time must not cause a second paid call.
+	response.receivedInTime = ctx.Err() == nil
 	return response, err
 }
 
@@ -397,10 +480,8 @@ func (s *OpenAIGatewayService) selectMonitorProbeAccount(ctx context.Context, gr
 
 var errMonitorProbeAccountBusy = errors.New("probe account is already at capacity")
 
-// Try another eligible account only before dispatch, when an account fails
-// composite policy checks or has no capacity.
-func (s *monitorProbeGatewaySender) selectAndAcquireAccount(ctx context.Context, groupID int64, selectAccount func(map[int64]struct{}) (*Account, error)) (*Account, func(), error) {
-	excluded := map[int64]struct{}{}
+func (s *monitorProbeGatewaySender) selectAndAcquireAccount(ctx context.Context, groupID int64, candidates *monitorProbeCandidates, selectAccount func(map[int64]struct{}) (*Account, error)) (*Account, func(), error) {
+	excluded := candidates.excluded
 	for {
 		if err := checkMonitorProbeDispatchTime(ctx); err != nil {
 			return nil, nil, err
@@ -410,7 +491,7 @@ func (s *monitorProbeGatewaySender) selectAndAcquireAccount(ctx context.Context,
 			return nil, nil, err
 		}
 		if account == nil {
-			return nil, nil, errors.New("no account selected")
+			return nil, nil, ErrNoAvailableAccounts
 		}
 		if _, seen := excluded[account.ID]; seen {
 			return nil, nil, errors.New("probe selector returned an excluded account")
@@ -443,6 +524,7 @@ func (s *monitorProbeGatewaySender) selectAndAcquireAccount(ctx context.Context,
 		if !errors.Is(err, errMonitorProbeAccountBusy) {
 			return account, release, err
 		}
+		candidates.unverified = true
 		excluded[account.ID] = struct{}{}
 	}
 }

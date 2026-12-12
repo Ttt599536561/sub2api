@@ -384,6 +384,34 @@ func TestGetRequestCredentialPermanentMappingsPersistAndInvalidate(t *testing.T)
 	}
 }
 
+func TestChannelMonitorV2GrokCredentialFailureIsReadOnly(t *testing.T) {
+	for i, field := range []string{"access_token", "refresh_token", "expired"} {
+		t.Run(field, func(t *testing.T) {
+			account := expiredGrokOAuthAccountForCredentialTest(int64(90001 + i))
+			if field != "expired" {
+				delete(account.Credentials, field)
+			}
+			base := &tokenRefreshAccountRepo{}
+			base.accountsByID = map[int64]*Account{account.ID: account}
+			repo := &grokCredentialPersistingRepo{tokenRefreshAccountRepo: base}
+			cache := &grokTokenCacheForProviderTest{}
+			svc := &OpenAIGatewayService{accountRepo: repo, grokTokenProvider: NewGrokTokenProvider(repo, cache)}
+			ctx := WithMonitorProbeContext(t.Context())
+			c, _ := newMonitorProbeContext(ctx, "/v1/chat/completions", nil)
+			_, _, err := svc.getRequestCredential(ctx, c, account)
+			require.Error(t, err)
+			require.Zero(t, base.setErrorCalls)
+			require.Zero(t, base.setTempUnschedCalls)
+			require.Zero(t, base.conditionalErrorCalls)
+			require.Zero(t, base.conditionalTempCalls)
+			require.Empty(t, cache.deletedKeys)
+			require.Equal(t, StatusActive, account.Status)
+			require.True(t, account.Schedulable)
+			require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
+		})
+	}
+}
+
 func TestGetRequestCredentialMissingAccessNeverRefreshesAndPermanentlyFailsOver(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	tests := []struct {

@@ -43,8 +43,8 @@ func testChannelMonitorProbeDB(t *testing.T) *sql.DB {
 	require.NoError(t, db.PingContext(ctx))
 
 	for _, statement := range []string{
-		`CREATE TABLE groups (id BIGINT PRIMARY KEY, status TEXT NOT NULL, platform TEXT NOT NULL DEFAULT 'openai', deleted_at TIMESTAMPTZ)`,
-		`CREATE TABLE accounts (id BIGINT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'active', schedulable BOOLEAN NOT NULL DEFAULT TRUE, deleted_at TIMESTAMPTZ, auto_pause_on_expired BOOLEAN NOT NULL DEFAULT TRUE, expires_at TIMESTAMPTZ, rate_limit_reset_at TIMESTAMPTZ, overload_until TIMESTAMPTZ, temp_unschedulable_until TIMESTAMPTZ)`,
+		`CREATE TABLE groups (id BIGINT PRIMARY KEY, status TEXT NOT NULL, platform TEXT NOT NULL DEFAULT 'openai', deleted_at TIMESTAMPTZ, require_privacy_set BOOLEAN NOT NULL DEFAULT false)`,
+		`CREATE TABLE accounts (id BIGINT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'active', schedulable BOOLEAN NOT NULL DEFAULT TRUE, deleted_at TIMESTAMPTZ, auto_pause_on_expired BOOLEAN NOT NULL DEFAULT TRUE, expires_at TIMESTAMPTZ, rate_limit_reset_at TIMESTAMPTZ, overload_until TIMESTAMPTZ, temp_unschedulable_until TIMESTAMPTZ, platform TEXT NOT NULL DEFAULT 'openai', extra JSONB)`,
 		`CREATE TABLE account_groups (account_id BIGINT NOT NULL REFERENCES accounts(id), group_id BIGINT NOT NULL REFERENCES groups(id), PRIMARY KEY (account_id,group_id))`,
 		`CREATE TABLE channel_monitor_v2_config (id INTEGER PRIMARY KEY, version INTEGER NOT NULL, refresh_interval_seconds INTEGER NOT NULL DEFAULT 300, enabled BOOLEAN NOT NULL DEFAULT TRUE, group_ids BIGINT[] NOT NULL DEFAULT '{}', platforms JSONB NOT NULL DEFAULT '[]', health_thresholds JSONB NOT NULL DEFAULT '{}', low_traffic_display JSONB)`,
 		`CREATE TABLE channel_monitor_v2_watermarks (id INTEGER PRIMARY KEY, data_through TIMESTAMPTZ NOT NULL, usage_coverage_start TIMESTAMPTZ NOT NULL, error_coverage_start TIMESTAMPTZ NOT NULL)`,

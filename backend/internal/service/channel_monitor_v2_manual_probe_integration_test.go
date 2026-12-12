@@ -130,7 +130,7 @@ type manualProbeTestSender struct {
 	accountID int64
 }
 
-func (s *manualProbeTestSender) Probe(ctx context.Context, groupID int64, platform, model string) (monitorProbeResponse, error) {
+func (s *manualProbeTestSender) Probe(ctx context.Context, groupID int64, platform, model string, _ *monitorProbeCandidates) (monitorProbeResponse, error) {
 	ctx = context.WithValue(ctx, monitorProbeDispatchAccountKey{}, s.accountID)
 	if err := MarkMonitorProbeDispatched(ctx); err != nil {
 		return monitorProbeResponse{}, err

@@ -19,7 +19,10 @@ type probeFenceLoopback struct {
 	account int64
 }
 
-func (s probeFenceLoopback) Probe(ctx context.Context, group int64, platform, model string) (monitorProbeResponse, error) {
+func (s probeFenceLoopback) Probe(ctx context.Context, group int64, platform, model string, candidates *monitorProbeCandidates) (monitorProbeResponse, error) {
+	if _, tried := candidates.excluded[s.account]; tried {
+		return monitorProbeResponse{}, ErrNoAvailableAccounts
+	}
 	ctx = context.WithValue(ctx, monitorProbeDispatchAccountKey{}, s.account)
 	if err := MarkMonitorProbeDispatched(ctx); err != nil {
 		return monitorProbeResponse{}, err

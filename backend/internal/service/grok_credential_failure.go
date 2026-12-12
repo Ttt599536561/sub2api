@@ -140,6 +140,11 @@ func (s *OpenAIGatewayService) getRequestCredential(ctx context.Context, c *gin.
 	}
 
 	token, kind, err := s.GetAccessToken(credentialCtx, account)
+	// A monitor can skip an unusable credential, but must not persist an
+	// account error, evict tokens or block subsequent user traffic.
+	if err != nil && isMonitorProbeContext(ctx) {
+		return "", "", err
+	}
 	if err == nil {
 		if s.isOpenAIAccountRuntimeBlocked(account) {
 			return "", "", s.newGrokCredentialFailover(c, account, grokCredentialFailureClass{

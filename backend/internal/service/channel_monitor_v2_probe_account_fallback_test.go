@@ -29,7 +29,7 @@ func TestChannelMonitorV2ProbeRoutesToFreeAccountInSharedGroup(t *testing.T) {
 	gw := &probeFallbackGatewayFixture{OpenAIGatewayService: &OpenAIGatewayService{accountRepo: repo, cache: &stubGatewayCache{}, concurrencyService: slots}}
 	sender := monitorProbeGatewaySender{openai: gw, concurrency: slots}
 	for _, group := range []int64{1, 2} {
-		resp, err := sender.Probe(t.Context(), group, PlatformOpenAI, "gpt-4")
+		resp, err := sender.Probe(t.Context(), group, PlatformOpenAI, "gpt-4", newMonitorProbeCandidates())
 		require.NoError(t, err)
 		require.EqualValues(t, 12, resp.AccountID)
 	}

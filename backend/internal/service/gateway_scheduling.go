@@ -90,6 +90,7 @@ func (s *GatewayService) selectAccountForResolvedGroup(ctx context.Context, grou
 	// Claude Code 限制可能已将 groupID 解析为 fallback group，
 	// 渠道限制预检查必须使用解析后的分组。
 	if s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
+		markMonitorProbeSelectionIncomplete(ctx)
 		slog.Warn("channel pricing restriction blocked request",
 			"group_id", derefGroupID(groupID),
 			"model", requestedModel)
@@ -1285,7 +1286,10 @@ func (s *GatewayService) gatewayParentAccountLookup(ctx context.Context) func(in
 		if s.accountRepo == nil {
 			return nil
 		}
-		a, _ := s.accountRepo.GetByID(ctx, id)
+		a, err := s.accountRepo.GetByID(ctx, id)
+		if err != nil {
+			markMonitorProbeSelectionIncomplete(ctx)
+		}
 		return a
 	}
 }
@@ -2063,7 +2067,11 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 	// require_privacy_set: 获取分组配置。GetByID 会聚合账号计数，旧选号路径不能用它。
 	var schedGroup *Group
 	if groupID != nil && s.groupRepo != nil {
-		schedGroup, _ = s.groupRepo.GetByIDLite(ctx, *groupID)
+		var err error
+		schedGroup, err = s.groupRepo.GetByIDLite(ctx, *groupID)
+		if err != nil && isMonitorProbeContext(ctx) {
+			return nil, err
+		}
 	}
 
 	var accounts []Account
@@ -2333,7 +2341,11 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 	// require_privacy_set: 获取分组配置。GetByID 会聚合账号计数，旧选号路径不能用它。
 	var schedGroup *Group
 	if groupID != nil && s.groupRepo != nil {
-		schedGroup, _ = s.groupRepo.GetByIDLite(ctx, *groupID)
+		var err error
+		schedGroup, err = s.groupRepo.GetByIDLite(ctx, *groupID)
+		if err != nil && isMonitorProbeContext(ctx) {
+			return nil, err
+		}
 	}
 
 	var accounts []Account

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,53 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestChannelMonitorV2ProbeFailoverOpenAIHTTP(t *testing.T) {
+	// Use the real priority selector and forwarder, not a selector that is
+	// programmed to yield a backup on the second call.
+	calls := make(chan string, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		select {
+		case calls <- auth:
+		default:
+			t.Error("unexpected extra upstream request")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if auth == "Bearer A" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":{"message":"unavailable"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"object":"chat.completion","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"OK"}}],"usage":{"completion_tokens":1}}`)
+	}))
+	defer server.Close()
+	var accounts []Account
+	for i, key := range []string{"A", "B", "C"} {
+		accounts = append(accounts, genericPoolTestAccount(int64(i+1), PlatformOpenAI, 42, i+1, map[string]any{
+			"api_key": key, "api_protocol": APIProtocolChatCompletions, "base_url": server.URL,
+		}, map[string]any{"openai_responses_supported": false}))
+	}
+	gateway := &OpenAIGatewayService{
+		cfg: rawChatCompletionsTestConfig(), accountRepo: stubOpenAIAccountRepo{accounts: accounts}, cache: &stubGatewayCache{},
+		httpUpstream: &systemOneHTTPUpstream{do: func(req *http.Request) (*http.Response, error) {
+			if err := MarkMonitorProbeDispatched(req.Context()); err != nil {
+				return nil, err
+			}
+			return MeasureMonitorProbeHTTP(req, server.Client().Do)
+		}},
+	}
+	executor := monitorProbeExecutor{
+		groups: monitorProbeGroupReaderStub{group: &Group{ID: 42, Platform: PlatformOpenAI, Status: StatusActive}},
+		sender: &monitorProbeGatewaySender{openai: gateway, concurrency: &monitorProbeAccountSlotStub{allowed: true}},
+	}
+	result := executor.run(t.Context(), monitorProbeJob{groupID: 42, model: "gpt-4"}, []string{PlatformOpenAI})
+	require.Equal(t, "success", result.status, result.reason)
+	require.EqualValues(t, 2, result.accountID)
+	require.Len(t, calls, 2)
+	require.Equal(t, "Bearer A", <-calls)
+	require.Equal(t, "Bearer B", <-calls)
+}
 
 func TestChannelMonitorV2ProbeGroupPricingAndMapping(t *testing.T) {
 	const groupID = int64(777)

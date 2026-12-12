@@ -190,9 +190,11 @@ func (w *ChannelMonitorV2ProbeWorker) executeProbe(parent context.Context, job m
 	if ctx.Err() == nil && startedAt.Before(job.roundEnd) && w.settings.GetChannelMonitorRuntime(ctx).PassiveAggregationAllowed() {
 		// The claim already validated the saved group and platforms. Checking its
 		// version avoids decoding the entire published directory for each probe.
-		var current bool
-		err := w.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM channel_monitor_v2_config WHERE id=1 AND probe_generation=$1)", job.configVersion).Scan(&current)
-		if err == nil && current {
+		var platform string
+		err := w.db.QueryRowContext(ctx, `SELECT g.platform FROM channel_monitor_v2_config cfg
+JOIN groups g ON g.id=$2 AND g.status='active' AND g.deleted_at IS NULL
+WHERE cfg.id=1 AND cfg.enabled AND cfg.probe_generation=$1`, job.configVersion, job.groupID).Scan(&platform)
+		if err == nil {
 			dispatchCtx := context.WithValue(ctx, monitorProbeDispatchDeadlineKey{}, job.roundEnd)
 			var reserved atomic.Int64
 			var released atomic.Bool
@@ -201,7 +203,13 @@ func (w *ChannelMonitorV2ProbeWorker) executeProbe(parent context.Context, job m
 				if released.Load() {
 					return errMonitorProbeReleased
 				}
-				if err := w.reserveProbeTransport(ctx, job, groupPlatform, accountID); err != nil {
+				var err error
+				if previous := reserved.Load(); previous != 0 {
+					err = w.replaceProbeAccount(ctx, job, groupPlatform, previous, accountID)
+				} else {
+					err = w.reserveProbeTransport(ctx, job, groupPlatform, accountID)
+				}
+				if err != nil {
 					if errors.Is(err, errMonitorProbeReleased) {
 						released.Store(true)
 					}
@@ -212,15 +220,20 @@ func (w *ChannelMonitorV2ProbeWorker) executeProbe(parent context.Context, job m
 			})
 			dispatchCtx = context.WithValue(dispatchCtx, monitorProbeDispatchAuthorizationKey{}, authorize)
 			result = w.executor.run(dispatchCtx, job, job.enabledPlatforms)
-			if released.Load() && !result.dispatched {
+			if released.Load() {
 				// The durable scheduler or another owner now has this slot.
 				return nil
 			}
 			result.reservedAccountID = reserved.Load()
+			// If the selector ran out of candidates there was no subsequent
+			// dispatch gate to catch a disabled group or a configuration change.
+			if result.status == "failure" {
+				finalCtx := context.WithValue(ctx, monitorProbeDispatchAccountKey{}, result.accountID)
+				if w.authorizeDispatch(finalCtx, job, platform) != nil {
+					result.status, result.reason = "abandoned", "failover_incomplete"
+				}
+			}
 		}
-	}
-	if parent.Err() != nil && result.dispatched && result.reason == "cancelled" {
-		result.status, result.reason = "abandoned", "shutdown"
 	}
 	result.startedAt = &startedAt
 	saveCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
@@ -245,25 +258,36 @@ type probeAuthQueryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+var errMonitorProbeAccountIneligible = errors.New("monitor probe account is no longer eligible")
+
 func checkProbeAccount(ctx context.Context, db probeAuthQueryer, job monitorProbeJob, groupPlatform string, accountID int64) error {
 	var authorized bool
 	err := db.QueryRowContext(ctx, `
 SELECT EXISTS(
- SELECT FROM channel_monitor_v2_config cfg
- JOIN groups g ON g.id=$2 AND g.platform=$3 AND g.status='active' AND g.deleted_at IS NULL
- JOIN account_groups ag ON ag.group_id=g.id AND ag.account_id=$4
+ SELECT FROM account_groups ag
  JOIN accounts a ON a.id=ag.account_id AND a.status='active' AND a.schedulable AND a.deleted_at IS NULL
- WHERE cfg.id=1 AND cfg.probe_generation=$1
+ WHERE ag.group_id=g.id AND ag.account_id=$4
+   AND (NOT g.require_privacy_set OR CASE a.platform
+        WHEN 'openai' THEN a.extra->>'privacy_mode'=$5
+        WHEN 'antigravity' THEN a.extra->>'privacy_mode'=$6
+        ELSE true END)
    AND (NOT a.auto_pause_on_expired OR a.expires_at IS NULL OR a.expires_at>statement_timestamp())
    AND (a.rate_limit_reset_at IS NULL OR a.rate_limit_reset_at<=statement_timestamp())
    AND (a.overload_until IS NULL OR a.overload_until<=statement_timestamp())
    AND (a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until<=statement_timestamp())
-)`, job.configVersion, job.groupID, groupPlatform, accountID).Scan(&authorized)
+)
+FROM channel_monitor_v2_config cfg
+JOIN groups g ON g.id=$2 AND g.platform=$3 AND g.status='active' AND g.deleted_at IS NULL
+WHERE cfg.id=1 AND cfg.enabled AND cfg.probe_generation=$1`,
+		job.configVersion, job.groupID, groupPlatform, accountID, PrivacyModeTrainingOff, AntigravityPrivacySet).Scan(&authorized)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New("monitor probe group or configuration is no longer eligible")
+	}
 	if err != nil {
 		return err
 	}
 	if !authorized {
-		return errors.New("monitor probe account, group or configuration is no longer eligible")
+		return errMonitorProbeAccountIneligible
 	}
 	return nil
 }
@@ -275,9 +299,8 @@ func (job monitorProbeJob) attemptTable() string {
 	return "channel_monitor_v2_probe_attempts"
 }
 
-// Never reuse a transport reservation. Its PK identifies the immutable attempt,
-// and a committed account_id distinguishes a possible send from an unclaimed
-// transport. Renew started_at for legacy reapers that only inspect that column.
+// First dispatch only. A committed account_id distinguishes a possible send
+// from an unclaimed transport. Renew started_at for legacy reapers.
 func (w *ChannelMonitorV2ProbeWorker) reserveProbeTransport(ctx context.Context, job monitorProbeJob, groupPlatform string, accountID int64) error {
 	if accountID <= 0 {
 		return errors.New("monitor probe has no selected account")
@@ -304,6 +327,47 @@ WHERE group_id=$1 AND round_start=$2 AND ordinal=$3 AND status='running' AND rea
 		return errMonitorProbeReleased
 	}
 	return nil
+}
+
+// Only the worker holding the previous reservation can switch accounts. The
+// logical probe already consumed its scheduled start; a switch must neither
+// claim a new slot nor return an already-sent probe to the pending queue.
+func (w *ChannelMonitorV2ProbeWorker) replaceProbeAccount(ctx context.Context, job monitorProbeJob, groupPlatform string, previous, next int64) error {
+	if previous <= 0 || next <= 0 || previous == next {
+		return errMonitorProbeReleased
+	}
+	tx, err := w.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Lock the attempt first. If another worker or the reaper won, its result
+	// is authoritative. Revalidate runtime and membership after any lock wait.
+	res, err := tx.ExecContext(ctx, `UPDATE `+job.attemptTable()+`
+SET account_id=$5
+WHERE group_id=$1 AND round_start=$2 AND ordinal=$3
+  AND account_id=$4 AND status='running' AND reason='dispatching'
+  AND started_at >= clock_timestamp() - interval '45 seconds'`,
+		job.groupID, job.round, job.ordinal, previous, next)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return errMonitorProbeReleased
+	}
+	if err = w.checkProbeRuntimeInTx(ctx, tx); err != nil {
+		return err
+	}
+	if err = checkProbeAccount(ctx, tx, job, groupPlatform, next); err != nil {
+		return err
+	}
+	if err = checkMonitorProbeDispatchTime(ctx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Monitoring's two runtime switches live in the same database as the pacing
