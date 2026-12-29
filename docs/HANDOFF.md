@@ -2,7 +2,11 @@
 
 ## 当前代码和发布状态
 
-**待发布镜像 0.2.33-r2**　2026-12-29 已将 [发行源码 9b1d5aaa7](https://github.com/Ttt599536561/sub2api/commit/9b1d5aaa7ed95f2d99998c4eefd460f26ee8c1e7) 合入并推送到 main。[发布工作流](../.github/workflows/publish-custom-v0233-r2.yml)使用固定源码，在原生 amd64 和 arm64 运行器分别验证容器。尚未部署。
+**已发布 0.2.33-r2**　2026-12-29 [Linux 双架构镜像](../deploy/CUSTOM_IMAGE_0.2.33-r2.md) 已发布并通过匿名拉取校验，源码 `9b1d5aaa7`，发布配置 `559c25f39`。本次没有部署或核验线上实例。
+
+```sh
+docker pull ghcr.io/ttt599536561/sub2api-custom:0.2.33-r2
+```
 
 [合并与两份 8K 迁移](changes/2026-12-29-upstream-v0233.md) · [订单与计费审查、历史核账及回退说明](changes/2026-12-29-v0233-r2-review.md)
 
