@@ -243,6 +243,36 @@ func TestGeminiCompatForward_ClientDisconnectBeforeFinishBillsNoImage(t *testing
 	require.Equal(t, 1290, result.Usage.OutputTokens)
 }
 
+func TestGeminiForwardNative_WriteFailureRetainsTokenTailOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		first     string
+		failAt    int
+		wantImage int
+	}{
+		{"no image delivered", geminiAbortTextChunk, 1, 0},
+		{"one image delivered", geminiAbortImageChunk, 3, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"contents":[{"role":"user","parts":[{"text":"test"}]}]}`)
+			w := &geminiNthFailResponseWriter{header: http.Header{}, failAt: tc.failAt}
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3-pro-image:streamGenerateContent", bytes.NewReader(body))
+			svc, stub := newGeminiVertexAPIKeyTestService()
+			const tail = `data: {"usageMetadata":{"promptTokenCount":20,"cachedContentTokenCount":5,"candidatesTokenCount":1410}}` + "\n\n"
+			stub.response = &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(bytes.NewReader([]byte(tc.first + geminiAbortImageChunk + tail)))}
+			result, err := svc.ForwardNative(c.Request.Context(), c, geminiVertexAPIKeyTestAccount(""), "gemini-3-pro-image", "streamGenerateContent", true, body)
+			require.NoError(t, err)
+			require.True(t, result.ClientDisconnect)
+			require.Equal(t, tc.failAt, w.calls)
+			require.Equal(t, tc.wantImage, result.ImageCount)
+			require.Equal(t, 15, result.Usage.InputTokens)
+			require.Equal(t, 5, result.Usage.CacheReadInputTokens)
+			require.Equal(t, 1410, result.Usage.OutputTokens)
+		})
+	}
+}
+
 func TestGeminiForwardNative_WriteFailureDoesNotBillUndeliveredImage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
@@ -410,6 +440,6 @@ func TestGeminiForwardNative_CanceledAtCleanEOFDoesNotCompletePendingEvent(t *te
 	require.NotNil(t, result)
 	require.Zero(t, result.ImageCount)
 	require.True(t, result.ClientDisconnect)
-	require.Equal(t, 1, writer.calls, "cancellation must not trigger an EOF completion write")
+	require.Zero(t, writer.calls, "a canceled downstream must receive neither the incomplete data line nor an EOF separator")
 	require.Equal(t, 1290, result.Usage.OutputTokens)
 }

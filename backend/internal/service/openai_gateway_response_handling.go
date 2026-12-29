@@ -1812,7 +1812,7 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 		value.Get("input_tokens_details.image_tokens"),
 		value.Get("prompt_tokens_details.image_tokens"),
 	)
-	return OpenAIUsage{
+	usage := OpenAIUsage{
 		InputTokens:                 int(inputTokens),
 		ImageInputTokens:            imageInputTokens,
 		OutputTokens:                int(outputTokens),
@@ -1821,7 +1821,33 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 		CacheCreation12hInputTokens: cache12h,
 		CacheReadInputTokens:        cacheReadTokens,
 		ImageOutputTokens:           int(imageOutputTokens),
-	}, true
+	}
+	applyOpenAIImageCacheDetails(value, &usage)
+	return usage, true
+}
+
+// Cached image tokens are a subset of both the image input and cache read
+// totals. Only an explicit breakdown identifies which cached tokens are images.
+func applyOpenAIImageCacheDetails(value gjson.Result, usage *OpenAIUsage) {
+	for _, path := range []string{"input_tokens_details", "prompt_tokens_details"} {
+		cached := value.Get(path + ".cached_tokens_details")
+		if !cached.IsObject() {
+			continue
+		}
+		image, _ := boundedJSONNonNegativeInt(cached.Get("image_tokens"))
+		if !value.Get("input_tokens_details.cached_tokens").Exists() &&
+			!value.Get("prompt_tokens_details.cached_tokens").Exists() &&
+			!value.Get("cache_read_input_tokens").Exists() && !value.Get("cache_read_tokens").Exists() &&
+			!value.Get("cached_tokens").Exists() && !value.Get("prompt_cache_hit_tokens").Exists() {
+			// Some image responses report only the two cache subcounts.
+			text, _ := boundedJSONNonNegativeInt(cached.Get("text_tokens"))
+			total := max(usage.InputTokens, 0)
+			usage.CacheReadInputTokens = min(image, total)
+			usage.CacheReadInputTokens += min(text, total-usage.CacheReadInputTokens)
+		}
+		usage.ImageCacheReadTokens = min(image, max(usage.ImageInputTokens, 0), max(usage.CacheReadInputTokens, 0))
+		return
+	}
 }
 
 func openAICacheReadTokensFromUsage(value gjson.Result) int {

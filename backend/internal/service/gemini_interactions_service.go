@@ -207,6 +207,12 @@ func (s *GeminiMessagesCompatService) ForwardInteractions(
 		}
 		requestIDHeader = idHeader
 
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		upstreamCtx, releaseUpstreamCtx := detachStreamUpstreamContext(upstreamReq.Context(), stream)
+		upstreamReq = upstreamReq.WithContext(upstreamCtx)
+		releaseUpstreamCtx()
 		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 		if err != nil {
 			return nil, "", s.handleUpstreamTransportError(ctx, c, account, err)
@@ -471,6 +477,7 @@ func (s *GeminiMessagesCompatService) handleInteractionsStreamingResponse(
 	}
 
 	reader := newBoundedSSELineReader(resp.Body, s.cfg)
+	var counters geminiUsageCounters
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
 	clientDisconnect := false
@@ -480,6 +487,17 @@ func (s *GeminiMessagesCompatService) handleInteractionsStreamingResponse(
 	var bestSignal geminiResponseSignal
 	var lastInteractionBody []byte
 	tracker := newInteractionStreamImageTracker()
+	// Token usage describes work already performed upstream. Per-image billing
+	// instead requires the entire SSE event, including its blank separator.
+	pendingEvent, lineTerminated := false, false
+	pendingImages := 0
+	deliveredFinish := false
+	commitEvent := func() {
+		recordObservedGeminiImageCount(c, pendingImages)
+		deliveredFinish = finished
+		pendingEvent = false
+		pendingImages = 0
+	}
 
 	for {
 		line, err := reader.ReadLineString()
@@ -490,13 +508,12 @@ func (s *GeminiMessagesCompatService) handleInteractionsStreamingResponse(
 				if payload != "" && payload != "[DONE]" {
 					sawDataEvent = true
 					rawBytes := []byte(payload)
-					if u := extractGeminiInteractionUsage(rawBytes); u != nil {
+					if u := counters.observeInteraction(rawBytes); u != nil {
 						usage = u
 					}
 					observeInteractionMetadata(c, rawBytes)
-					if count := tracker.Observe(rawBytes); count > 0 {
-						recordObservedGeminiImageCount(c, count)
-					}
+					pendingEvent = true
+					pendingImages = max(pendingImages, tracker.Observe(rawBytes))
 					if sig, ok := detectGeminiInteractionFailureSignal(rawBytes); ok {
 						failed = true
 						finished = true
@@ -536,11 +553,34 @@ func (s *GeminiMessagesCompatService) handleInteractionsStreamingResponse(
 					}
 				}
 			}
-			_, _ = io.WriteString(c.Writer, line)
+			if !s.writeGeminiSSELineOrDrain(c, line, resp.Body, reader, counters.observeInteraction, usage) {
+				clientDisconnect = true
+				break
+			}
+			lineTerminated = strings.HasSuffix(line, "\n")
+			if pendingEvent && trimmed == "" {
+				commitEvent()
+			}
 			flusher.Flush()
 		}
 
 		if errors.Is(err, io.EOF) {
+			if pendingEvent {
+				if c.Request != nil && c.Request.Context().Err() != nil {
+					clientDisconnect = true
+					break
+				}
+				separator := "\n"
+				if !lineTerminated {
+					separator = "\n\n"
+				}
+				if n, writeErr := io.WriteString(c.Writer, separator); writeErr != nil || n != len(separator) {
+					clientDisconnect = true
+					break
+				}
+				commitEvent()
+				flusher.Flush()
+			}
 			break
 		}
 		if err != nil {
@@ -553,6 +593,10 @@ func (s *GeminiMessagesCompatService) handleInteractionsStreamingResponse(
 		}
 	}
 
+	if clientDisconnect && !deliveredFinish {
+		finished = false
+		lastInteractionBody = nil
+	}
 	if !clientDisconnect {
 		if bestSignal.Kind != geminiSignalNone {
 			s.markGeminiResponseSignal(c, account, bestSignal, true, upstreamRequestID)
@@ -624,6 +668,13 @@ func observeInteractionMetadata(c *gin.Context, payload []byte) {
 // (supporting usage / usage_metadata / usageMetadata in both snake_case and camelCase,
 // and falling back to generateContent usageMetadata).
 func extractGeminiInteractionUsage(data []byte) *ClaudeUsage {
+	var counters geminiUsageCounters
+	return counters.observeInteraction(data)
+}
+
+// Interactions and generateContent both publish cumulative counters, sometimes
+// split over several SSE events. Only replace fields actually sent this time.
+func (c *geminiUsageCounters) observeInteraction(data []byte) *ClaudeUsage {
 	if len(data) == 0 || !gjson.ValidBytes(data) {
 		return nil
 	}
@@ -634,6 +685,7 @@ func extractGeminiInteractionUsage(data []byte) *ClaudeUsage {
 		"interaction.usageMetadata",
 		"usage",
 		"usage_metadata",
+		"usageMetadata",
 	} {
 		candidate := gjson.GetBytes(data, path)
 		if candidate.IsObject() {
@@ -642,7 +694,7 @@ func extractGeminiInteractionUsage(data []byte) *ClaudeUsage {
 		}
 	}
 	if !usage.IsObject() {
-		return extractGeminiUsage(data)
+		return nil
 	}
 
 	firstField := func(obj gjson.Result, keys ...string) gjson.Result {
@@ -679,16 +731,12 @@ func extractGeminiInteractionUsage(data []byte) *ClaudeUsage {
 
 	if !input.Exists() && !cached.Exists() && !output.Exists() &&
 		!thought.Exists() && !imageTokens.Exists() {
-		return extractGeminiUsage(data)
+		if u := c.observeMetadata(usage); u != nil {
+			return u
+		}
+		return c.observe(data)
 	}
-
-	cacheReadTokens := int(cached.Int())
-	return &ClaudeUsage{
-		InputTokens:          max(int(input.Int())-cacheReadTokens, 0),
-		OutputTokens:         int(output.Int() + thought.Int()),
-		CacheReadInputTokens: cacheReadTokens,
-		ImageOutputTokens:    int(imageTokens.Int()),
-	}
+	return c.update(input, output, cached, thought, imageTokens, true)
 }
 
 func isGeminiInteractionEmptyResponseBody(body []byte) bool {

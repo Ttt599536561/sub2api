@@ -1300,6 +1300,14 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		}
 		requestIDHeader = idHeader
 
+		if stream {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			upstreamCtx, releaseUpstreamCtx := detachStreamUpstreamContext(upstreamReq.Context(), true)
+			upstreamReq = upstreamReq.WithContext(upstreamCtx)
+			releaseUpstreamCtx()
+		}
 		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 		if err != nil {
 			transportErr := s.handleUpstreamTransportError(ctx, c, account, err)
@@ -1613,10 +1621,13 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	// 图片生成计费
 	imageInputSize := s.extractImageInputSize(body)
 	imageSize := normalizeOpenAIImageSizeTier(imageInputSize)
-	imageCount := resolveGeminiImageCount(c, originalModel, mappedModel)
-	// 客户端在收到结束分片前断开时只计已送达的图片。
-	if clientDisconnect && !streamFinished {
-		imageCount = observedGeminiImageOutputs(c)
+	imageCount := 0
+	if action != "countTokens" {
+		imageCount = resolveGeminiImageCount(c, originalModel, mappedModel)
+		// 客户端在收到结束分片前断开时只计已送达的图片。
+		if clientDisconnect && !streamFinished {
+			imageCount = observedGeminiImageOutputs(c)
+		}
 	}
 
 	responseModel := observedUpstreamResponseModel(c)
@@ -3118,6 +3129,19 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 	pendingFinished := false
 	pendingNativeEvent := false
 	pendingNativeLineTerminated := false
+	observeUsageTail := func(raw []byte) *ClaudeUsage {
+		if isOAuth {
+			raw, _ = unwrapGeminiResponse(raw)
+		}
+		if observeGrounding != nil {
+			observeGrounding(raw)
+		}
+		observer.ObserveGemini(raw)
+		return counters.observe(raw)
+	}
+	writeLine := func(line string) bool {
+		return s.writeGeminiSSELineOrDrain(c, line, resp.Body, reader, observeUsageTail, usage)
+	}
 	commitPendingNativeEvent := func() {
 		if counter := geminiImageOutputCounterFromContext(c); counter != nil {
 			counter.count = max(counter.count, pendingImageCount)
@@ -3138,7 +3162,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 				// Keepalive / done markers
 				if payload == "" || payload == "[DONE]" {
-					if _, writeErr := io.WriteString(c.Writer, line); writeErr != nil {
+					if !writeLine(line) {
 						clientDisconnect = true
 						break
 					}
@@ -3179,15 +3203,10 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 						firstTokenMs = &ms
 					}
 
-					var writeErr error
 					if isOAuth {
-						// SSE format requires double newline (\n\n) to separate events
-						_, writeErr = fmt.Fprintf(c.Writer, "data: %s\n\n", rawToWrite)
-					} else {
-						// Pass-through for AI Studio responses.
-						_, writeErr = io.WriteString(c.Writer, line)
+						line = "data: " + rawToWrite + "\n\n"
 					}
-					if writeErr != nil {
+					if !writeLine(line) {
 						clientDisconnect = true
 						break
 					}
@@ -3210,7 +3229,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 				if !sawDataEvent {
 					fallback.AddLine(trimmed)
 				}
-				if _, writeErr := io.WriteString(c.Writer, line); writeErr != nil {
+				if !writeLine(line) {
 					clientDisconnect = true
 					break
 				}
@@ -3434,6 +3453,10 @@ func (c *geminiUsageCounters) observe(data []byte) *ClaudeUsage {
 	if !usage.IsObject() {
 		return nil
 	}
+	return c.observeMetadata(usage)
+}
+
+func (c *geminiUsageCounters) observeMetadata(usage gjson.Result) *ClaudeUsage {
 	// Preserve image details independently from the billable token counters.
 	// Optional metadata can arrive before, or after, the numeric usage fields.
 	metadata := &c.metadata
@@ -3456,6 +3479,10 @@ func (c *geminiUsageCounters) observe(data []byte) *ClaudeUsage {
 		})
 	}
 
+	return c.update(prompt, cand, cached, thoughts, imageTokens, validSnapshot)
+}
+
+func (c *geminiUsageCounters) update(prompt, cand, cached, thoughts, imageTokens gjson.Result, validSnapshot bool) *ClaudeUsage {
 	// A frame without usage counters must not replace usage already seen in the stream.
 	// Explicit zeroes are valid counters.
 	if prompt.Type == gjson.Null && cand.Type == gjson.Null && cached.Type == gjson.Null &&
@@ -3488,7 +3515,7 @@ func (c *geminiUsageCounters) observe(data []byte) *ClaudeUsage {
 		CacheReadInputTokens: c.cached,
 		ImageOutputTokens:    c.images,
 	}
-	if validSnapshot && metadata.PromptTokensDetails != nil {
+	if metadata := &c.metadata; validSnapshot && metadata.PromptTokensDetails != nil {
 		metadata.PromptTokenCount, metadata.CachedContentTokenCount = c.prompt, c.cached
 		// An entirely cached image, or missing cache modality details, still leaves
 		// valid text, cache and output totals from earlier frames.

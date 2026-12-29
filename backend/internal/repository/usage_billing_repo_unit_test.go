@@ -14,6 +14,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -521,4 +522,47 @@ func TestUsageBillingLostCommitAck(t *testing.T) {
 			require.ErrorIs(t, err, service.ErrUsageBillingCommitUnknown)
 		})
 	}
+}
+
+func TestUsageBillingBatchImageLostCommitAck(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := t.Context()
+	repo := NewUsageBillingRepository(nil, db)
+	cache, _ := newMiniRedisCache(t)
+	billing := service.NewBillingCacheService(cache, nil, nil, nil, nil, nil, &config.Config{}, nil)
+	t.Cleanup(billing.Stop)
+	lanes := service.NewUsageBillingLaneCombiner(repo)
+	t.Cleanup(lanes.Stop)
+	charges := service.ProvideUsageBillingRepository(lanes, billing)
+	const batch = "lost-ack"
+	cmd := &service.BatchImageBalanceHoldCommand{UserID: 1, APIKeyID: 7, BatchID: batch, HoldAmount: 30, RequestID: service.BatchImageHoldRequestID(batch)}
+	cmd.Normalize()
+	require.NoError(t, cache.SetUserBalance(ctx, cmd.UserID, 100))
+	expectClaim := func() {
+		mock.ExpectBegin()
+		mock.ExpectExec("SELECT pg_advisory_xact_lock").WithArgs(cmd.RequestID).WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+	expectClaim()
+	mock.ExpectQuery("INSERT INTO usage_billing_dedup").WithArgs(cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+	mock.ExpectQuery("FROM usage_billing_dedup_archive").WillReturnRows(sqlmock.NewRows([]string{"request_fingerprint"}))
+	mock.ExpectQuery("SELECT 1.*FROM usage_billing_dedup").WithArgs(service.BatchImageReleaseRequestID(batch), cmd.APIKeyID).WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery("SELECT 1.*FROM usage_billing_dedup_archive").WithArgs(service.BatchImageReleaseRequestID(batch), cmd.APIKeyID).WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(reserveBatchImageHoldSQL).WithArgs(30., cmd.UserID).WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow(70., 30.))
+	mock.ExpectCommit().WillReturnError(io.EOF)
+
+	// The first commit happened. The single retry must use the same key and
+	// fingerprint, observe the duplicate, and never issue another user update.
+	expectClaim()
+	mock.ExpectQuery("INSERT INTO usage_billing_dedup").WithArgs(cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint).WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery("SELECT request_fingerprint FROM usage_billing_dedup").WithArgs(cmd.RequestID, cmd.APIKeyID).WillReturnRows(sqlmock.NewRows([]string{"request_fingerprint"}).AddRow(cmd.RequestFingerprint))
+	mock.ExpectRollback()
+	result, err := charges.ReserveBatchImageBalance(ctx, cmd)
+	require.NoError(t, err)
+	require.False(t, result.Applied)
+	require.NoError(t, mock.ExpectationsWereMet())
+	generation, err := cache.UserBalanceGeneration(ctx, cmd.UserID)
+	require.NoError(t, err)
+	require.Positive(t, generation)
 }

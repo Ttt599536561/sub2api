@@ -1217,12 +1217,15 @@ func openAIImagesToolUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 		return OpenAIUsage{}, false
 	}
 	imageInputTokens, _ := boundedJSONNonNegativeInt(value.Get("input_tokens_details.image_tokens"))
-	return OpenAIUsage{
-		InputTokens:       inputTokens,
-		ImageInputTokens:  min(imageInputTokens, inputTokens),
-		OutputTokens:      outputTokens,
-		ImageOutputTokens: imageOutputTokens,
-	}, true
+	usage := OpenAIUsage{
+		InputTokens:          inputTokens,
+		ImageInputTokens:     min(imageInputTokens, inputTokens),
+		OutputTokens:         outputTokens,
+		ImageOutputTokens:    imageOutputTokens,
+		CacheReadInputTokens: min(inputTokens, openAICacheReadTokensFromUsage(value)),
+	}
+	applyOpenAIImageCacheDetails(value, &usage)
+	return usage, true
 }
 
 // boundedJSONNonNegativeInt parses integral JSON exponent notation without

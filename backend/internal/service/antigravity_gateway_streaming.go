@@ -303,7 +303,9 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 					firstTokenMs = &ms
 				}
 
-				cw.Fprintf("data: %s\n\n", payload)
+				if cw.Fprintf("data: %s\n\n", payload) {
+					observeGeminiImageOutputs(c, []byte(payload))
+				}
 				continue
 			}
 

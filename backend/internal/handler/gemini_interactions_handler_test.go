@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,6 +42,44 @@ func (u *interactionsHandlerUpstream) calledAccounts() []int64 {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return append([]int64(nil), u.accountIDs...)
+}
+
+func TestGeminiNativeCountTokensDoesNotBillImage(t *testing.T) {
+	env := newCachedBillingEnv(t, 500, 901)
+	upstream := &interactionsHandlerUpstream{respBody: `{"totalTokens":12}`}
+	env.h.geminiCompatService = service.NewGeminiMessagesCompatService(
+		&cachedBillingAccountRepo{accounts: env.accounts},
+		nil, nil, nil, nil, nil, upstream, nil, &config.Config{},
+	)
+	const modelAction = "/gemini-nano-banana-3:countTokens"
+	rec := env.serve(http.MethodPost, "/v1beta/models"+modelAction,
+		`{"contents":[{"parts":[{"text":"hello"}]}],"generationConfig":{"imageConfig":{"imageSize":"8K"}}}`,
+		gin.Params{{Key: "modelAction", Value: modelAction}}, env.h.GeminiV1BetaModels)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.JSONEq(t, upstream.respBody, rec.Body.String())
+	require.Equal(t, []int64{901}, upstream.calledAccounts())
+	require.Empty(t, env.usage.totals(), "countTokens is a preflight, no image was generated")
+}
+
+func TestGeminiInteractionsRechecksSubscriptionAfterAccountAcquisition(t *testing.T) {
+	env := newCachedBillingEnv(t, 500, 901)
+	env.group.SubscriptionType = service.SubscriptionTypeSubscription
+	sub := &service.UserSubscription{ID: 1, UserID: env.apiKey.UserID, GroupID: env.group.ID}
+	admission := &gatewaySubscriptionAdmissionSequence{sub: sub, group: env.group, rejectAt: 2, err: service.ErrDailyLimitExceeded}
+	env.h.billingCacheService.SetSubscriptionService(admission)
+	upstream := &interactionsHandlerUpstream{respBody: `{"id":"fake","usage":{"total_input_tokens":50}}`}
+	env.h.geminiCompatService = service.NewGeminiMessagesCompatService(
+		&cachedBillingAccountRepo{accounts: env.accounts},
+		nil, nil, nil, nil, nil, upstream, nil, &config.Config{},
+	)
+	rec := env.serve(http.MethodPost, "/v1beta/interactions", `{"model":"gemini-2.5-pro","input":"hello"}`, nil, func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeySubscription), sub)
+		env.h.GeminiV1BetaInteractions(c)
+	})
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	require.Equal(t, 2, admission.checks)
+	require.Empty(t, upstream.calledAccounts())
+	require.Empty(t, env.usage.totals())
 }
 
 func TestGeminiV1BetaInteractions_SkipsCodeAssistOAuthAndBills8K(t *testing.T) {

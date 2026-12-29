@@ -282,7 +282,7 @@ func TestPostMergePendingRefundAuditAndIntentAreAtomic(t *testing.T) {
 	ctx := context.Background()
 	client, order := refundWelfareFixture(t, OrderStatusRefunding, payment.OrderTypeBalance)
 	_, err := client.ExecContext(ctx, `CREATE TRIGGER reject_postmerge_pending BEFORE INSERT ON payment_audit_logs
- WHEN NEW.action='REFUND_PENDING' BEGIN SELECT RAISE(ABORT, 'pending intent unavailable'); END`)
+ WHEN NEW.action='REFUND_PENDING' OR NEW.action GLOB 'REFUND_PENDING#*' BEGIN SELECT RAISE(ABORT, 'pending intent unavailable'); END`)
 	require.NoError(t, err)
 	svc := &PaymentService{entClient: client}
 	result, err := svc.finishRefund(ctx, &RefundPlan{OrderID: order.ID, Order: order, RefundAmount: 25,

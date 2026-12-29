@@ -267,3 +267,10 @@ func TestWebSearch_RejectsWhenInflightExceedsBalance(t *testing.T) {
 	require.Contains(t, w.Body.String(), "balance")
 	require.Equal(t, 1, cache.count(), "rejected request must not leave a reservation behind")
 }
+
+func TestInflightReadClientTier(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.4","max_tokens":100,"service_tier":"priority"}`)
+	require.Equal(t, "priority", tokenInflightEstimate("gpt-5.4", body).ServiceTier)
+	require.Equal(t, "priority", responsesInflightEstimate("gpt-5.4", body).ServiceTier)
+	require.Equal(t, "priority", videoReadInflightEstimate("gpt-5.4", body).ServiceTier)
+}

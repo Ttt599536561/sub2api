@@ -973,6 +973,33 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 // After a content filter, ignore further content but retain partial usage
 // snapshots for billing. Closing the upstream body unblocks a silent reader.
 func drainGeminiFilteredUsage(body io.ReadCloser, reader *boundedSSELineReader, deadline time.Time, isOAuth bool, counters *geminiUsageCounters, usage *ClaudeUsage) {
+	observe := counters.observe
+	if isOAuth {
+		observe = counters.observeEnvelope
+	}
+	drainGeminiUsage(body, reader, deadline, observe, usage)
+}
+
+// A broken response writer can fail before request cancellation reaches the
+// transport. In either case stop downstream writes, then collect only usage
+// from the existing buffered reader, without accepting additional images.
+func (s *GeminiMessagesCompatService) writeGeminiSSELineOrDrain(c *gin.Context, line string, body io.ReadCloser, reader *boundedSSELineReader, observe func([]byte) *ClaudeUsage, usage *ClaudeUsage) bool {
+	if c.Request == nil || c.Request.Context().Err() == nil {
+		if n, err := io.WriteString(c.Writer, line); err == nil && n == len(line) {
+			return true
+		}
+	}
+	timeout := pkghttputil.DefaultUpstreamDrainTimeout
+	if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 {
+		timeout = time.Duration(s.cfg.Gateway.StreamDataIntervalTimeout) * time.Second
+	}
+	drainGeminiUsage(body, reader, time.Now().Add(timeout), observe, usage)
+	return false
+}
+
+// Read only metering data after downstream output has stopped. A fixed deadline
+// bounds even streams that keep sending heartbeat events.
+func drainGeminiUsage(body io.ReadCloser, reader *boundedSSELineReader, deadline time.Time, observe func([]byte) *ClaudeUsage, usage *ClaudeUsage) {
 	closed := make(chan struct{})
 	timer := time.AfterFunc(time.Until(deadline), func() {
 		_ = body.Close()
@@ -985,16 +1012,12 @@ func drainGeminiFilteredUsage(body io.ReadCloser, reader *boundedSSELineReader, 
 	}()
 	for time.Now().Before(deadline) {
 		line, err := reader.ReadLineString()
-		if data, ok := strings.CutPrefix(line, "data:"); ok {
+		if data, ok := strings.CutPrefix(line, "data:"); ok && (err == nil || errors.Is(err, io.EOF)) {
 			data = strings.TrimSpace(data)
 			if data == "[DONE]" {
 				return
 			}
-			raw := []byte(data)
-			if isOAuth {
-				raw, _ = unwrapGeminiResponse(raw)
-			}
-			if next := counters.observe(raw); next != nil {
+			if next := observe([]byte(data)); next != nil {
 				*usage = *next
 			}
 		}

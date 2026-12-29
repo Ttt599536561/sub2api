@@ -193,7 +193,7 @@ func (p *successRefundProviderTestDouble) Refund(context.Context, payment.Refund
 func countRefundAuditsForTest(t *testing.T, ctx context.Context, client *dbent.Client, orderID int64, action string) int {
 	t.Helper()
 	n, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(orderID, 10)), paymentauditlog.ActionEQ(action)).
+		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(orderID, 10)), refundAuditActions(action)).
 		Count(ctx)
 	require.NoError(t, err)
 	return n
@@ -327,4 +327,123 @@ func createCompletedRefundableOrderForTest(t *testing.T, ctx context.Context, cl
 		Save(ctx)
 	require.NoError(t, err)
 	return order
+}
+
+func TestRefundRetryKeepsRecoverableDeductionsWithPaymentAuditUniqueIndex(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
+	order := createCompletedRefundableOrderForTest(t, ctx, client, "refund-retry")
+	wallet := &refundHoldWallet{balance: 100}
+	provider := &pendingRefundProviderTestDouble{queryStatus: payment.ProviderStatusFailed}
+	defer replacePaymentProviderFactoryForTest(t, provider)()
+	svc := &PaymentService{entClient: client, loadBalancer: &captureLoadBalancer{}, userRepo: wallet.repo(order.UserID)}
+	var firstPending *dbent.PaymentAuditLog
+	for attempt, amount := range []float64{60, 40, 30} {
+		plan, early, err := svc.PrepareRefund(ctx, order.ID, amount, "retry", false, true)
+		require.NoError(t, err)
+		require.Nil(t, early)
+		_, err = svc.ExecuteRefund(ctx, plan)
+		current, readErr := client.PaymentOrder.Get(ctx, order.ID)
+		require.NoError(t, readErr)
+		require.NoError(t, err, "attempt %d left order in %s with %.2f held", attempt+1, current.Status, 100-wallet.balance)
+		require.Equal(t, OrderStatusRefundPending, current.Status)
+		require.Equal(t, 100-amount, wallet.balance)
+		detail, err := svc.latestRefundPendingDetail(ctx, order.ID)
+		require.NoError(t, err)
+		require.Equal(t, amount, detail.BalanceDeducted)
+		pending, err := client.PaymentAuditLog.Query().Where(paymentauditlog.ActionEQ("REFUND_PENDING")).Only(ctx)
+		require.NoError(t, err)
+		if firstPending == nil {
+			firstPending = pending
+		}
+		require.Equal(t, firstPending.ID, pending.ID)
+		require.Equal(t, firstPending.Detail, pending.Detail)
+
+		if attempt == 2 {
+			provider.queryStatus = payment.ProviderStatusSuccess
+		}
+		result, err := svc.QueryAndFinalizeRefund(ctx, order.ID)
+		require.NoError(t, err)
+		require.Equal(t, attempt == 2, result.Success)
+		if attempt < 2 {
+			require.Equal(t, 100.0, wallet.balance)
+		}
+	}
+	// A replay after settlement must not initiate another gateway operation
+	// or duplicate the success marker, even after multiple failed attempts.
+	again, err := svc.QueryAndFinalizeRefund(ctx, order.ID)
+	require.NoError(t, err)
+	require.True(t, again.Success)
+	require.Equal(t, 3, countRefundAuditsForTest(t, ctx, client, order.ID, "REFUND_PENDING"))
+	require.Equal(t, 2, countRefundAuditsForTest(t, ctx, client, order.ID, "REFUND_ROLLBACK_SUCCEEDED"))
+	require.Equal(t, 1, countRefundAuditsForTest(t, ctx, client, order.ID, "REFUND_SUCCESS"))
+	require.Equal(t, 70.0, wallet.balance)
+	require.Equal(t, 3, provider.refundCalls)
+	require.Equal(t, 3, wallet.deductCalls)
+	require.Equal(t, 2, wallet.restoreCalls)
+}
+
+type stalePendingReplayProvider struct {
+	pendingRefundProviderTestDouble
+	beforeSecondRefund func()
+}
+
+func (p *stalePendingReplayProvider) Refund(ctx context.Context, req payment.RefundRequest) (*payment.RefundResponse, error) {
+	if p.refundCalls == 1 {
+		p.beforeSecondRefund()
+	}
+	return p.pendingRefundProviderTestDouble.Refund(ctx, req)
+}
+
+func TestRefundPendingLostCommitReplyCannotOverwriteNextClaim(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
+	order := createCompletedRefundableOrderForTest(t, ctx, client, "stale-audit-retry")
+	wallet := &refundHoldWallet{balance: 100}
+	provider := &stalePendingReplayProvider{}
+	provider.queryStatus = payment.ProviderStatusFailed
+	defer replacePaymentProviderFactoryForTest(t, provider)()
+	svc := &PaymentService{entClient: client, loadBalancer: &captureLoadBalancer{}, userRepo: wallet.repo(order.UserID)}
+
+	// A committed its pending snapshot, but the first caller lost the commit reply.
+	first, early, err := svc.PrepareRefund(ctx, order.ID, 60, "A", false, true)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	_, err = svc.ExecuteRefund(ctx, first)
+	require.NoError(t, err)
+	prior, err := svc.latestRefundPendingDetail(ctx, order.ID)
+	require.NoError(t, err)
+	_, err = svc.QueryAndFinalizeRefund(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, 100.0, wallet.balance)
+
+	// B has claimed REFUNDING and deducted its own amount when A retries the local write.
+	var staleErr error
+	provider.beforeSecondRefund = func() {
+		require.Equal(t, 60.0, wallet.balance)
+		_, staleErr = svc.saveRefundPending(ctx, first, prior)
+		if staleErr == nil {
+			_, err = svc.QueryAndFinalizeRefund(ctx, order.ID)
+			require.NoError(t, err)
+		}
+	}
+	second, early, err := svc.PrepareRefund(ctx, order.ID, 40, "B", false, true)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	_, err = svc.ExecuteRefund(ctx, second)
+	require.Error(t, staleErr, "old pending audit replaced B; balance after a repeated return of A: %.2f", wallet.balance)
+	require.NoError(t, err)
+	require.Equal(t, 60.0, wallet.balance)
+	detail, err := svc.latestRefundPendingDetail(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, 40.0, detail.BalanceDeducted)
+	provider.queryStatus = payment.ProviderStatusSuccess
+	result, err := svc.QueryAndFinalizeRefund(ctx, order.ID)
+	require.NoError(t, err)
+	require.True(t, result.Success)
+	require.Equal(t, 60.0, wallet.balance)
+	require.Equal(t, 1, wallet.restoreCalls)
+	require.Equal(t, 2, provider.refundCalls)
 }

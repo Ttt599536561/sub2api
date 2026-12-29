@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	"github.com/Wei-Shaw/sub2api/ent/paymentproviderinstance"
+	"github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	"github.com/Wei-Shaw/sub2api/ent/usersubscription"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
@@ -264,6 +265,9 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 		return nil, nil, infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDED", "refund amount exceeds recharge")
 	}
 	ga := calculateGatewayRefundAmount(o.Amount, o.PayAmount, amt, orderCurrency)
+	if !isValidProviderAmount(ga) {
+		return nil, nil, infraerrors.BadRequest("INVALID_AMOUNT", "refund rounds to zero in the payment currency")
+	}
 	rr := strings.TrimSpace(reason)
 	if rr == "" && o.RefundRequestReason != nil {
 		rr = *o.RefundRequestReason
@@ -359,20 +363,27 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 	} else if p.deductionHeld {
 		return nil, infraerrors.Conflict("CONFLICT", "held refund deduction changed; prepare the refund again")
 	}
+	// A later refund attempt can also be REFUNDING. Bind every local result
+	// and recovery write to this claim, using PostgreSQL timestamp precision.
+	claimVersion := time.Now().UTC().Truncate(time.Microsecond)
+	if !claimVersion.After(current.UpdatedAt) {
+		claimVersion = current.UpdatedAt.UTC().Truncate(time.Microsecond).Add(time.Microsecond)
+	}
 	c, err := s.entClient.PaymentOrder.Update().Where(
 		paymentorder.IDEQ(p.OrderID),
 		paymentorder.StatusIn(OrderStatusCompleted, OrderStatusRefundRequested, OrderStatusRefundFailed),
 		paymentorder.StatusEQ(current.Status),
 		paymentorder.UpdatedAtEQ(current.UpdatedAt),
-	).SetStatus(OrderStatusRefunding).Save(ctx)
+	).SetStatus(OrderStatusRefunding).SetUpdatedAt(claimVersion).Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("lock: %w", err)
 	}
 	if c == 0 {
 		return nil, infraerrors.Conflict("CONFLICT", "order status changed")
 	}
-	// Restore the state actually claimed, including a user refund request
-	// accepted after this plan was prepared.
+	// Keep the pre-claim status for compensation and the newly claimed
+	// version for compare-and-swap, including retries after a lost commit reply.
+	current.UpdatedAt = claimVersion
 	p.Order = current
 	if !p.deductionHeld && p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0 {
 		// Preparation only observed a snapshot. A concurrent spend must not
@@ -629,7 +640,10 @@ func (s *PaymentService) finalizePendingRefundSuccess(ctx context.Context, p *Re
 
 	claimed, err := tx.PaymentOrder.Update().
 		Where(paymentorder.IDEQ(p.OrderID), paymentorder.StatusEQ(OrderStatusRefundPending), paymentorder.UpdatedAtEQ(p.Order.UpdatedAt)).
+		// This intermediate lock and markRefundOkTx share one transaction.
+		// Keep the pending version until the terminal write or rollback.
 		SetStatus(OrderStatusRefunding).
+		SetUpdatedAt(p.Order.UpdatedAt).
 		Save(txCtx)
 	if err != nil {
 		return nil, fmt.Errorf("claim pending refund: %w", err)
@@ -772,10 +786,9 @@ func (s *PaymentService) finalizeRefundFailedTx(ctx context.Context, p *RefundPl
 	}()
 	txCtx := dbent.NewTxContext(ctx, tx)
 
-	update := tx.PaymentOrder.Update().Where(paymentorder.IDEQ(p.OrderID), paymentorder.StatusEQ(sourceStatus))
-	if sourceStatus == OrderStatusRefundPending {
-		update.Where(paymentorder.UpdatedAtEQ(p.Order.UpdatedAt))
-	}
+	update := tx.PaymentOrder.Update().Where(
+		paymentorder.IDEQ(p.OrderID), paymentorder.StatusEQ(sourceStatus), paymentorder.UpdatedAtEQ(p.Order.UpdatedAt),
+	)
 	if sourceStatus == OrderStatusRefunding && rollbackErr == nil {
 		status := OrderStatusCompleted
 		if p.Order.Status == OrderStatusRefundRequested {
@@ -843,15 +856,42 @@ func createPaymentAuditLogTx(ctx context.Context, client *dbent.Client, oid int6
 	if err != nil {
 		return fmt.Errorf("marshal %s audit: %w", action, err)
 	}
-	if _, err := client.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(oid, 10)).
+	return appendRefundAttemptAuditTx(ctx, client, oid, action, "admin", raw)
+}
+
+// Migration 131 makes (order_id, action) unique. Refund attempts can repeat.
+// Keep the first action and all prior records intact; later attempts link to
+// the previous audit ID. Order status CAS serializes writes in this transaction.
+// REFUND_SUCCESS and other one-time actions never go through this helper.
+func appendRefundAttemptAuditTx(ctx context.Context, client *dbent.Client, oid int64, action, operator string, raw []byte) error {
+	orderID := strconv.FormatInt(oid, 10)
+	previous, err := client.PaymentAuditLog.Query().
+		Where(paymentauditlog.OrderIDEQ(orderID), refundAuditActions(action)).
+		Order(paymentauditlog.ByID(sql.OrderDesc())).FirstID(ctx)
+	if err == nil {
+		action += "#" + strconv.FormatInt(previous, 10)
+	} else if !dbent.IsNotFound(err) {
+		return fmt.Errorf("read prior %s audit: %w", action, err)
+	}
+	if err := client.PaymentAuditLog.Create().
+		SetOrderID(orderID).
 		SetAction(action).
 		SetDetail(string(raw)).
-		SetOperator("admin").
-		Save(ctx); err != nil {
+		SetOperator(operator).
+		Exec(ctx); err != nil {
 		return fmt.Errorf("write %s audit: %w", action, err)
 	}
 	return nil
+}
+
+func refundAuditActions(actions ...string) predicate.PaymentAuditLog {
+	match := []predicate.PaymentAuditLog{paymentauditlog.ActionIn(actions...)}
+	for _, action := range actions {
+		if action != "REFUND_SUCCESS" {
+			match = append(match, paymentauditlog.ActionHasPrefix(action+"#"))
+		}
+	}
+	return paymentauditlog.Or(match...)
 }
 
 // The version identifies only the revocation performed by this refund. It
@@ -936,7 +976,7 @@ func refundPlanShouldDeduct(p *RefundPlan) bool {
 func (s *PaymentService) heldRefundRetryPlan(ctx context.Context, o *dbent.PaymentOrder) (*RefundPlan, error) {
 	entry, err := s.entClient.PaymentAuditLog.Query().Where(
 		paymentauditlog.OrderIDEQ(strconv.FormatInt(o.ID, 10)),
-		paymentauditlog.ActionIn("REFUND_ROLLBACK_FAILED", "REFUND_ROLLBACK_SUCCEEDED", "REFUND_SUCCESS"),
+		refundAuditActions("REFUND_ROLLBACK_FAILED", "REFUND_ROLLBACK_SUCCEEDED", "REFUND_SUCCESS"),
 	).Order(paymentauditlog.ByID(sql.OrderDesc())).First(ctx)
 	if dbent.IsNotFound(err) {
 		return nil, nil
@@ -944,7 +984,7 @@ func (s *PaymentService) heldRefundRetryPlan(ctx context.Context, o *dbent.Payme
 	if err != nil {
 		return nil, fmt.Errorf("load held refund deduction: %w", err)
 	}
-	if entry.Action != "REFUND_ROLLBACK_FAILED" {
+	if action, _, _ := strings.Cut(entry.Action, "#"); action != "REFUND_ROLLBACK_FAILED" {
 		return nil, nil
 	}
 	invalid := func() (*RefundPlan, error) {
@@ -960,13 +1000,16 @@ func (s *PaymentService) heldRefundRetryPlan(ctx context.Context, o *dbent.Payme
 		// can leave refund fields on the order that do not describe this hold.
 		pending, err := s.entClient.PaymentAuditLog.Query().Where(
 			paymentauditlog.OrderIDEQ(strconv.FormatInt(o.ID, 10)),
-			paymentauditlog.ActionIn("REFUND_PENDING", "REFUND_FAILED", "REFUND_GATEWAY_FAILED", "REFUND_SUCCESS", "REFUND_ROLLBACK_SUCCEEDED"),
+			refundAuditActions("REFUND_PENDING", "REFUND_FAILED", "REFUND_GATEWAY_FAILED", "REFUND_SUCCESS", "REFUND_ROLLBACK_SUCCEEDED"),
 			paymentauditlog.IDLT(entry.ID),
 		).Order(paymentauditlog.ByID(sql.OrderDesc())).First(ctx)
 		if err != nil && !dbent.IsNotFound(err) {
 			return nil, fmt.Errorf("load legacy held refund deduction: %w", err)
 		}
-		if pending == nil || pending.Action != "REFUND_PENDING" {
+		if pending == nil {
+			return invalid()
+		}
+		if action, _, _ := strings.Cut(pending.Action, "#"); action != "REFUND_PENDING" {
 			return invalid()
 		}
 		var original refundPendingAuditDetail
@@ -1054,7 +1097,7 @@ type refundRollbackAuditDetail struct {
 
 func (s *PaymentService) latestRefundPendingDetail(ctx context.Context, oid int64) (refundPendingAuditDetail, error) {
 	logEntry, err := s.entClient.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(oid, 10)), paymentauditlog.ActionEQ("REFUND_PENDING")).
+		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(oid, 10)), refundAuditActions("REFUND_PENDING")).
 		Order(paymentauditlog.ByID(sql.OrderDesc())).
 		First(ctx)
 	if dbent.IsNotFound(err) {
@@ -1152,7 +1195,7 @@ func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Clien
 	}
 	now := time.Now()
 	updated, err := client.PaymentOrder.Update().
-		Where(paymentorder.IDEQ(p.OrderID), paymentorder.StatusEQ(OrderStatusRefunding)).
+		Where(paymentorder.IDEQ(p.OrderID), paymentorder.StatusEQ(OrderStatusRefunding), paymentorder.UpdatedAtEQ(p.Order.UpdatedAt)).
 		SetStatus(fs).SetRefundAmount(p.RefundAmount).SetRefundReason(p.Reason).SetRefundAt(now).SetForceRefund(p.Force).Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("mark refund: %w", err)
@@ -1229,7 +1272,7 @@ func (s *PaymentService) preserveConfirmedRefund(ctx context.Context, p *RefundP
 		deductionHeld = pendingDetail.DeductionHeld
 		deductBalance = pendingDetail.shouldDeduct()
 	} else {
-		update.Where(paymentorder.StatusEQ(OrderStatusRefunding))
+		update.Where(paymentorder.StatusEQ(OrderStatusRefunding), paymentorder.UpdatedAtEQ(p.Order.UpdatedAt))
 	}
 	updated, err := update.
 		SetStatus(OrderStatusRefundPending).
@@ -1269,9 +1312,7 @@ func (s *PaymentService) preserveConfirmedRefund(ctx context.Context, p *RefundP
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(p.OrderID, 10)).SetAction("REFUND_PENDING").
-		SetDetail(string(detail)).SetOperator("system").Save(txCtx); err != nil {
+	if err := appendRefundAttemptAuditTx(txCtx, tx.Client(), p.OrderID, "REFUND_PENDING", "system", detail); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1323,7 +1364,7 @@ func (s *PaymentService) saveRefundPending(ctx context.Context, p *RefundPlan, p
 	}()
 	txCtx := dbent.NewTxContext(ctx, tx)
 	updated, err := tx.PaymentOrder.Update().
-		Where(paymentorder.IDEQ(p.OrderID), paymentorder.StatusEQ(OrderStatusRefunding)).
+		Where(paymentorder.IDEQ(p.OrderID), paymentorder.StatusEQ(OrderStatusRefunding), paymentorder.UpdatedAtEQ(p.Order.UpdatedAt)).
 		SetStatus(OrderStatusRefundPending).
 		SetRefundAmount(p.RefundAmount).
 		SetRefundReason(p.Reason).
@@ -1338,12 +1379,7 @@ func (s *PaymentService) saveRefundPending(ctx context.Context, p *RefundPlan, p
 	if updated == 0 {
 		return nil, infraerrors.Conflict("CONFLICT", "order status changed while saving pending refund")
 	}
-	if _, err = tx.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(p.OrderID, 10)).
-		SetAction("REFUND_PENDING").
-		SetDetail(string(detail)).
-		SetOperator("admin").
-		Save(txCtx); err != nil {
+	if err := appendRefundAttemptAuditTx(txCtx, tx.Client(), p.OrderID, "REFUND_PENDING", "admin", detail); err != nil {
 		return nil, fmt.Errorf("write refund pending audit: %w", err)
 	}
 	if err = tx.Commit(); err != nil {
@@ -1539,7 +1575,7 @@ func (s *PaymentService) restoreStatus(ctx context.Context, p *RefundPlan) {
 	// from REFUND_FAILED. No gateway request was submitted on this path.
 	rs := p.Order.Status
 	updated, err := s.entClient.PaymentOrder.Update().Where(
-		paymentorder.IDEQ(p.OrderID), paymentorder.StatusEQ(OrderStatusRefunding),
+		paymentorder.IDEQ(p.OrderID), paymentorder.StatusEQ(OrderStatusRefunding), paymentorder.UpdatedAtEQ(p.Order.UpdatedAt),
 	).SetStatus(rs).Save(ctx)
 	if err != nil {
 		slog.Error("restore refund order status failed", "orderID", p.OrderID, "status", rs, "error", err)

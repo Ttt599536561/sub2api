@@ -154,22 +154,30 @@ func (r *usageBillingRepository) claimUsageBillingRequest(ctx context.Context, t
 	return true, nil
 }
 
+type batchImageBalanceAction uint8
+
+const (
+	batchImageReserve batchImageBalanceAction = iota
+	batchImageCapture
+	batchImageRelease
+)
+
 func (r *usageBillingRepository) ReserveBatchImageBalance(ctx context.Context, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
-	return r.applyBatchImageBalanceHold(ctx, cmd, reserveUsageBillingBatchImageBalance)
+	return r.applyBatchImageBalanceHold(ctx, cmd, batchImageReserve)
 }
 
 func (r *usageBillingRepository) CaptureBatchImageBalance(ctx context.Context, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
-	return r.applyBatchImageBalanceHold(ctx, cmd, captureUsageBillingBatchImageBalance)
+	return r.applyBatchImageBalanceHold(ctx, cmd, batchImageCapture)
 }
 
 func (r *usageBillingRepository) ReleaseBatchImageBalance(ctx context.Context, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
-	return r.applyBatchImageBalanceHold(ctx, cmd, releaseUsageBillingBatchImageBalance)
+	return r.applyBatchImageBalanceHold(ctx, cmd, batchImageRelease)
 }
 
 func (r *usageBillingRepository) applyBatchImageBalanceHold(
 	ctx context.Context,
 	cmd *service.BatchImageBalanceHoldCommand,
-	apply func(context.Context, *sql.Tx, *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error),
+	action batchImageBalanceAction,
 ) (_ *service.BatchImageBalanceHoldResult, err error) {
 	if cmd == nil {
 		return &service.BatchImageBalanceHoldResult{}, nil
@@ -186,7 +194,16 @@ func (r *usageBillingRepository) applyBatchImageBalanceHold(
 		return nil, service.ErrUsageBillingRequestIDRequired
 	}
 
-	tx, err := r.db.BeginTx(ctx, nil)
+	if cmd.BatchID == "" {
+		return nil, errors.New("batch image balance operation requires a batch ID")
+	}
+	// A cancelled job can become visible before its hold commits. The three
+	// operations use different request keys, so serialize them by batch and
+	// re-read committed claims *after* the lock, even on repeatable-read hosts.
+	holdID := service.BatchImageHoldRequestID(cmd.BatchID)
+	captureID := service.BatchImageCaptureRequestID(cmd.BatchID)
+	releaseID := service.BatchImageReleaseRequestID(cmd.BatchID)
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, err
 	}
@@ -196,6 +213,9 @@ func (r *usageBillingRepository) applyBatchImageBalanceHold(
 		}
 	}()
 
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", holdID); err != nil {
+		return nil, err
+	}
 	applied, err := r.claimUsageBillingRequest(ctx, tx, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint)
 	if err != nil {
 		return nil, err
@@ -204,7 +224,55 @@ func (r *usageBillingRepository) applyBatchImageBalanceHold(
 		return &service.BatchImageBalanceHoldResult{Applied: false}, nil
 	}
 
-	result, err := apply(ctx, tx, cmd)
+	// Internal callers normally pass the canonical ID. If a caller supplies
+	// its own idempotency key, retain it and also fence this batch's action.
+	actionID := [...]string{batchImageReserve: holdID, batchImageCapture: captureID, batchImageRelease: releaseID}[action]
+	if actionID != cmd.RequestID {
+		applied, err = r.claimUsageBillingRequest(ctx, tx, actionID, cmd.APIKeyID, cmd.RequestFingerprint)
+		if err != nil {
+			return nil, err
+		}
+		if !applied {
+			return &service.BatchImageBalanceHoldResult{}, nil
+		}
+	}
+
+	// Frozen funds are aggregated by user. A stale release after capture (or
+	// vice versa) must never consume a different batch's outstanding balance.
+	var result *service.BatchImageBalanceHoldResult
+	if action == batchImageRelease {
+		captured, checkErr := batchImageHoldClaimExists(ctx, tx, captureID, cmd.APIKeyID)
+		if checkErr != nil {
+			return nil, checkErr
+		}
+		if captured {
+			return &service.BatchImageBalanceHoldResult{}, nil
+		}
+		// Commit the release key even if the job was cancelled before reserve.
+		result, err = releaseUsageBillingBatchImageBalance(ctx, tx, cmd)
+	} else {
+		released, checkErr := batchImageHoldClaimExists(ctx, tx, releaseID, cmd.APIKeyID)
+		if checkErr != nil {
+			return nil, checkErr
+		}
+		if released {
+			return nil, errors.New("batch image hold already released")
+		}
+		if action == batchImageReserve {
+			result, err = reserveUsageBillingBatchImageBalance(ctx, tx, cmd)
+		} else {
+			if cmd.HoldAmount > 0 || cmd.ActualAmount > 0 {
+				held, checkErr := batchImageHoldClaimExists(ctx, tx, holdID, cmd.APIKeyID)
+				if checkErr != nil {
+					return nil, checkErr
+				}
+				if !held {
+					return nil, errors.New("batch image hold was never reserved")
+				}
+			}
+			result, err = captureUsageBillingBatchImageBalance(ctx, tx, cmd)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +281,7 @@ func (r *usageBillingRepository) applyBatchImageBalanceHold(
 	}
 	result.Applied = true
 
-	if err := tx.Commit(); err != nil {
+	if err := commitUsageBilling(tx); err != nil {
 		return nil, err
 	}
 	tx = nil

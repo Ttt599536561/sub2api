@@ -277,11 +277,13 @@ type UpdateBatchImageJobProviderSubmitParams struct {
 }
 
 type BatchImageTransitionOptions struct {
-	EventType    string
-	EventPayload any
-	ErrorCode    *string
-	ErrorMessage *string
-	Now          *time.Time
+	// Optional source state required under the repository's transition lock.
+	ExpectedStatus string
+	EventType      string
+	EventPayload   any
+	ErrorCode      *string
+	ErrorMessage   *string
+	Now            *time.Time
 }
 
 type MarkBatchImageJobSettledParams struct {

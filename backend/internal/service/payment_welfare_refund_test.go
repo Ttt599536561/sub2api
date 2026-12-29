@@ -198,7 +198,7 @@ func TestWelfareRefundFailureRollsBackAndRecoversWithoutProviderOrDeduction(t *t
 	require.True(t, persisted.ForceRefund)
 	require.Nil(t, persisted.FailedAt)
 	assertRefundWelfareEventCount(t, client, 0)
-	audit, err := client.PaymentAuditLog.Query().Where(paymentauditlog.ActionEQ("REFUND_PENDING")).
+	audit, err := client.PaymentAuditLog.Query().Where(refundAuditActions("REFUND_PENDING")).
 		Order(dbent.Desc(paymentauditlog.FieldID)).First(ctx)
 	require.NoError(t, err)
 	var detail map[string]any
@@ -252,7 +252,7 @@ func TestWelfareRefundRecoveryMetadataIsAtomic(t *testing.T) {
 	ctx := context.Background()
 	client, order := refundWelfareFixture(t, OrderStatusRefunding, payment.OrderTypeSubscription)
 	_, err := client.ExecContext(ctx, `CREATE TRIGGER reject_refund_recovery BEFORE INSERT ON payment_audit_logs
- WHEN NEW.action='REFUND_PENDING' BEGIN SELECT RAISE(ABORT, 'recovery audit unavailable'); END`)
+ WHEN NEW.action='REFUND_PENDING' OR NEW.action GLOB 'REFUND_PENDING#*' BEGIN SELECT RAISE(ABORT, 'recovery audit unavailable'); END`)
 	require.NoError(t, err)
 	injected := errors.New("welfare unavailable")
 	svc := &PaymentService{entClient: client, welfarePaymentRepo: &refundWelfareRepositoryStub{

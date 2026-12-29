@@ -801,3 +801,17 @@ func (p *refundQueryProviderTestDouble) QueryRefund(_ context.Context, req payme
 	p.lastQuery = req
 	return p.refundResponse, nil
 }
+
+func TestPaymentRejectsZeroGatewayRefund(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	order := createCompletedRefundableOrderForTest(t, ctx, client, "zero-gateway-refund")
+	require.NoError(t, client.PaymentOrder.UpdateOneID(order.ID).SetPayAmount(10).Exec(ctx))
+	svc := &PaymentService{entClient: client}
+	plan, _, err := svc.PrepareRefund(ctx, order.ID, 0.01, "", false, false)
+	require.Equal(t, "INVALID_AMOUNT", infraerrors.Reason(err))
+	require.Nil(t, plan)
+	plan, _, err = svc.PrepareRefund(ctx, order.ID, 0.05, "", false, false)
+	require.NoError(t, err)
+	require.Equal(t, 0.01, plan.GatewayAmount)
+}

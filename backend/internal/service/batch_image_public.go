@@ -755,9 +755,16 @@ func (s *BatchImagePublicService) Cancel(ctx context.Context, owner BatchImageOw
 		}
 		return BatchImageJobToPublic(updated), nil
 	}
+	// Local cancellation can refund only a job that has not started an
+	// upload. Once submission starts, wait for the provider ID and use the
+	// confirmed upstream cancellation path above.
+	if job.Status != BatchImageJobStatusCreated {
+		return nil, ErrBatchImageInvalidTransition
+	}
 	if err := s.Repo.TransitionBatchImageJobStatus(ctx, job.BatchID, BatchImageJobStatusCancelled, BatchImageTransitionOptions{
-		EventType:    "job_cancelled",
-		EventPayload: map[string]any{"batch_id": job.BatchID},
+		ExpectedStatus: BatchImageJobStatusCreated,
+		EventType:      "job_cancelled",
+		EventPayload:   map[string]any{"batch_id": job.BatchID},
 	}); err != nil {
 		return nil, err
 	}

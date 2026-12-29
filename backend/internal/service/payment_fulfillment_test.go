@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
@@ -1370,4 +1372,133 @@ func TestPaymentNotificationRecoversOrderPaidLongAfterExpiry(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 	require.Equal(t, "easypay-late-trade", reloaded.PaymentTradeNo)
+}
+
+func TestPaymentNotificationRecoversCreateFailure(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusFailed, time.Now())
+	order, err := client.PaymentOrder.UpdateOneID(order.ID).
+		SetOrderType(payment.OrderTypeBalance).
+		ClearPlanID().ClearSubscriptionGroupID().ClearSubscriptionDays().
+		ClearPaidAt().SetPaymentTradeNo("").Save(ctx)
+	require.NoError(t, err)
+	credited := 0.0
+	userRepo := &mockUserRepo{getByIDUser: &User{ID: order.UserID}}
+	userRepo.updateBalanceFn = func(_ context.Context, _ int64, amount float64) error {
+		credited += amount
+		return nil
+	}
+	redeem := NewRedeemService(&paymentFulfillmentRedeemRepo{}, userRepo, nil, &paymentFulfillmentRedeemCacheStub{}, nil, client, nil, nil)
+	svc := &PaymentService{entClient: client, redeemService: redeem, userRepo: userRepo}
+
+	// A create request can time out after the provider has accepted it.
+	notification := &payment.PaymentNotification{
+		TradeNo: "accepted-after-timeout", OrderID: order.OutTradeNo, Amount: order.PayAmount,
+		Status: payment.NotificationStatusSuccess,
+	}
+	require.NoError(t, svc.HandlePaymentNotification(ctx, notification, payment.TypeAlipay))
+	require.NoError(t, svc.HandlePaymentNotification(ctx, notification, payment.TypeAlipay))
+	paid, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusCompleted, paid.Status)
+	require.Equal(t, order.Amount, credited)
+	assert.NotNil(t, paid.PaidAt, "daily limits and payment accounting require a paid timestamp")
+	require.Equal(t, notification.TradeNo, paid.PaymentTradeNo, "refunds require the provider transaction ID")
+}
+
+func TestPaymentNotificationReadFailureIsRetryable(t *testing.T) {
+	client := newPaymentConfigServiceTestClient(t)
+	order := createPaymentFulfillmentSubscriptionOrder(t, context.Background(), client, OrderStatusPaid, time.Now())
+	svc := &PaymentService{entClient: client}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	assert.ErrorIs(t, svc.confirmPayment(ctx, order.ID, &payment.PaymentNotification{}, payment.TypeAlipay), context.Canceled)
+	assert.ErrorIs(t, svc.alreadyProcessed(ctx, order), context.Canceled)
+}
+
+func TestPaymentReconciliationPreservesWebhookLease(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusPending, time.Now())
+	pending, err := client.PaymentOrder.UpdateOneID(order.ID).ClearPaidAt().SetPaymentTradeNo("").Save(ctx)
+	require.NoError(t, err)
+	registry := payment.NewRegistry()
+	provider := &paymentOrderLifecycleQueryProvider{resp: &payment.QueryOrderResponse{
+		TradeNo: "confirmed-trade", Status: payment.ProviderStatusPaid, Amount: pending.PayAmount,
+	}}
+	registry.Register(provider)
+	svc := &PaymentService{entClient: client, registry: registry, providersLoaded: true}
+
+	// The reconciler read PENDING. A webhook claims fulfillment while the provider query is in flight.
+	paid, err := client.PaymentOrder.UpdateOneID(order.ID).SetStatus(OrderStatusPaid).
+		SetPaidAt(time.Now()).SetPaymentTradeNo(provider.resp.TradeNo).Save(ctx)
+	require.NoError(t, err)
+	lease, err := svc.acquirePaymentFulfillmentLease(ctx, paid)
+	require.NoError(t, err)
+	require.NotNil(t, lease)
+	require.Equal(t, checkPaidResultPaidUnfulfilled, svc.reconcilePaid(ctx, pending))
+	require.Equal(t, 1, provider.queryCalls)
+	require.NoError(t, svc.markCompleted(ctx, paid, lease, "SUBSCRIPTION_SUCCESS"))
+}
+
+func TestPaymentRejectsZeroValueCheckout(t *testing.T) {
+	svc := &PaymentService{}
+	_, err := svc.validateOrderInput(context.Background(), CreateOrderRequest{OrderType: payment.OrderTypeBalance, Amount: 1}, &PaymentConfig{BalanceRechargeMultiplier: 0.004})
+	assert.Equal(t, "INVALID_AMOUNT", infraerrors.Reason(err), "a zero-value redeem code cannot be fulfilled")
+	_, _, err = calculateCreateOrderPayAmountForOrderType(0.10, 0, "CNY", payment.OrderTypeSubscription, 0.01)
+	assert.Equal(t, "INVALID_AMOUNT", infraerrors.Reason(err), "a zero-value payment cannot be confirmed")
+}
+
+type callbackFirstLoadBalancer struct {
+	captureLoadBalancer
+	baseURL string
+}
+
+func (lb *callbackFirstLoadBalancer) SelectInstance(context.Context, string, payment.PaymentType, payment.Strategy, float64) (*payment.InstanceSelection, error) {
+	return &payment.InstanceSelection{ProviderKey: payment.TypeEasyPay, InstanceID: "1", Config: map[string]string{
+		"pid": "merchant", "pkey": "local-test", "apiBase": lb.baseURL,
+		"notifyUrl": lb.baseURL + "/notify", "returnUrl": lb.baseURL + "/return",
+	}}, nil
+}
+
+func TestPaymentLateCreateResponsePreservesCompletedOrder(t *testing.T) {
+	for _, outcome := range []string{"success", "gateway-error"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx := context.Background()
+			client := newPaymentConfigServiceTestClient(t)
+			user, err := client.User.Create().SetEmail("local@example.com").SetPasswordHash("hash").SetUsername("test").Save(ctx)
+			require.NoError(t, err)
+			svc := &PaymentService{
+				entClient:     client,
+				configService: &PaymentConfigService{entClient: client, settingRepo: &paymentConfigSettingRepoStub{values: map[string]string{SettingPaymentEnabled: "true"}}},
+				userRepo:      &mockUserRepo{getByIDUser: &User{ID: user.ID, Email: user.Email, Username: user.Username, Status: payment.EntityStatusActive}},
+			}
+			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// Simulate a confirmed callback finishing before the create RPC returns.
+				created, err := client.PaymentOrder.Query().Only(ctx)
+				if !assert.NoError(t, err) {
+					return
+				}
+				assert.Equal(t, created.OutTradeNo, r.FormValue("out_trade_no"))
+				err = client.PaymentOrder.UpdateOneID(created.ID).SetStatus(OrderStatusCompleted).SetPaidAt(time.Now()).SetCompletedAt(time.Now()).SetPaymentTradeNo("verified-trade").Exec(ctx)
+				assert.NoError(t, err)
+				if outcome == "gateway-error" {
+					http.Error(w, "timeout", http.StatusGatewayTimeout)
+					return
+				}
+				_, _ = w.Write([]byte(`{"code":1,"trade_no":"create-response"}`))
+			}))
+			defer gateway.Close()
+			svc.loadBalancer = &callbackFirstLoadBalancer{baseURL: gateway.URL}
+			_, err = svc.CreateOrder(ctx, CreateOrderRequest{UserID: user.ID, Amount: 20, PaymentType: payment.TypeAlipay, ClientIP: "127.0.0.1", SrcHost: "test.local"})
+			if outcome == "success" {
+				require.NoError(t, err)
+			}
+			order, err := client.PaymentOrder.Query().Only(ctx)
+			require.NoError(t, err)
+			require.Equal(t, OrderStatusCompleted, order.Status)
+			require.Equal(t, "verified-trade", order.PaymentTradeNo)
+		})
+	}
 }

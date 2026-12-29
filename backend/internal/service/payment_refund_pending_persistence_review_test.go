@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -34,7 +35,7 @@ func TestRefundPendingRecoversTransientAuditFailureWithoutRepeatingGateway(t *te
 				svc.entClient.PaymentAuditLog.Use(func(next dbent.Mutator) dbent.Mutator {
 					return dbent.MutateFunc(func(callCtx context.Context, mutation dbent.Mutation) (dbent.Value, error) {
 						if audit, ok := mutation.(*dbent.PaymentAuditLogMutation); ok {
-							if action, _ := audit.Action(); action == "REFUND_PENDING" {
+							if action, _ := audit.Action(); action == "REFUND_PENDING" || strings.HasPrefix(action, "REFUND_PENDING#") {
 								pendingWrites++
 								if pendingWrites == 1 {
 									return nil, errors.New("transient pending audit write failure")

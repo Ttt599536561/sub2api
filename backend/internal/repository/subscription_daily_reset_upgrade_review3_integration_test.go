@@ -40,6 +40,8 @@ func migrationUpgradeExpectedGroupDefaults(t *testing.T, snapshot string) string
 	for _, group := range groups {
 		require.NotContains(t, group, "i18n", "the pinned source fixture must predate group translations")
 		group["i18n"] = json.RawMessage(`{}`)
+		require.NotContains(t, group, "image_price_8k", "the pinned source fixture must predate 8K image pricing")
+		group["image_price_8k"] = json.RawMessage(`null`)
 		require.NotContains(t, group, "force_openai_ultrafast", "the pinned source fixture must predate Ultrafast")
 		group["force_openai_ultrafast"] = json.RawMessage(`false`)
 		require.NotContains(t, group, "responses_prompt_cache_key_enabled", "the pinned source fixture must predate migration 281")

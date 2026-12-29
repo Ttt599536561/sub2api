@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
@@ -36,6 +38,128 @@ func (s *interactionsHTTPStub) Do(req *http.Request, _ string, _ int64, _ int) (
 
 func (s *interactionsHTTPStub) DoWithTLS(req *http.Request, proxyURL string, accountID int64, accountConcurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
 	return s.Do(req, proxyURL, accountID, accountConcurrency)
+}
+
+func TestGeminiInteractionsUsagePreservesPartialFrames(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		frames []string
+		want   ClaudeUsage
+	}{
+		{"interaction counters", []string{
+			`{"interaction":{"usage":{"total_input_tokens":150,"total_cached_tokens":30}}}`,
+			`{"usage":{"totalOutputTokens":50,"totalThoughtTokens":4}}`,
+			`{"interaction":{"usage":{"total_output_tokens":50,"output_tokens_by_modality":[{"modality":"IMAGE","tokens":40}]}}}`,
+		}, ClaudeUsage{InputTokens: 120, CacheReadInputTokens: 30, OutputTokens: 54, ImageOutputTokens: 40}},
+		{"generateContent fields nested under interaction", []string{
+			`{"interaction":{"usageMetadata":{"promptTokenCount":150,"cachedContentTokenCount":30}}}`,
+			`{"interaction":{"usageMetadata":{"candidatesTokenCount":50,"thoughtsTokenCount":4}}}`,
+		}, ClaudeUsage{InputTokens: 120, CacheReadInputTokens: 30, OutputTokens: 54}},
+		{"explicit zero corrects a counter", []string{
+			`{"usage":{"total_input_tokens":150,"total_cached_tokens":30,"total_output_tokens":50,"total_thought_tokens":4}}`,
+			`{"usage":{"total_cached_tokens":0,"total_thought_tokens":0}}`,
+		}, ClaudeUsage{InputTokens: 150, OutputTokens: 50}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := "data: " + strings.Join(tc.frames, "\n\ndata: ") + "\n\n"
+			svc, c, _ := newGeminiAbortingStreamService(t, "/v1beta/interactions", nil, "", false)
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(data))}
+			res, err := svc.handleInteractionsStreamingResponse(c, resp, time.Now(), geminiVertexAPIKeyTestAccount(""), "interactions")
+			require.NoError(t, err)
+			require.Equal(t, tc.want, *res.usage)
+		})
+	}
+}
+
+func TestGeminiInteractionsImageBillingRequiresDelivery(t *testing.T) {
+	const event = `data: {"event_type":"interaction.completed","interaction":{"id":"int-123","status":"completed","outputs":[{"type":"image","mime_type":"image/png","data":"` + geminiTestPNG + `"}],"usage":{"total_input_tokens":10,"total_output_tokens":3000}}}`
+	for _, tc := range []struct {
+		name       string
+		data       string
+		failAt     int
+		wantImages int
+	}{
+		{"write failed", event + "\n\n", 1, 0},
+		{"separator failed", event + "\n\n", 2, 0},
+		{"clean EOF without delimiter", event, 100, 1},
+		{"complete event", event + "\n\n", 100, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &geminiNthFailResponseWriter{header: http.Header{}, failAt: tc.failAt}
+			c, _ := gin.CreateTestContext(w)
+			body := `{"model":"gemini-nano-banana-3","input":"test","stream":true,"response_format":{"type":"image","image_size":"8K"}}`
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/interactions", strings.NewReader(body))
+			svc, stub := newGeminiVertexAPIKeyTestService()
+			stub.response = &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(tc.data))}
+			result, _, err := svc.ForwardInteractions(context.Background(), c, geminiVertexAPIKeyTestAccount(""), "gemini-nano-banana-3", true, []byte(body))
+			require.NoError(t, err)
+			require.Equal(t, tc.wantImages, result.ImageCount)
+			require.Equal(t, tc.wantImages == 0, result.ClientDisconnect)
+			require.Equal(t, 3000, result.Usage.OutputTokens)
+			if tc.wantImages > 0 {
+				require.True(t, strings.HasSuffix(w.body.String(), "\n\n"), "an SSE client needs a blank line")
+			}
+		})
+	}
+}
+
+func TestGeminiInteractionsDrainsUsageAfterWriteFailure(t *testing.T) {
+	const text = `data: {"event_type":"content.delta","delta":{"type":"text","text":"hi"}}` + "\n\n"
+	const tail = `data: {"event_type":"interaction.completed","interaction":{"id":"int-123","status":"completed","outputs":[{"type":"image","mime_type":"image/png","data":"` + geminiTestPNG + `"}],"usage":{"total_input_tokens":10,"total_output_tokens":3000}}}` + "\n\n"
+	writer := &geminiNthFailResponseWriter{header: http.Header{}, failAt: 1}
+	c, _ := gin.CreateTestContext(writer)
+	body := `{"model":"gemini-nano-banana-3","input":"test","stream":true}`
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/interactions", strings.NewReader(body))
+	svc, stub := newGeminiVertexAPIKeyTestService()
+	stub.response = &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(text + tail))}
+	result, _, err := svc.ForwardInteractions(c.Request.Context(), c, geminiVertexAPIKeyTestAccount(""), "gemini-nano-banana-3", true, []byte(body))
+	require.NoError(t, err)
+	require.True(t, result.ClientDisconnect)
+	require.Equal(t, 1, writer.calls)
+	require.Zero(t, result.ImageCount)
+	require.Equal(t, 10, result.Usage.InputTokens)
+	require.Equal(t, 3000, result.Usage.OutputTokens)
+}
+
+func TestGeminiInteractionsUsageDrainHasFixedDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		writer := &geminiNthFailResponseWriter{header: http.Header{}, failAt: 1}
+		c, _ := gin.CreateTestContext(writer)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/interactions", nil)
+		svc := &GeminiMessagesCompatService{cfg: &config.Config{}}
+		svc.cfg.Gateway.StreamDataIntervalTimeout = 30
+		reader, upstream := io.Pipe()
+		defer upstream.Close()
+		defer reader.Close()
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: reader}
+		done := make(chan *geminiInteractionsStreamResult, 1)
+		go func() {
+			res, err := svc.handleInteractionsStreamingResponse(c, resp, time.Now(), geminiVertexAPIKeyTestAccount(""), "test")
+			if err != nil {
+				t.Errorf("interactions: %v", err)
+			}
+			done <- res
+		}()
+		_, err := io.WriteString(upstream, "data: {}\n\n")
+		require.NoError(t, err)
+		synctest.Wait()
+		time.Sleep(5 * time.Second)
+		_, err = io.WriteString(upstream, "data: {\"usage\":{\"total_input_tokens\":41}}\n\n")
+		require.NoError(t, err)
+		time.Sleep(23 * time.Second)
+		_, err = io.WriteString(upstream, ": heartbeat\n\n")
+		require.NoError(t, err)
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		select {
+		case res := <-done:
+			require.NotNil(t, res)
+			require.True(t, res.clientDisconnect)
+			require.Equal(t, 41, res.usage.InputTokens)
+		default:
+			t.Fatal("heartbeats must not prolong the usage drain")
+		}
+	})
 }
 
 func TestGeminiForwardInteractions_NonStreamSVGLayeringAnd8K(t *testing.T) {

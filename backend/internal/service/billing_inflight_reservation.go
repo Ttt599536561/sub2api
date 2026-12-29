@@ -443,7 +443,7 @@ type InflightEstimateRequest struct {
 	Turns int
 	// ExtraTurnBodyBytes 后续轮次（turn >= 1）附加的帧/工具上下文预算字节数。
 	ExtraTurnBodyBytes int
-	// ServiceTier 请求声明的服务层级（如 priority / fast），用于在多轮估算中保守计入高阶层倍率。
+	// ServiceTier 请求声明的服务层级（如 priority / fast），用于在单轮和多轮估算中计入高阶层倍率。
 	ServiceTier string
 	// Units 按次/按张数量（<=0 视为 1）。
 	Units int
@@ -813,23 +813,6 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 
 	inputTokens, outputTokens := tokenCounts(cfg, req.BodyBytes, req.MaxTokens)
 	priced := d.billing != nil && explicitlyFreeInflightMedia(apiKey, model, req, resolved)
-	// Per-key Fast is quoted once on the eligible route, after account policy.
-	effectiveTier := ""
-	if !req.SkipForcedServiceTier && !apiKey.IsUserFastEnabled() {
-		freeFast := apiKey != nil && apiKey.Group != nil && apiKey.Group.FreeOpenAIFast
-		switch normalizeBillingServiceTier(req.ServiceTier) {
-		case "ultrafast":
-			effectiveTier = OpenAIFastTierUltrafast
-		case "priority", "fast":
-			if !freeFast {
-				effectiveTier = OpenAIFastTierPriority
-			}
-		}
-		if (req.Turns > 1 || req.ExtraTurnBodyBytes > 0) && effectiveTier == "" &&
-			apiKey != nil && apiKey.Group != nil && apiKey.Group.ForceOpenAIFast && !freeFast {
-			effectiveTier = OpenAIFastTierPriority
-		}
-	}
 	pricingAt := inflightPricingAt(ctx)
 	tokenCostForTurn := func(inTok, outTok int) float64 {
 		if d.billing == nil {
@@ -839,7 +822,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		// group's context-pricing switch,
 		// catalog ladders and channel/official time pricing.
 		costRequest := TokenCostRequest{
-			Ctx: ctx, Model: model, ServiceTier: effectiveTier,
+			Ctx: ctx, Model: model, ServiceTier: req.ServiceTier,
 			Tokens:         UsageTokens{InputTokens: inTok, OutputTokens: outTok},
 			RateMultiplier: textRate, PricingAt: pricingAt, ReasoningEffort: req.ReasoningEffort,
 			Resolver: d.resolver, Resolved: resolved,
@@ -977,14 +960,18 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		return 0, true
 	}
 	keyFast := req.Kind == InflightEstimateToken && !req.SkipForcedServiceTier && apiKey.IsUserFastEnabled()
-	if keyFast && openAIFastPolicySettingsFromContext(ctx) == nil {
+	checkTier := req.Kind == InflightEstimateToken && !req.SkipForcedServiceTier &&
+		(QuotaPlatform(ctx, apiKey) == PlatformOpenAI || PlatformFromAPIKey(apiKey) == PlatformComposite)
+	if (keyFast || checkTier) && openAIFastPolicySettingsFromContext(ctx) == nil {
 		var settings *SettingService
 		if d.openAI != nil {
 			settings = d.openAI.settingService
 		} else if d.gateway != nil {
 			settings = d.gateway.settingService
 		}
-		ctx = withOpenAIFastPolicyContext(ctx, requestOpenAIFastPolicy(ctx, settings))
+		if settings != nil && settings.settingRepo != nil {
+			ctx = withOpenAIFastPolicyContext(ctx, requestOpenAIFastPolicy(ctx, settings))
+		}
 	}
 	composite := apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite
 	var candidates []string
@@ -1008,7 +995,8 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 	// A Persistent request can acquire a billable fixed effort only after
 	// account mapping to GPT-6.3, even when the public alias has its own price.
 	if len(candidates) == 0 && QuotaPlatform(ctx, apiKey) == PlatformOpenAI &&
-		(keyFast || d.needsEffortRoute(ctx, apiKey, req)) {
+		(keyFast || d.needsEffortRoute(ctx, apiKey, req) ||
+			(req.needsTierRoute(ctx, apiKey) && (d.snapshot != nil || (d.openAI != nil && d.openAI.accountRepo != nil)))) {
 		candidates = []string{PlatformOpenAI}
 	}
 	if len(candidates) > 0 {
@@ -1040,6 +1028,59 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		return 0, false
 	}
 	return best, true
+}
+
+// A policy may upgrade an omitted tier, or strip an explicitly requested
+// priority tier. Use the same account scope and wire model as forwarding.
+func (req InflightEstimateRequest) needsTierRoute(ctx context.Context, key *APIKey) bool {
+	if req.Kind != InflightEstimateToken || req.SkipForcedServiceTier || key.IsUserFastEnabled() ||
+		(key.Group != nil && key.Group.ForceOpenAIUltrafast) {
+		return false
+	}
+	settings := openAIFastPolicySettingsFromContext(ctx)
+	return settings != nil && len(settings.Rules) > 0
+}
+
+func (req InflightEstimateRequest) reservationTier(ctx context.Context, key *APIKey, account *Account, wireModel string) string {
+	// Key-selected Fast is applied once, separately, after route pricing.
+	if req.Kind != InflightEstimateToken || req.SkipForcedServiceTier || key.IsUserFastEnabled() ||
+		QuotaPlatform(ctx, key) != PlatformOpenAI || (account != nil && account.Platform != PlatformOpenAI) {
+		return ""
+	}
+	group := key.Group
+	tier := normalizedOpenAIServiceTierValue(req.ServiceTier)
+	if group != nil && group.ForceOpenAIFast {
+		tier = OpenAIFastTierPriority
+	}
+	if req.needsTierRoute(ctx, key) {
+		if account == nil {
+			// Without a snapshot either credential type may serve the request.
+			oauth := req.reservationTier(ctx, key, &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth}, wireModel)
+			api := req.reservationTier(ctx, key, &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}, wireModel)
+			if oauth == OpenAIFastTierUltrafast || api == OpenAIFastTierUltrafast {
+				return OpenAIFastTierUltrafast
+			}
+			if oauth != "" {
+				return oauth
+			}
+			return api
+		}
+		match := tier
+		if req.ServiceTier == "" && tier == "" {
+			match = OpenAIFastTierMissing
+		}
+		action, _ := evaluateOpenAIFastPolicyWithSettings(openAIFastPolicySettingsFromContext(ctx), key.User.ID, account, wireModel, match)
+		switch action {
+		case BetaPolicyActionFilter, BetaPolicyActionBlock:
+			return ""
+		case OpenAIFastPolicyActionForcePriority:
+			tier = OpenAIFastTierPriority
+		}
+	}
+	if tier == OpenAIFastTierUltrafast || (tier == OpenAIFastTierPriority && (group == nil || !group.FreeOpenAIFast)) {
+		return tier
+	}
+	return ""
 }
 
 // With no account snapshot, take the highest possible quote across OpenAI
@@ -1123,16 +1164,17 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		searchCost = d.searchCost(key, req.SearchCalls, textRate)
 		req.SearchCalls = 0
 	}
-	type quoteKey struct{ model, effort string }
+	type quoteKey struct{ model, effort, tier string }
 	cache := make(map[quoteKey]inflightPoolQuote)
 	forceGroupUltrafast := inflightForceGroupUltrafast(ctx, key, req)
-	quoteModel := func(model, effort string) inflightPoolQuote {
-		id := quoteKey{model, effort}
+	quoteModel := func(model, effort, tier string) inflightPoolQuote {
+		id := quoteKey{model, effort, tier}
 		if q, ok := cache[id]; ok {
 			return q
 		}
 		routeReq := req
 		routeReq.ReasoningEffort = effort
+		routeReq.ServiceTier = tier
 		cost, priced := d.estimateOne(ctx, key, model, routeReq, textRate, imageRate, forceGroupUltrafast)
 		q := inflightPoolQuote{cost: cost + searchCost, priced: priced, eligible: true}
 		cache[id] = q
@@ -1147,11 +1189,12 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		messagesFallback = key.Group.MessagesDispatchModelForRoute(selectionCtx, routed)
 	}
 	keyFast := platform == PlatformOpenAI && req.Kind == InflightEstimateToken && !req.SkipForcedServiceTier && key.IsUserFastEnabled()
+	routeTier := platform == PlatformOpenAI && req.needsTierRoute(ctx, key)
 	routeEffort := platform == PlatformOpenAI && (req.usesPersistentReasoning() ||
 		strings.EqualFold(req.ReasoningEffort, "max"))
 	quoteRoute := func(model string, account *Account, wireModel string, flatImage bool) inflightPoolQuote {
 		effort := req.forwardedEffort(selectionCtx, key, account, endpoint, platform, mapping.MappedModel, wireModel)
-		q := quoteModel(model, effort)
+		q := quoteModel(model, effort, req.reservationTier(ctx, key, account, wireModel))
 		if flatImage {
 			cost, confirmed := d.flatImageEstimate(ctx, key, model, max(1, req.Units), imageRate)
 			// A Spark host can strip the image tool and settle as text. When
@@ -1181,7 +1224,7 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		// A configured source can fix the ordinary group's charge even at
 		// catalog pricing. Hosted providers may still discard a Claude alias.
 		allowed := d.openAI.filterCNProviderBillingModelCandidates(ctx, &Account{Platform: platform}, key, []string{fixed})
-		if len(allowed) == 0 || !quoteModel(fixed, "").priced {
+		if len(allowed) == 0 || !quoteModel(fixed, "", "").priced {
 			fixed = ""
 		} else if d.snapshot == nil && !keyFast && !fixedEffort {
 			return quoteRoute(fixed, nil, mapping.MappedModel, false)
@@ -1196,7 +1239,7 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 	}
 	var accounts []Account
 	var err error
-	hasRepository := (ordinaryMessages || keyFast || fixedEffort || routeEffort) && d.openAI != nil && d.openAI.accountRepo != nil
+	hasRepository := (ordinaryMessages || keyFast || fixedEffort || routeEffort || routeTier) && d.openAI != nil && d.openAI.accountRepo != nil
 	if d.snapshot != nil {
 		// The generic pool forces single-platform buckets. A pinned native
 		// route may also select a mixed-scheduling Antigravity account.
@@ -1258,8 +1301,8 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 				continue
 			}
 		}
-		if fixed != "" && !keyFast && !fixedEffort {
-			return quoteModel(fixed, "")
+		if fixed != "" && !keyFast && !fixedEffort && !routeTier {
+			return quoteModel(fixed, "", req.reservationTier(ctx, key, account, upstream))
 		}
 
 		include := func(billingModel, wireModel string, flatImage bool) {
@@ -1291,7 +1334,7 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		if _, custom := ctx.Value(openAIRequestModelResolverKey{}).(openAIRequestModelResolver); openAI && !custom {
 			billingModel, upstream = resolveOpenAIForwardMappedModels(account, mapping.MappedModel, req.OpenAICompactPath)
 		}
-		if (!keyFast && !routeEffort) || !openAI || !req.OpenAIHTTPResponses || shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
+		if (!keyFast && !routeEffort && !routeTier) || !openAI || !req.OpenAIHTTPResponses || shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
 			include(billingModel, upstream, false)
 			continue
 		}
@@ -1406,6 +1449,7 @@ func (d inflightEstimateDeps) estimateForContext(ctx context.Context, apiKey *AP
 	primary, fallbacks, upstreamInput, fixedBillingModel := inflightBillingModelCandidates(ctx, d, apiKey, req.Model)
 	forceGroupUltrafast := inflightForceGroupUltrafast(ctx, apiKey, req)
 	req.ReasoningEffort = req.forwardedEffort(ctx, apiKey, nil, "", QuotaPlatform(ctx, apiKey), upstreamInput, upstreamInput)
+	req.ServiceTier = req.reservationTier(ctx, apiKey, nil, upstreamInput)
 	// A price alias is not proof of an image route. The request must remain
 	// explicitly image-only after channel and every possible account mapping.
 	// Compact routes and unknown snapshots keep the conservative text estimate.

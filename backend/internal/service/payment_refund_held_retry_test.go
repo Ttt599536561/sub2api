@@ -318,7 +318,11 @@ func TestRefundHeldRetryRejectsLegacyRevocationWithoutSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	_, err = svc.entClient.PaymentOrder.UpdateOneID(order.ID).SetStatus(OrderStatusRefundFailed).Save(ctx)
 	require.NoError(t, err)
-	_, err = svc.entClient.PaymentAuditLog.Update().Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_PENDING")).SetDetail(`{"deductionHeld":true,"deductionType":"subscription","refundAmount":25,"subDaysDeducted":7,"subscriptionID":` + strconv.FormatInt(original.ID, 10) + `}`).Save(ctx)
+	latestID, err := svc.entClient.PaymentAuditLog.Query().
+		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), refundAuditActions("REFUND_PENDING")).
+		Order(dbent.Desc(paymentauditlog.FieldID)).FirstID(ctx)
+	require.NoError(t, err)
+	_, err = svc.entClient.PaymentAuditLog.UpdateOneID(latestID).SetDetail(`{"deductionHeld":true,"deductionType":"subscription","refundAmount":25,"subDaysDeducted":7,"subscriptionID":` + strconv.FormatInt(original.ID, 10) + `}`).Save(ctx)
 	require.NoError(t, err)
 	_, err = svc.entClient.PaymentAuditLog.Create().SetOrderID(strconv.FormatInt(order.ID, 10)).SetAction("REFUND_ROLLBACK_FAILED").SetOperator("admin").SetDetail(`{"subDaysDeducted":7}`).Save(ctx)
 	require.NoError(t, err)

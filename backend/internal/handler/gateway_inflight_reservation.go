@@ -73,6 +73,8 @@ func readInflightTokenFields(body []byte, req *service.InflightEstimateRequest) 
 	root.ForEach(func(key, value gjson.Result) bool {
 		if req != nil {
 			switch key.Str {
+			case "service_tier":
+				req.ServiceTier = text(value)
 			case "reasoning":
 				if v := text(value.Get("effort")); v != "" {
 					req.ReasoningEffort = v
@@ -173,7 +175,6 @@ func videoReadInflightEstimate(model string, body []byte) service.InflightEstima
 	req.MaxTokens = 0
 	req.Turns = openaivideo.MaxInferenceTurns
 	req.ExtraTurnBodyBytes = openaivideo.DefaultMaxTurnFrameBytes
-	req.ServiceTier = gjson.GetBytes(body, "service_tier").String()
 	if req.ReasoningEffort == "" {
 		if effort := service.CanonicalRequestedReasoningEffort(body, model); effort != nil {
 			req.ReasoningEffort = *effort

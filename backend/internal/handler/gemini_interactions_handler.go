@@ -120,7 +120,7 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 		googleConcurrencyError(c, err, "user")
 		return
 	}
-	userReleaseFunc = wrapReleaseOnDone(c.Request.Context(), userReleaseFunc)
+	userReleaseFunc = forwardSlotRelease(userReleaseFunc)
 	if userReleaseFunc != nil {
 		defer userReleaseFunc()
 	}
@@ -292,7 +292,16 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 				stickyGuard.RecordPostAdmissionBind(apiKey.GroupID, bound, account.ID)
 			}
 		}
-		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
+		// Keep the slot until the upstream usage tail has been drained.
+		accountReleaseFunc = forwardSlotRelease(accountReleaseFunc)
+		if accountReleaseFunc != nil {
+			defer accountReleaseFunc()
+		}
+		if err := revalidateGatewaySubscription(c, h.billingCacheService); err != nil {
+			status, _, message, _ := billingErrorDetails(err)
+			googleError(c, status, message)
+			return
+		}
 
 		requestCtx := c.Request.Context()
 		if fs.SwitchCount > 0 {

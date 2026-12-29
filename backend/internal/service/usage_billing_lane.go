@@ -31,6 +31,7 @@ var errUsageBillingLaneBatchOutcomeMismatch = errors.New("usage billing batch ou
 // 批量生图的冻结/结算/释放直接调用底层仓储。
 // 通道只在本进程内合并同一用户的计费；结算的原子性与幂等性由底层仓储的事务提供。
 type UsageBillingLaneCombiner struct {
+	balanceCache   *BillingCacheService
 	repo           UsageBillingBatchRepository
 	maxBatch       int
 	attemptTimeout time.Duration
@@ -110,15 +111,45 @@ func (c *UsageBillingLaneCombiner) Apply(ctx context.Context, cmd *UsageBillingC
 }
 
 func (c *UsageBillingLaneCombiner) ReserveBatchImageBalance(ctx context.Context, cmd *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
-	return c.repo.ReserveBatchImageBalance(ctx, cmd)
+	return c.applyBatchImageBalance(ctx, cmd, c.repo.ReserveBatchImageBalance)
 }
 
 func (c *UsageBillingLaneCombiner) CaptureBatchImageBalance(ctx context.Context, cmd *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
-	return c.repo.CaptureBatchImageBalance(ctx, cmd)
+	return c.applyBatchImageBalance(ctx, cmd, c.repo.CaptureBatchImageBalance)
 }
 
 func (c *UsageBillingLaneCombiner) ReleaseBatchImageBalance(ctx context.Context, cmd *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
-	return c.repo.ReleaseBatchImageBalance(ctx, cmd)
+	return c.applyBatchImageBalance(ctx, cmd, c.repo.ReleaseBatchImageBalance)
+}
+
+// Batch holds bypass ordinary post-usage cache updates. Evict the balance
+// after commit (including idempotent replay) so admission sees available
+// funds, and fence any refill that started before the money moved.
+func (c *UsageBillingLaneCombiner) applyBatchImageBalance(
+	ctx context.Context,
+	cmd *BatchImageBalanceHoldCommand,
+	apply func(context.Context, *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error),
+) (*BatchImageBalanceHoldResult, error) {
+	result, err := apply(ctx, cmd)
+	// A lost COMMIT acknowledgement is ambiguous. Retry once with the same
+	// command and fingerprint while the caller still owns the operation.
+	// The repository serializes by batch and recognizes a committed replay.
+	if errors.Is(err, ErrUsageBillingCommitUnknown) && ctx != nil && ctx.Err() == nil {
+		retryCtx, cancel := context.WithTimeout(ctx, postUsageBillingTimeout)
+		retryResult, retryErr := apply(retryCtx, cmd)
+		cancel()
+		if retryErr == nil {
+			result, err = retryResult, nil
+		} else {
+			err = errors.Join(err, retryErr)
+		}
+	}
+	if c.balanceCache != nil && cmd != nil && cmd.UserID > 0 && (err == nil || errors.Is(err, ErrUsageBillingCommitUnknown)) {
+		cacheCtx, cancel := detachedBillingContext(ctx)
+		defer cancel()
+		_ = c.balanceCache.InvalidateUserBalance(cacheCtx, cmd.UserID)
+	}
+	return result, err
 }
 
 // Stop 拒收新命令（之后的 Apply 直接调用底层仓储），并等待所有通道结算完已排队的命令。可重复调用。

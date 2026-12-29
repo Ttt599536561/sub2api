@@ -361,6 +361,41 @@ func TestAntigravityGatewayService_ForwardGemini_UsesConfiguredProjectFallback(t
 	require.Equal(t, "configured-project", wrapped["project"])
 }
 
+func TestAntigravityGatewayService_ForwardGemini_BillsDeliveredImagesOnDisconnect(t *testing.T) {
+	const image = `data: {"response":{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"aGVsbG8="}}]}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1200}}}` + "\n\n"
+	const finish = `data: {"response":{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"candidatesTokenCount":1300}}}` + "\n\n"
+	for _, tc := range []struct {
+		name   string
+		failAt int
+		want   int
+	}{
+		{"failed image", 1, 0},
+		{"image delivered before disconnect", 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Writer = &antigravityFailingWriter{ResponseWriter: c.Writer, failAfter: tc.failAt - 1}
+			body := []byte(`{"contents":[{"role":"user","parts":[{"text":"test"}]}],"generationConfig":{"responseModalities":["TEXT","IMAGE"]}}`)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3.1-flash-image:streamGenerateContent", bytes.NewReader(body))
+			upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{{
+				StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(image + finish)),
+			}}}
+			svc := &AntigravityGatewayService{
+				settingService: NewSettingService(&antigravitySettingRepoStub{}, &config.Config{}),
+				tokenProvider:  &AntigravityTokenProvider{},
+				httpUpstream:   upstream,
+			}
+			account := &Account{ID: 104, Platform: PlatformAntigravity, Type: AccountTypeOAuth, Status: StatusActive, Concurrency: 1, Credentials: map[string]any{"access_token": "test-access-token", "project_id": "test-project"}}
+			result, err := svc.ForwardGemini(context.Background(), c, account, "gemini-3.1-flash-image", "streamGenerateContent", true, body, false)
+			require.NoError(t, err)
+			require.True(t, result.ClientDisconnect)
+			require.Equal(t, tc.want, result.ImageCount)
+			require.Equal(t, 10, result.Usage.InputTokens)
+			require.Equal(t, 1300, result.Usage.OutputTokens)
+		})
+	}
+}
+
 func TestAntigravityGatewayService_ForwardGemini_ImageUsesDefaultMappingAndOAuth(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	writer := httptest.NewRecorder()

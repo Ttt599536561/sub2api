@@ -111,8 +111,10 @@ func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, n *payme
 	tradeNo, paid := n.TradeNo, n.Amount
 	o, err := s.entClient.PaymentOrder.Get(ctx, oid)
 	if err != nil {
-		slog.Error("order not found", "orderID", oid)
-		return nil
+		if dbent.IsNotFound(err) {
+			return fmt.Errorf("%w: id=%d", ErrOrderNotFound, oid)
+		}
+		return fmt.Errorf("load order for payment confirmation: %w", err)
 	}
 	instanceProviderKey := ""
 	if inst, instErr := s.getOrderProviderInstance(ctx, o); instErr == nil && inst != nil {
@@ -224,7 +226,12 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, n *p
 	// cashier open after our local expiry, so late payments are normal.
 	update := s.entClient.PaymentOrder.Update().Where(
 		paymentorder.IDEQ(o.ID),
-		paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired),
+		paymentorder.Or(
+			paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired),
+			// The gateway may have accepted the order before creation timed out.
+			// A failed fulfillment already has a receipt and must keep it on retry.
+			paymentorder.And(paymentorder.StatusEQ(OrderStatusFailed), paymentorder.PaidAtIsNil()),
+		),
 	).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(paidAt).ClearFailedAt().ClearFailedReason()
 	if verified && o.OrderType == payment.OrderTypeSubscription {
 		snapshot := o.ProviderSnapshot
@@ -241,7 +248,7 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, n *p
 	if c == 0 {
 		return s.alreadyProcessed(ctx, o)
 	}
-	if previousStatus == OrderStatusCancelled || previousStatus == OrderStatusExpired {
+	if previousStatus == OrderStatusCancelled || previousStatus == OrderStatusExpired || previousStatus == OrderStatusFailed {
 		slog.Info("order recovered from webhook payment success",
 			"orderID", o.ID,
 			"previousStatus", previousStatus,
@@ -262,7 +269,7 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, n *p
 func (s *PaymentService) alreadyProcessed(ctx context.Context, o *dbent.PaymentOrder) error {
 	cur, err := s.entClient.PaymentOrder.Get(ctx, o.ID)
 	if err != nil {
-		return nil
+		return fmt.Errorf("reload order after payment confirmation: %w", err)
 	}
 	switch cur.Status {
 	case OrderStatusCompleted, OrderStatusRefunded:
