@@ -3,6 +3,7 @@
 package service
 
 import (
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -136,7 +137,7 @@ func TestChannelMonitorV2ProbeChatViaNativeAnthropicTerminal(t *testing.T) {
 				c, rec = newMonitorProbeContext(ordinary, "/v1/chat/completions", body)
 				_, err = svc.ForwardAsChatCompletions(ordinary, c, account, body, "", "")
 				require.NoError(t, err)
-				require.Equal(t, "stop", gjson.GetBytes(rec.Body.Bytes(), "choices.0.finish_reason").String())
+				require.Equal(t, "content_filter", gjson.GetBytes(rec.Body.Bytes(), "choices.0.finish_reason").String())
 			}
 		})
 	}
@@ -213,7 +214,15 @@ func TestChannelMonitorV2ProbeNativeTextMeasurements(t *testing.T) {
 				upstream := &systemOneHTTPUpstream{do: func(req *http.Request) (*http.Response, error) {
 					time.Sleep(3 * time.Second) // pre-dispatch work must be excluded
 					require.NoError(t, MarkMonitorProbeDispatched(req.Context()))
-					body, err := io.ReadAll(req.Body)
+					var payload io.Reader = req.Body
+					if tc.platform == PlatformAntigravity {
+						require.Equal(t, "gzip", req.Header.Get("Content-Encoding"))
+						reader, err := gzip.NewReader(req.Body)
+						require.NoError(t, err)
+						defer reader.Close()
+						payload = reader
+					}
+					body, err := io.ReadAll(payload)
 					require.NoError(t, err)
 					require.EqualValues(t, 1, gjson.GetBytes(body, tc.limitPath).Int())
 					require.Equal(t, "Reply with OK.", gjson.GetBytes(body, tc.promptPath).String())

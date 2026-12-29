@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
@@ -46,16 +45,16 @@ func (s *GeminiMessagesCompatService) ForwardAsChatCompletions(
 	includeUsage := ccReq.StreamOptions != nil && ccReq.StreamOptions.IncludeUsage
 
 	// 历史推理内容不回传给 Gemini：Gemini 的思考连续性由 thoughtSignature 承载。
-	for i := range ccReq.Messages {
-		ccReq.Messages[i].ReasoningContent = ""
-		ccReq.Messages[i].Reasoning = ""
-		if ccReq.Messages[i].Role == "assistant" {
-			ccReq.Messages[i].Content = dropChatReasoningContentParts(ccReq.Messages[i].Content)
-		}
-	}
+	dropChatHistoryReasoning(ccReq.Messages)
 
-	responsesReq, err := chatCompletionsToResponses(s.cfg, &ccReq)
+	responsesReq, err := apicompat.ChatCompletionsToResponsesForGeminiWithMinOutputTokens(
+		&ccReq,
+		configuredMinOutputTokens(s.cfg),
+	)
 	if err != nil {
+		if writeChatInputAudioValidationError(c, err) {
+			return nil, err
+		}
 		return nil, s.writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
 
@@ -591,8 +590,8 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 		clientToolRestorer = apicompat.NewResponsesClientToolStreamRestorer(opts.clientToolMapping)
 	}
 
+	var counters geminiUsageCounters
 	var usage ClaudeUsage
-	var statsMetadata antigravity.GeminiUsageMetadata
 	var firstTokenMs *int
 	firstChunk := true
 	finishReason := ""
@@ -753,10 +752,10 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 							if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 {
 								timeout = time.Duration(s.cfg.Gateway.StreamDataIntervalTimeout) * time.Second
 							}
-							defer drainGeminiFilteredUsage(resp.Body, reader, time.Now().Add(timeout), isOAuth, &statsMetadata, &usage)
+							defer drainGeminiFilteredUsage(resp.Body, reader, time.Now().Add(timeout), isOAuth, &counters, &usage)
 						}
 						grounding.Observe(geminiResp)
-						if u := extractGeminiUsageWithStats(rawBytes, &statsMetadata); u != nil {
+						if u := counters.observe(rawBytes); u != nil {
 							usage = *u
 						}
 
@@ -973,7 +972,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 
 // After a content filter, ignore further content but retain partial usage
 // snapshots for billing. Closing the upstream body unblocks a silent reader.
-func drainGeminiFilteredUsage(body io.ReadCloser, reader *boundedSSELineReader, deadline time.Time, isOAuth bool, metadata *antigravity.GeminiUsageMetadata, usage *ClaudeUsage) {
+func drainGeminiFilteredUsage(body io.ReadCloser, reader *boundedSSELineReader, deadline time.Time, isOAuth bool, counters *geminiUsageCounters, usage *ClaudeUsage) {
 	closed := make(chan struct{})
 	timer := time.AfterFunc(time.Until(deadline), func() {
 		_ = body.Close()
@@ -995,12 +994,8 @@ func drainGeminiFilteredUsage(body io.ReadCloser, reader *boundedSSELineReader, 
 			if isOAuth {
 				raw, _ = unwrapGeminiResponse(raw)
 			}
-			if next := extractGeminiUsageWithStats(raw, metadata); next != nil {
+			if next := counters.observe(raw); next != nil {
 				*usage = *next
-				usage.InputTokens = max(metadata.PromptTokenCount-metadata.CachedContentTokenCount, 0)
-				usage.CacheReadInputTokens = metadata.CachedContentTokenCount
-				usage.OutputTokens = metadata.CandidatesTokenCount + metadata.ThoughtsTokenCount
-				usage.ImageOutputTokens = metadata.ImageOutputTokens()
 			}
 		}
 		if err != nil {
@@ -1109,6 +1104,11 @@ func (s *GeminiMessagesCompatService) writeGeminiOpenAIMappedError(
 }
 
 func (s *GeminiMessagesCompatService) writeChatCompletionsError(c *gin.Context, status int, errType, message string) error {
+	// 组合池从 OpenAI 委派链换号而来时，心跳可能已提交 SSE 响应头。
+	if gatewaySSEStarted(c) {
+		writeGatewayCCError(c, status, errType, message)
+		return fmt.Errorf("%s", message)
+	}
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"type":    errType,

@@ -155,9 +155,9 @@ func TestInflightGPT63PersistentWSAndUnrelatedModels(t *testing.T) {
 	require.Empty(t, quote("gpt-6.2-astra"))
 	require.Empty(t, quote("gpt-6.3-unknown"))
 	key.Group.MaxReasoningEffortOverLimit = ReasoningEffortOverLimitDeny
-	require.Empty(t, quote(wire))
+	require.Equal(t, ReasoningEffortPersistent, quote(wire))
 	key.Group.MaxReasoningEffortOverLimit, key.Group.MaxReasoningEffort = "", ""
-	require.Empty(t, quote(wire))
+	require.Equal(t, ReasoningEffortPersistent, quote(wire))
 	req.ReasoningEffort, req.PersistentReasoning, key.Group.MaxReasoningEffort = "", true, "max"
 	require.Equal(t, "max", quote(wire))
 	require.Empty(t, quote("third-party"))
@@ -227,4 +227,30 @@ func TestInflightEffortFixedPriceUsesHighestReachableRate(t *testing.T) {
 			require.Equal(t, expected, amount)
 		}
 	}
+}
+
+func TestInflightVideoReadChargesEachTurnOnce(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	gateway := newInflightEstimateGateway(t, nil)
+	group := &Group{ID: 21, Platform: PlatformOpenAI, RateMultiplier: .5, FreeOpenAIFast: true,
+		ModelPricing: []ChannelModelPricing{{Models: []string{model}, BillingMode: BillingModeToken, InputPrice: new(.001), OutputPrice: new(.002)}}}
+	account := compositePoolTestAccount(1, PlatformOpenAI, group.ID, 0, nil)
+	attachInflightSnapshot(gateway, &inflightSnapshotCacheStub{byBucket: map[string][]Account{inflightBucketKey(group.ID, PlatformOpenAI): {account}}})
+	svc := &OpenAIGatewayService{cfg: gateway.cfg, billingService: gateway.billingService, resolver: gateway.resolver, schedulerSnapshot: gateway.schedulerSnapshot}
+	key := &APIKey{GroupID: &group.ID, Group: group, User: &User{ID: 99}}
+	req := InflightEstimateRequest{Model: model, Kind: InflightEstimateToken, BodyBytes: 400, MaxTokens: 100, Turns: 3, ExtraTurnBodyBytes: 800, ServiceTier: "priority", OpenAIHTTPResponses: true}
+	// Turn inputs are 100, 400 and 500 tokens, plus 100 output tokens per turn.
+	cost, priced := svc.EstimateInflightReservation(t.Context(), key, req)
+	require.True(t, priced)
+	require.InDelta(t, .8, cost, 1e-10)
+	group.ForceOpenAIUltrafast = true
+	cost, priced = svc.EstimateInflightReservation(t.Context(), key, req)
+	require.True(t, priced)
+	require.InDelta(t, .8*8, cost, 1e-10)
+	group.ForceOpenAIUltrafast = false
+	group.FreeOpenAIFast = false
+	group.AllowUserKeyFast, key.UserFastEnabled = true, true
+	cost, priced = svc.EstimateInflightReservation(t.Context(), key, req)
+	require.True(t, priced)
+	require.InDelta(t, .8*UserKeyFastChargeMultiplier, cost, 1e-10)
 }

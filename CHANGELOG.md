@@ -2,6 +2,10 @@
 
 [正式站状态](docs/HANDOFF.md#当前代码和发布状态) · [镜像与升级](deploy/README.md) · [历史变更详情](docs/changes/)
 
+## 2026-12-29
+
+- **[0.2.33-r1](docs/changes/2026-12-29-upstream-v0233.md)**　合入上游 `v0.2.33`，接入视频读取、Gemini 8K 图片计价、Claude 5.6 与进程平滑重载。保留二开的密钥 Fast、分组强制 Ultrafast、渠道探测、福利和订阅补额。新增两份数据库迁移。当前仅在本地合并，未发布镜像或部署。
+
 ## 2026-12-12
 
 - **[0.2.29-r2](deploy/CUSTOM_IMAGE_0.2.29-r2.md)**　已发布并在正式站核验。修复 Responses 转 Chat 的推理强度与账单偏差，补齐 Messages 模型后缀上限，按实际转发模型处理透传、压缩回退和冷却。[复现与验证](docs/changes/2026-12-12-v0229-r2-review.md)

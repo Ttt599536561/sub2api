@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -14,6 +15,27 @@ import (
 // inflightReservationEstimator 估算单请求在途预留金额（USD）；false 表示无法定价。
 type inflightReservationEstimator interface {
 	EstimateInflightReservation(ctx context.Context, apiKey *service.APIKey, req service.InflightEstimateRequest) (float64, bool)
+}
+
+// Pool forwarding binds the Messages policy to each selected account. Only
+// the OpenAI candidate needs that policy during the earlier price estimate.
+// Keep it off the shared request so other providers use their own rules.
+type poolMessagesEstimator struct {
+	estimator inflightReservationEstimator
+	body      []byte
+}
+
+func (e poolMessagesEstimator) EstimateInflightReservation(ctx context.Context, key *service.APIKey, req service.InflightEstimateRequest) (float64, bool) {
+	group := key.Group
+	ctx = service.WithOpenAIReasoningEffortPolicyForMessages(ctx, e.body, group.MaxReasoningEffort, group.ReasoningEffortMappings, group.MaxReasoningEffortOverLimit)
+	return e.estimator.EstimateInflightReservation(ctx, key, req)
+}
+
+func reserveMessagesInflightBalance(c *gin.Context, billing *service.BillingCacheService, estimator inflightReservationEstimator, key *service.APIKey, sub *service.UserSubscription, model string, body []byte) (func(), error) {
+	if estimator != nil && compositePoolAttemptPolicyApplies(c, key) {
+		estimator = poolMessagesEstimator{estimator: estimator, body: body}
+	}
+	return reserveInflightBalance(c, billing, estimator, key, sub, tokenInflightEstimate(model, body))
 }
 
 // requestMaxOutputTokens 从请求体中提取输出 token 上限（兼容 Anthropic / OpenAI Chat / Responses / Gemini），
@@ -143,7 +165,33 @@ func responsesInflightEstimate(model string, body []byte) service.InflightEstima
 	return req
 }
 
+// videoReadInflightEstimate 为服务端多轮 video_read 循环估算在途预留输入（最多 5 轮 + 16 MiB 抽帧预算）。
+// 为防止小额 max_output_tokens 绕过多轮在途预留且兼容回退剥离上限的上游，统一按配置的默认输出估算。
+func videoReadInflightEstimate(model string, body []byte) service.InflightEstimateRequest {
+	req := tokenInflightEstimate(model, body)
+	req.OpenAIHTTPResponses = true
+	req.MaxTokens = 0
+	req.Turns = openaivideo.MaxInferenceTurns
+	req.ExtraTurnBodyBytes = openaivideo.DefaultMaxTurnFrameBytes
+	req.ServiceTier = gjson.GetBytes(body, "service_tier").String()
+	if req.ReasoningEffort == "" {
+		if effort := service.CanonicalRequestedReasoningEffort(body, model); effort != nil {
+			req.ReasoningEffort = *effort
+		}
+	}
+	return req
+}
+
 func inflightNoop() {}
+
+// Failed attempts with no forward result use a separate asynchronous usage
+// writer. Keep the same hold until that writer has settled this request.
+func retainCyberUsageReservation(ctx context.Context, writesUsage bool) (string, func()) {
+	if !writesUsage {
+		return "", inflightNoop
+	}
+	return service.SubscriptionSupplementHoldIDFromContext(ctx), service.InflightReservationFromContext(ctx).Acquire()
+}
 
 // reserveInflightBalance 在 CheckBillingEligibility 之后为现金或补充额度请求登记在途预留。
 //

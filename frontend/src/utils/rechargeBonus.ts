@@ -79,9 +79,15 @@ function percentageAmount(amount: DecimalAmount, percent: DecimalAmount, digits 
   return roundedNumber(roundAmount({ ...product, scale: product.scale + 2 }, 16), digits)
 }
 
+// 四舍五入（远离零），与后端 decimal.Round 一致。toPrecision(15) 先消除 IEEE 754 误差，
+// 如 1.38 × 7.25 = 10.004999…、2.175 × 100 = 217.49999…，否则半分会被舍掉。
+// 前提：精确值不超过 15 位有效数字（充值金额范围内成立，数亿以上不保证）。
 export function roundRechargeAmount(value: number, digits = 2): number {
   if (!Number.isFinite(value)) return 0
-  return roundedNumber(decimalAmount(value), digits)
+  const factor = 10 ** digits
+  const scaled = Number((Number(value.toPrecision(15)) * factor).toPrecision(15))
+  const rounded = Math.round(Math.abs(scaled)) / factor
+  return scaled < 0 ? -rounded : rounded
 }
 
 export function multiplyAndRoundPaymentAmount(amount: number, multiplier: number, digits = 2): number {

@@ -3,12 +3,13 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import PaymentResultView from '../PaymentResultView.vue'
 import { PAYMENT_RECOVERY_STORAGE_KEY } from '@/components/payment/paymentFlow'
 
-const api = vi.hoisted(() => ({ resolve: vi.fn(), poll: vi.fn(), verify: vi.fn(), verifyPublic: vi.fn(), refreshUser: vi.fn() }))
+const api = vi.hoisted(() => ({ resolve: vi.fn(), poll: vi.fn(), verify: vi.fn(), verifyPublic: vi.fn(), refreshUser: vi.fn(), fetchSubscriptions: vi.fn() }))
 const route = { query: { resume_token: 'token-A' } as Record<string, string> }
 vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/stores/payment', () => ({ usePaymentStore: () => ({ pollOrderStatus: api.poll }) }))
-vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ refreshUser: api.refreshUser }) }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAuthenticated: true, refreshUser: api.refreshUser }) }))
+vi.mock('@/stores/subscriptions', () => ({ useSubscriptionStore: () => ({ fetchActiveSubscriptions: api.fetchSubscriptions }) }))
 vi.mock('@/api/payment', () => ({ paymentAPI: { resolveOrderPublicByResumeToken: api.resolve, verifyOrder: api.verify, verifyOrderPublic: api.verifyPublic } }))
 
 function deferred<T>() {
@@ -32,6 +33,7 @@ beforeEach(() => {
   localStorage.setItem('auth_session_id', 'session-A')
   localStorage.setItem(PAYMENT_RECOVERY_STORAGE_KEY, JSON.stringify(snapshot()))
   api.refreshUser.mockResolvedValue({})
+  api.fetchSubscriptions.mockResolvedValue([])
 })
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.restoreAllMocks(); vi.useRealTimers(); localStorage.clear() })
 
@@ -92,6 +94,19 @@ describe('payment result lifecycle and recovery ownership', () => {
     expect(localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)).toBe(replacement)
     expect(api.refreshUser).not.toHaveBeenCalled()
     expect(api.resolve).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops polling a paid subscription after another tab replaces the login', async () => {
+    api.resolve
+      .mockResolvedValueOnce({ data: { ...response('PAID').data, order_type: 'subscription' } })
+      .mockResolvedValueOnce({ data: { ...response('COMPLETED').data, order_type: 'subscription' } })
+    start()
+    await flushPromises()
+    localStorage.setItem('auth_session_id', 'session-B')
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(api.resolve).toHaveBeenCalledOnce()
+    expect(api.fetchSubscriptions).not.toHaveBeenCalled()
+    expect(api.refreshUser).not.toHaveBeenCalled()
   })
 
   it('keeps matching recovery valid after same-session access token rotation', async () => {

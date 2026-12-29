@@ -1300,6 +1300,34 @@ func TestAPIKeyAuthTouchesLastUsedInStandardMode(t *testing.T) {
 	require.Equal(t, 1, touchCalls)
 }
 
+func TestAPIKeyAuthStagedFileDeleteSkipsBillingButRequiresGroupAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, groupStatus string
+		want                      int
+	}{
+		{"delete over quota", http.MethodDelete, service.StatusActive, http.StatusNoContent},
+		{"delete with disabled group", http.MethodDelete, service.StatusDisabled, http.StatusForbidden},
+		{"other methods still check quota", http.MethodPost, service.StatusActive, http.StatusTooManyRequests},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			group := &service.Group{ID: 42, Status: tc.groupStatus, Hydrated: true, SubscriptionType: service.SubscriptionTypeStandard}
+			user := &service.User{ID: 7, Status: service.StatusActive}
+			repo := &stubApiKeyRepo{getByKey: func(_ context.Context, key string) (*service.APIKey, error) {
+				return &service.APIKey{ID: 100, Key: key, UserID: user.ID, User: user, GroupID: &group.ID, Group: group, Status: service.StatusAPIKeyQuotaExhausted}, nil
+			}}
+			cfg := &config.Config{RunMode: config.RunModeStandard}
+			svc := service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, cfg)
+			router := newAuthTestRouter(svc, nil, cfg)
+			router.Handle(tc.method, "/v1/files/:id", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+			req := httptest.NewRequest(tc.method, "/v1/files/file-1", nil)
+			req.Header.Set("x-api-key", "test-delete")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			require.Equal(t, tc.want, w.Code, w.Body.String())
+		})
+	}
+}
+
 func TestAPIKeyAuthBillingInfoSkipsBillingAndSideEffects(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

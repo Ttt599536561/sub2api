@@ -38,6 +38,25 @@ func newInflightCompactionMetadataBilling(t *testing.T) *service.BillingCacheSer
 	return billing
 }
 
+func TestMessagesPoolReservationBindsEffortOnlyForEstimate(t *testing.T) {
+	c, key := newCompositePoolTestContext(t, "/v1/messages", service.PlatformAnthropic, service.PlatformOpenAI)
+	key.User = &service.User{ID: 1}
+	key.Group.MaxReasoningEffort = "medium"
+	body := []byte(`{"model":"alias","output_config":{"effort":"xhigh"}}`)
+	estimator := &inflightCompactionMetadataEstimator{}
+	done, err := reserveMessagesInflightBalance(c, newInflightCompactionMetadataBilling(t), estimator, key, nil, "alias", body)
+	require.NoError(t, err)
+	defer done()
+	require.Len(t, estimator.requests, 1)
+	capped, changed, err := service.ApplyOpenAIReasoningEffortPolicyFromContext(estimator.ctx, body)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Contains(t, string(capped), `"effort":"medium"`)
+	_, changed, err = service.ApplyOpenAIReasoningEffortPolicyFromContext(c.Request.Context(), body)
+	require.NoError(t, err)
+	require.False(t, changed, "a pool quote must not bind OpenAI policy to later non-OpenAI attempts")
+}
+
 func TestReserveInflightBalance_OpenAICompactionMetadata(t *testing.T) {
 	previousMode := gin.Mode()
 	gin.SetMode(gin.TestMode)

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -198,18 +197,18 @@ func (b *antigravityStreamReviewOpenBody) Close() error {
 }
 
 func TestGeminiAccountStatsFragmentedImageInput(t *testing.T) {
-	var meta antigravity.GeminiUsageMetadata
-	extractGeminiUsageWithStats([]byte(`{"usageMetadata":{"promptTokenCount":12,"promptTokensDetails":[{"modality":"IMAGE","tokenCount":8}]}}`), &meta)
-	u := extractGeminiUsageWithStats([]byte(`{"usageMetadata":{"cachedContentTokenCount":4}}`), &meta)
+	var counters geminiUsageCounters
+	counters.observe([]byte(`{"usageMetadata":{"promptTokenCount":12,"promptTokensDetails":[{"modality":"IMAGE","tokenCount":8}]}}`))
+	u := counters.observe([]byte(`{"usageMetadata":{"cachedContentTokenCount":4}}`))
 	require.Zero(t, u.accountStatsUsageTokens().ImageInputTokens)
-	u = extractGeminiUsageWithStats([]byte(`{"usageMetadata":{"cacheTokensDetails":[{"modality":"IMAGE","tokenCount":3},{"modality":"TEXT","tokenCount":1}],"candidatesTokenCount":7}}`), &meta)
+	u = counters.observe([]byte(`{"usageMetadata":{"cacheTokensDetails":[{"modality":"IMAGE","tokenCount":3},{"modality":"TEXT","tokenCount":1}],"candidatesTokenCount":7}}`))
 	stats := u.accountStatsUsageTokens()
 	require.Equal(t, 5, stats.ImageInputTokens)
 	require.Equal(t, 8, stats.InputTokens)
 	require.Equal(t, 4, stats.CacheReadTokens)
 	require.Equal(t, 7, stats.OutputTokens)
 	require.Zero(t, u.billingUsageTokens().ImageInputTokens)
-	require.Zero(t, u.billingUsageTokens().InputTokens)
+	require.Equal(t, 8, u.billingUsageTokens().InputTokens)
 	p := &ChannelModelPricing{InputPrice: testPtrFloat64(2), ImageInputPrice: testPtrFloat64(5)}
 	require.Equal(t, float64(31), *calculateStatsCost(p, stats, 1))
 }
@@ -221,23 +220,23 @@ func TestGeminiAccountStatsFragmentedAllImagesCached(t *testing.T) {
 		{"incomplete cache split", `,"cacheTokensDetails":[{"modality":"TEXT","tokenCount":1}]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var meta antigravity.GeminiUsageMetadata
-			extractGeminiUsageWithStats([]byte(`{"usageMetadata":{"promptTokenCount":12,"promptTokensDetails":[{"modality":"IMAGE","tokenCount":4},{"modality":"TEXT","tokenCount":8}]}}`), &meta)
-			extractGeminiUsageWithStats([]byte(`{"usageMetadata":{"cachedContentTokenCount":4`+tc.details+`}}`), &meta)
-			u := extractGeminiUsageWithStats([]byte(`{"usageMetadata":{"candidatesTokenCount":7}}`), &meta)
+			var counters geminiUsageCounters
+			counters.observe([]byte(`{"usageMetadata":{"promptTokenCount":12,"promptTokensDetails":[{"modality":"IMAGE","tokenCount":4},{"modality":"TEXT","tokenCount":8}]}}`))
+			counters.observe([]byte(`{"usageMetadata":{"cachedContentTokenCount":4` + tc.details + `}}`))
+			u := counters.observe([]byte(`{"usageMetadata":{"candidatesTokenCount":7}}`))
 			stats := u.accountStatsUsageTokens()
 			require.Equal(t, 8, stats.InputTokens)
 			require.Equal(t, 4, stats.CacheReadTokens)
 			require.Zero(t, stats.ImageInputTokens)
 			require.Equal(t, 7, stats.OutputTokens)
-			require.Equal(t, UsageTokens{OutputTokens: 7}, u.billingUsageTokens())
-			extractGeminiUsageWithStats([]byte(`{"usageMetadata":{"thoughtsTokenCount":2,"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":3}]}}`), &meta)
-			u = extractGeminiUsageWithStats([]byte(`{"usageMetadata":{"cachedContentTokenCount":4}}`), &meta)
+			require.Equal(t, UsageTokens{InputTokens: 8, CacheReadTokens: 4, OutputTokens: 7}, u.billingUsageTokens())
+			counters.observe([]byte(`{"usageMetadata":{"thoughtsTokenCount":2,"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":3}]}}`))
+			u = counters.observe([]byte(`{"usageMetadata":{"cachedContentTokenCount":4}}`))
 			stats = u.accountStatsUsageTokens()
 			require.Equal(t, 9, stats.OutputTokens)
 			require.Equal(t, 3, stats.ImageOutputTokens)
 			require.Equal(t, 8, stats.InputTokens)
-			require.Equal(t, UsageTokens{CacheReadTokens: 4}, u.billingUsageTokens())
+			require.Equal(t, UsageTokens{InputTokens: 8, CacheReadTokens: 4, OutputTokens: 9, ImageOutputTokens: 3}, u.billingUsageTokens())
 		})
 	}
 }

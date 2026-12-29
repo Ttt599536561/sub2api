@@ -35,7 +35,7 @@ func (s *BillingService) CalculateTokenCostForRequest(req TokenCostRequest) (*Co
 	if req.Resolver != nil && req.Group != nil {
 		return s.CalculateCostUnified(s.tokenCostInput(req, resolved))
 	}
-	if req.ReasoningEffort != "" || req.UltrafastMultiplierOverride != nil {
+	if req.ServiceTier != "" || req.ReasoningEffort != "" || req.UltrafastMultiplierOverride != nil {
 		return s.CalculateCostUnified(s.tokenCostInput(req, resolved))
 	}
 	return s.CalculateCost(req.Model, req.Tokens, req.RateMultiplier)

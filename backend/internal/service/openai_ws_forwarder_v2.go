@@ -625,9 +625,18 @@ readLoop:
 			continue
 		}
 		responseModelObserver.ObserveOpenAI(message, eventType)
-		if eventType == "error" || eventType == "response.failed" {
+		switch eventType {
+		case "error", "response.failed":
 			parseOpenAIWSResponseUsageFromCompletedEvent(message, usage)
-			markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage, responseModelObserver)
+			if !markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage, responseModelObserver) {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
+			}
+		case "response.incomplete":
+			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
+		default:
+			if IsOpenAIRefusalStreamEvent(eventType, message) {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
+			}
 		}
 		eventCount++
 		if firstEventType == "" {

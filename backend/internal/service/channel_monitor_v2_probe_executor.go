@@ -582,7 +582,7 @@ func (s *monitorProbeGatewaySender) probeAnthropicGateway(ctx context.Context, g
 			return monitorProbeResponse{}, err
 		}
 		c, _ := newMonitorProbeContext(ctx, typesafe.SystemOnePath, body)
-		result, err := s.gateway.ForwardSystemOne(ctx, c, account, body)
+		result, err := s.gateway.ForwardSystemOne(ctx, c, account, body, model)
 		if err != nil {
 			return monitorProbeResponse{AccountID: account.ID}, err
 		}

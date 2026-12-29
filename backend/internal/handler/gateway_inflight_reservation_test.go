@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -23,6 +24,18 @@ func TestRequestMaxOutputTokens(t *testing.T) {
 	require.Equal(t, 512, requestMaxOutputTokens([]byte(`{"generationConfig":{"maxOutputTokens":512}}`)))
 	require.Equal(t, 0, requestMaxOutputTokens([]byte(`{"max_tokens":"x"}`)))
 	require.Equal(t, 0, requestMaxOutputTokens([]byte(`{}`)))
+}
+
+func TestVideoReadInflightEstimateKeepsResponsesPolicyAndTurnBudget(t *testing.T) {
+	body := []byte(`{"service_tier":"priority","max_output_tokens":1,"input":[{"type":"configuration_update","reasoning":{"effort":"max"}},{"type":"configuration_update","reasoning":{"effort":"disabled"}}],"reasoning":{"effort":"low"}}`)
+	req := videoReadInflightEstimate("public", body)
+	require.Equal(t, openaivideo.MaxInferenceTurns, req.Turns)
+	require.Equal(t, openaivideo.DefaultMaxTurnFrameBytes, req.ExtraTurnBodyBytes)
+	require.Zero(t, req.MaxTokens, "a client limit must not shrink the multi-turn budget")
+	require.Equal(t, "priority", req.ServiceTier)
+	require.True(t, req.OpenAIHTTPResponses)
+	require.True(t, req.NestedReasoning)
+	require.Equal(t, "max", req.ReasoningEffort, "retain the last ordinary update until the route is known")
 }
 
 func TestInflightGPT63UsesLatestEffortUpdate(t *testing.T) {

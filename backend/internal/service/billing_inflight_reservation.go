@@ -48,13 +48,14 @@ type InflightBalanceReservationRenewer interface {
 }
 
 const (
-	defaultInflightReservationTTL      = 15 * time.Minute
-	defaultInflightDefaultMaxTokens    = 8192
-	inflightReservationReleaseTimeout  = 2 * time.Second
-	inflightReservationReserveTimeout  = 2 * time.Second
-	inflightReservationRenewTimeout    = 2 * time.Second
-	inflightInputBytesPerTokenEstimate = 4
-	inflightUnpricedLogInterval        = time.Minute
+	defaultInflightReservationTTL          = 15 * time.Minute
+	defaultInflightDefaultMaxTokens        = 8192
+	defaultInflightMultiTurnMaxInputTokens = 200000
+	inflightReservationReleaseTimeout      = 2 * time.Second
+	inflightReservationReserveTimeout      = 2 * time.Second
+	inflightReservationRenewTimeout        = 2 * time.Second
+	inflightInputBytesPerTokenEstimate     = 4
+	inflightUnpricedLogInterval            = time.Minute
 )
 
 // InflightReservation 一次请求的在途预留句柄。
@@ -438,6 +439,12 @@ type InflightEstimateRequest struct {
 	OpenAICompactionFallback bool
 	// OpenAIRequiredCapability is the capability used to select a Responses account.
 	OpenAIRequiredCapability OpenAIEndpointCapability
+	// Turns 多轮服务端循环（如 video_read）的最大推理轮次数；<=1 表示普通单轮。
+	Turns int
+	// ExtraTurnBodyBytes 后续轮次（turn >= 1）附加的帧/工具上下文预算字节数。
+	ExtraTurnBodyBytes int
+	// ServiceTier 请求声明的服务层级（如 priority / fast），用于在多轮估算中保守计入高阶层倍率。
+	ServiceTier string
 	// Units 按次/按张数量（<=0 视为 1）。
 	Units int
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
@@ -619,7 +626,14 @@ func inflightBillingModelCandidates(ctx context.Context, deps inflightEstimateDe
 	return primary, fallbacks, upstreamInput, fixedBillingModel
 }
 
-func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey) (text, image float64) {
+func inflightPricingAt(ctx context.Context) time.Time {
+	if ts := RequestPricingAtFromContext(ctx); !ts.IsZero() {
+		return ts
+	}
+	return timezone.Now()
+}
+
+func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey, pricingAt time.Time) (text, image float64) {
 	rate := 1.0
 	if d.cfg != nil && d.cfg.Default.RateMultiplier > 0 {
 		rate = d.cfg.Default.RateMultiplier
@@ -630,14 +644,7 @@ func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey) (text, 
 			rate = d.userGroupRate(ctx, apiKey.User.ID, *apiKey.GroupID, rate)
 		}
 	}
-	return computePeakAwareMultipliers(apiKey, rate, inflightPricingAt(ctx))
-}
-
-func inflightPricingAt(ctx context.Context) time.Time {
-	if at := RequestPricingAtFromContext(ctx); !at.IsZero() {
-		return at
-	}
-	return timezone.Now()
+	return computePeakAwareMultipliers(apiKey, rate, pricingAt)
 }
 
 func tokenCounts(cfg config.InflightReservationConfig, bodyBytes, maxTokens int) (int, int) {
@@ -674,6 +681,29 @@ func maxPerRequestPrice(resolved *ResolvedPricing) float64 {
 	return p
 }
 
+func satAddInt(a, b int) int {
+	if a <= 0 {
+		return b
+	}
+	if b <= 0 {
+		return a
+	}
+	if a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	return a + b
+}
+
+func satMulInt(a, b int) int {
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	if a > math.MaxInt/b {
+		return math.MaxInt
+	}
+	return a * b
+}
+
 func validCost(v float64) bool { return v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 // explicitlyFreeInflightMedia distinguishes configured zero prices from missing
@@ -690,8 +720,9 @@ func explicitlyFreeInflightMedia(apiKey *APIKey, model string, req InflightEstim
 	switch req.Kind {
 	case InflightEstimateImage:
 		// Explicit token rules supersede flat image prices at settlement. The
-		// estimate checks every size tier, so all three must explicitly be free.
-		return !configuredToken && isZero(group.ImagePrice1K) && isZero(group.ImagePrice2K) && isZero(group.ImagePrice4K)
+		// estimate checks every size tier, so each applicable tier must explicitly be free.
+		return !configuredToken && isZero(group.ImagePrice1K) && isZero(group.ImagePrice2K) && isZero(group.ImagePrice4K) &&
+			((group.ImagePrice8K == nil && !isGeminiNanoBanana3Model(model)) || isZero(group.ImagePrice8K))
 	case InflightEstimateVideo:
 		return !configuredToken && isZero(group.GetVideoPriceForModel(model, req.VideoResolution))
 	case InflightEstimateAudio:
@@ -707,6 +738,14 @@ func explicitlyFreeInflightMedia(apiKey *APIKey, model string, req InflightEstim
 		return req.SearchCalls > 0 && isZero(group.SearchPricePer1k)
 	}
 	return false
+}
+
+func inflightImageTiers(cfg *ImagePriceConfig, model string) []string {
+	tiers := []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K}
+	if (cfg != nil && cfg.Price8K != nil) || isGeminiNanoBanana3Model(model) {
+		tiers = append(tiers, ImageBillingSize8K)
+	}
+	return tiers
 }
 
 // flatImageEstimate follows calculateOpenAIImageCost's precedence for each size.
@@ -733,7 +772,7 @@ func (d inflightEstimateDeps) flatImageEstimate(ctx context.Context, apiKey *API
 	}
 	var best float64
 	confirmed := true
-	for _, size := range []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K} {
+	for _, size := range inflightImageTiers(imagePriceConfigFromAPIKey(apiKey), model) {
 		groupSize := apiKeyHasConfiguredImagePrice(apiKey, size)
 		if flatRule && (resolved.Source == PricingSourceGroup || !groupSize) {
 			quote, err := d.billing.CalculateCostUnified(CostInput{
@@ -774,17 +813,34 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 
 	inputTokens, outputTokens := tokenCounts(cfg, req.BodyBytes, req.MaxTokens)
 	priced := d.billing != nil && explicitlyFreeInflightMedia(apiKey, model, req, resolved)
-	tokenCost := func() float64 {
+	// Per-key Fast is quoted once on the eligible route, after account policy.
+	effectiveTier := ""
+	if !req.SkipForcedServiceTier && !apiKey.IsUserFastEnabled() {
+		freeFast := apiKey != nil && apiKey.Group != nil && apiKey.Group.FreeOpenAIFast
+		switch normalizeBillingServiceTier(req.ServiceTier) {
+		case "ultrafast":
+			effectiveTier = OpenAIFastTierUltrafast
+		case "priority", "fast":
+			if !freeFast {
+				effectiveTier = OpenAIFastTierPriority
+			}
+		}
+		if (req.Turns > 1 || req.ExtraTurnBodyBytes > 0) && effectiveTier == "" &&
+			apiKey != nil && apiKey.Group != nil && apiKey.Group.ForceOpenAIFast && !freeFast {
+			effectiveTier = OpenAIFastTierPriority
+		}
+	}
+	pricingAt := inflightPricingAt(ctx)
+	tokenCostForTurn := func(inTok, outTok int) float64 {
 		if d.billing == nil {
 			return 0
 		}
-		pricingAt := inflightPricingAt(ctx)
 		// Apply settlement rules to the estimated token counts, including the
 		// group's context-pricing switch,
 		// catalog ladders and channel/official time pricing.
 		costRequest := TokenCostRequest{
-			Ctx: ctx, Model: model,
-			Tokens:         UsageTokens{InputTokens: inputTokens, OutputTokens: outputTokens},
+			Ctx: ctx, Model: model, ServiceTier: effectiveTier,
+			Tokens:         UsageTokens{InputTokens: inTok, OutputTokens: outTok},
 			RateMultiplier: textRate, PricingAt: pricingAt, ReasoningEffort: req.ReasoningEffort,
 			Resolver: d.resolver, Resolved: resolved,
 		}
@@ -803,6 +859,31 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		priced = true
 		return cost.ActualCost
 	}
+	tokenCost := func() float64 {
+		if req.Turns <= 1 && req.ExtraTurnBodyBytes <= 0 {
+			return tokenCostForTurn(inputTokens, outputTokens)
+		}
+		turns := req.Turns
+		if turns <= 1 {
+			turns = 1
+		}
+		extra := req.ExtraTurnBodyBytes
+		if extra < 0 {
+			extra = 0
+		}
+		extraTokens := min(extra/inflightInputBytesPerTokenEstimate, defaultInflightMultiTurnMaxInputTokens)
+		var sum float64
+		for turn := 0; turn < turns; turn++ {
+			if turn > 0 {
+				replayTokens := satMulInt(turn, outputTokens)
+				tIn := satAddInt(inputTokens, satAddInt(extraTokens, replayTokens))
+				sum += tokenCostForTurn(tIn, outputTokens)
+				continue
+			}
+			sum += tokenCostForTurn(inputTokens, outputTokens)
+		}
+		return sum
+	}
 
 	var cost float64
 	perRequestMode := resolved != nil && (resolved.Mode == BillingModePerRequest || resolved.Mode == BillingModeImage || resolved.Mode == BillingModeVideo)
@@ -816,7 +897,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		}
 		if d.billing != nil {
 			cfgImg := imagePriceConfigFromAPIKey(apiKey)
-			for _, tier := range []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K} {
+			for _, tier := range inflightImageTiers(cfgImg, model) {
 				if b := d.billing.CalculateImageCost(model, tier, units, cfgImg, imageRate); b != nil && b.ActualCost > cost {
 					cost = b.ActualCost
 				}
@@ -889,7 +970,8 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		// 非计量请求（媒体状态查询、custom-voices 等）：无需预留，也不算「无法定价」。
 		return 0, true
 	}
-	textRate, imageRate := d.rates(ctx, apiKey)
+	pricingAt := inflightPricingAt(ctx)
+	textRate, imageRate := d.rates(ctx, apiKey, pricingAt)
 	if textRate <= 0 && imageRate <= 0 {
 		// 免费分组：不计费，也无需预留。
 		return 0, true
@@ -1065,7 +1147,7 @@ func (d inflightEstimateDeps) estimatePoolPlatform(ctx context.Context, key *API
 		messagesFallback = key.Group.MessagesDispatchModelForRoute(selectionCtx, routed)
 	}
 	keyFast := platform == PlatformOpenAI && req.Kind == InflightEstimateToken && !req.SkipForcedServiceTier && key.IsUserFastEnabled()
-	routeEffort := platform == PlatformOpenAI && (req.persistentUpdate || req.persistentCeiling(key.Group) != "" ||
+	routeEffort := platform == PlatformOpenAI && (req.usesPersistentReasoning() ||
 		strings.EqualFold(req.ReasoningEffort, "max"))
 	quoteRoute := func(model string, account *Account, wireModel string, flatImage bool) inflightPoolQuote {
 		effort := req.forwardedEffort(selectionCtx, key, account, endpoint, platform, mapping.MappedModel, wireModel)

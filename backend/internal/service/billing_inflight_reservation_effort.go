@@ -33,7 +33,7 @@ func (d inflightEstimateDeps) needsEffortRoute(ctx context.Context, key *APIKey,
 		req.Kind != InflightEstimateToken || req.SkipForcedServiceTier {
 		return false
 	}
-	if req.persistentUpdate || req.persistentCeiling(key.Group) != "" {
+	if req.usesPersistentReasoning() {
 		return true
 	}
 	if d.resolver == nil || !strings.EqualFold(req.ReasoningEffort, "max") {
@@ -52,11 +52,14 @@ func (d inflightEstimateDeps) needsEffortRoute(ctx context.Context, key *APIKey,
 	return false
 }
 
-// Persistent becomes a fixed, billable effort only under a downgrade policy.
-// The actual model is checked separately for each possible forwarding route.
+func (req InflightEstimateRequest) usesPersistentReasoning() bool {
+	return req.persistentUpdate || req.PersistentReasoning || strings.EqualFold(strings.TrimSpace(req.ReasoningEffort), "disabled")
+}
+
+// Only a downgrade policy converts persistent reasoning to a fixed effort.
 func (req InflightEstimateRequest) persistentCeiling(group *Group) string {
 	if req.Kind != InflightEstimateToken || req.SkipForcedServiceTier || group == nil ||
-		(!req.persistentUpdate && !req.PersistentReasoning && !strings.EqualFold(strings.TrimSpace(req.ReasoningEffort), "disabled")) ||
+		!req.usesPersistentReasoning() ||
 		NormalizeMaxReasoningEffortOverLimit(group.MaxReasoningEffortOverLimit) == ReasoningEffortOverLimitDeny {
 		return ""
 	}
@@ -115,7 +118,7 @@ func (req InflightEstimateRequest) forwardedEffort(ctx context.Context, key *API
 	if platform == PlatformOpenAI && !messages && (account == nil || account.IsOpenAI()) {
 		// WS and unpinned pools still have an ingress policy pass before
 		// account mapping. A post-mapping cap must not reapply effort mappings.
-		if req.persistentUpdate && openai.GPT63ModelID(wireModel) != "" {
+		if req.usesPersistentReasoning() && openai.GPT63ModelID(wireModel) != "" {
 			effort = "disabled"
 		}
 		if ceiling := req.persistentCeiling(key.Group); ceiling != "" &&
@@ -145,7 +148,7 @@ func (req InflightEstimateRequest) forwardedEffort(ctx context.Context, key *API
 			effort = deriveOpenAIReasoningEffortFromModelCandidates([]string{wireModel, inputModel, req.Model})
 		}
 		if effort != "" {
-			return normalizeOpenAIReasoningEffortForModel(effort, wireModel)
+			return normalizeOpenAIUsageReasoningEffort(effort, wireModel)
 		}
 	}
 	if effort == "" && (req.ThinkingType == "enabled" || req.ThinkingType == "adaptive") {

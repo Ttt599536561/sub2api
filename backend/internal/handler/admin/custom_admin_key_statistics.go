@@ -63,6 +63,9 @@ func (h *AccountHandler) scopedAdminStatistics(c *gin.Context) bool {
 		action = "accounts.usage.read"
 	case c.Request.Method == "POST" && path == "/today-stats/batch":
 		action = "accounts.stats.read"
+	case c.Request.Method == "GET" && path == "/:id/claude/reset-credits":
+		// 只开放查询；兑换接口不登记，也不在此分派。
+		action = "claude.resets.read"
 	case c.Request.Method == "POST" && path == "/usage/batch":
 		action = "accounts.usage.read"
 	default:
@@ -126,8 +129,12 @@ func (h *AccountHandler) scopedAdminStatistics(c *gin.Context) bool {
 		return true
 	}
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
-	a, ok := scopedAuthorizedAccount(c, h.adminService, id, action, action == "accounts.usage.read")
+	a, ok := scopedAuthorizedAccount(c, h.adminService, id, action, action == "accounts.usage.read" || action == "claude.resets.read")
 	if !ok {
+		return true
+	}
+	if action == "claude.resets.read" {
+		h.ClaudeResetCredits(c)
 		return true
 	}
 	if h.accountUsageService == nil {
